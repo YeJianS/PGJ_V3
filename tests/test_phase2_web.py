@@ -1,0 +1,194 @@
+"""End-to-end tests for PGJ V3 Phase 2 web API, legacy collector compatibility, and visual highlight."""
+
+from __future__ import annotations
+
+import base64
+import io
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from pgj.answer_key import SCHEMA_VERSION
+from pgj.vlm import CallUsage, VLMResponse
+from pgj.web import create_app
+
+
+def _make_jpeg_bytes(w: int = 300, h: int = 400) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (w, h), (245, 245, 240)).save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+class _FakeLocatorVLM:
+    def call_json(self, **kwargs: Any) -> VLMResponse:
+        return VLMResponse(
+            parsed_json={
+                "question_box": [50, 50, 950, 450],
+                "focus_boxes": {"q1_f1": [100, 120, 300, 180]},
+            },
+            raw_text="{}",
+            usage=CallUsage(100, 30, 130, 120, 0.001),
+            model="qwen3-vl-plus",
+            input_sha256="abc" * 21 + "a",
+        )
+
+
+class Phase2WebTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.app = create_app(
+            data_dir=Path(self._tmp.name),
+            vlm_client_factory=lambda: _FakeLocatorVLM(),
+        )
+        self.store = self.app.state.store
+        self.store.create_teacher(
+            teacher_id="t1", username="teacher1", display_name="张老师", password="pw1"
+        )
+        self.store.create_teacher(
+            teacher_id="t2", username="teacher2", display_name="李老师", password="pw2"
+        )
+        self.store.create_class(class_id="c205", teacher_id="t1", name="205班")
+        self.store.add_student(student_id="s01", class_id="c205", seat_no="01", name="小明")
+        self.device_token = self.store.issue_device_token(
+            device_id="n150-205", teacher_id="t1", class_id="c205", raw_token="dev-secret-205"
+        )
+        self.client = TestClient(self.app)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_health_and_anonymous_401_compat(self) -> None:
+        r = self.client.get("/api/health")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["status"], "ok")
+        # Legacy deployment smoke checks require 401 on anonymous roster & classes
+        self.assertEqual(self.client.get("/api/capture-device/roster").status_code, 401)
+        self.assertEqual(self.client.get("/api/classes").status_code, 401)
+
+    def test_legacy_collector_protocol_and_idempotency(self) -> None:
+        headers = {"Authorization": f"Bearer {self.device_token}"}
+
+        roster = self.client.get("/api/capture-device/roster", headers=headers)
+        self.assertEqual(roster.status_code, 200)
+        data = roster.json()
+        self.assertEqual(len(data), 1)
+        self.assertEqual(data[0]["id"], "c205")
+        self.assertEqual(data[0]["students"][0]["name"], "小明")
+
+        img_b64 = base64.b64encode(_make_jpeg_bytes()).decode("ascii")
+        payload = {
+            "event_id": "evt-001",
+            "captured_at": "2026-12-03T10:00:00Z",
+            "roster_sha256": data[0]["roster_sha256"],
+            "original": img_b64,
+            "pages": [img_b64],
+        }
+        r1 = self.client.post("/api/capture-device/events", json=payload, headers=headers)
+        self.assertEqual(r1.status_code, 200)
+        self.assertFalse(r1.json()["duplicate"])
+
+        # Idempotent retry must not duplicate
+        r2 = self.client.post("/api/capture-device/events", json=payload, headers=headers)
+        self.assertEqual(r2.status_code, 200)
+        self.assertTrue(r2.json()["duplicate"])
+
+        upd = self.client.get("/api/capture-device/updates?after=0&source_entry=true", headers=headers)
+        self.assertEqual(upd.status_code, 200)
+        self.assertEqual(len(upd.json()["events"]), 1)
+
+        # Keep-alive endpoints for legacy N150 collector
+        self.assertEqual(self.client.get("/api/capture-device/feedback", headers=headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/capture-device/cleanup", headers=headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/capture-device/ota", headers=headers).status_code, 200)
+
+    def test_teacher_review_highlight_override_and_isolation(self) -> None:
+        # Seed answer key & submission for teacher1
+        ak = {
+            "schema": SCHEMA_VERSION,
+            "workbook_id": "WB-G2A-2025",
+            "page": 46,
+            "status": "draft",
+            "questions": [
+                {
+                    "question_id": "q1",
+                    "title": "算一算",
+                    "layout_hint": "5行3列",
+                    "fields": [{"field_id": "q1_f1", "prompt_label": "( )×9=54", "slot_kind": "integer"}],
+                }
+            ],
+            "rules": [
+                {
+                    "rule_id": "r1",
+                    "field_ids": ["q1_f1"],
+                    "kind": "integer",
+                    "expected": 6,
+                    "basis": "6×9=54",
+                    "knowledge_ids": ["KP-U01-01"],
+                    "competency_ids": ["COMP-04"],
+                }
+            ],
+        }
+        self.store.save_answer_key(ak)
+        sha, _ = self.store.store_photo_bytes(_make_jpeg_bytes())
+        run = {
+            "submission_id": "sub-001",
+            "page": 46,
+            "workbook_id": "WB-G2A-2025",
+            "frozen_inputs": {"photo_sha256": sha},
+            "totals": {"estimated_cost_cny": 0.012, "latency_ms": 15000},
+            "records": {
+                "q1_f1": {
+                    "field_id": "q1_f1",
+                    "status": "written",
+                    "literal": "5",
+                    "verdict": "incorrect",
+                    "reason": "expected_6_got_5",
+                    "knowledge_ids": ["KP-U01-01"],
+                }
+            },
+        }
+        self.store.save_submission(
+            submission_id="sub-001", teacher_id="t1", class_id="c205", student_id="s01", run=run
+        )
+
+        # Login as teacher1
+        res = self.client.post("/api/auth/login", json={"username": "teacher1", "password": "pw1"})
+        self.assertEqual(res.status_code, 200)
+
+        # Explicitly approve answer key
+        appr = self.client.put("/api/answer-keys/46", json={"answer_key": ak, "approve": True})
+        self.assertEqual(appr.status_code, 200)
+        self.assertEqual(appr.json()["status"], "teacher_approved")
+
+        # Fetch centralized exception cards & highlighted crop image
+        exc = self.client.get("/api/review/exceptions")
+        self.assertEqual(exc.status_code, 200)
+        cards = exc.json()["cards"]
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0]["fields"][0]["prompt_label"], "( )×9=54")
+
+        hl = self.client.get(cards[0]["highlight_url"])
+        self.assertEqual(hl.status_code, 200)
+        self.assertEqual(hl.headers["content-type"], "image/jpeg")
+
+        # Teacher 1-click override to correct
+        ov = self.client.post(
+            "/api/submissions/sub-001/fields/q1_f1/override",
+            json={"verdict": "correct", "note": "笔迹确认是6"},
+        )
+        self.assertEqual(ov.status_code, 200)
+        self.assertEqual(ov.json()["teacher_verdict"], "correct")
+
+        # Teacher2 must NOT see teacher1's class or submission
+        self.client.post("/api/auth/logout")
+        self.client.post("/api/auth/login", json={"username": "teacher2", "password": "pw2"})
+        self.assertEqual(self.client.get("/api/classes/c205/summary").status_code, 403)
+        self.assertEqual(self.client.get("/api/submissions/sub-001/photo").status_code, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()
