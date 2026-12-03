@@ -487,6 +487,21 @@ class PGJStore:
                 return str(r["id"])
         return None
 
+    def get_students_map(self, teacher_id: str) -> dict[str, dict[str, str]]:
+        """Map student_id -> {number, name, label} for all classes owned by teacher."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT s.id, s.seat_no, s.name FROM students s "
+                "JOIN classes c ON s.class_id = c.id WHERE c.teacher_id = ?",
+                (teacher_id,),
+            ).fetchall()
+        out: dict[str, dict[str, str]] = {}
+        for r in rows:
+            num = str(r["seat_no"]).strip()
+            name = str(r["name"]).strip()
+            out[str(r["id"])] = {"number": num, "name": name, "label": f"{num}号 {name}"}
+        return out
+
     # --- Submissions & Teacher Overrides ---
     def save_submission(
         self,

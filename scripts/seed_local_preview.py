@@ -1,8 +1,9 @@
-"""Seed a local isolated preview database (data/preview/) with the 22 holdout runs and 5 answer keys."""
+"""Seed a local isolated preview database (data/preview/) with 22 holdout runs, mock student names, and clean V3 answer keys."""
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -13,6 +14,35 @@ PREVIEW_DIR = Path("data/preview")
 HOLDOUT_RUNS = Path("data/runs/phase1-holdout-v1")
 HOLDOUT_PHOTOS = Path("data/holdout/photos")
 ANSWER_KEYS = Path("data/benchmark/answer_keys")
+
+# Synthetic preview roster names (for UI preview only; never real student names)
+MOCK_STUDENTS = [
+    ("01", "王子轩"), ("02", "李雨桐"), ("03", "张浩宇"), ("04", "刘欣怡"),
+    ("05", "陈思远"), ("06", "杨梓涵"), ("07", "黄明轩"), ("08", "赵诗涵"),
+    ("09", "周俊熙"), ("10", "吴语嫣"), ("11", "徐子墨"), ("12", "孙梦琪"),
+    ("13", "胡宇航"), ("14", "朱若溪"), ("15", "高一诺"), ("16", "林泽宇"),
+    ("17", "何婉清"), ("18", "郭嘉豪"), ("19", "马可馨"), ("20", "罗子涵"),
+    ("21", "梁书瑶"), ("22", "宋承泽"),
+]
+
+_INTERNAL_ID_RE = re.compile(r"\b[sq]\d+[_-]\d+(?:[_-]\d+)?\b", flags=re.IGNORECASE)
+
+
+def _clean_teacher_text(text: str) -> str:
+    """Remove internal field IDs like s48_3_5 from human-facing prompt/basis."""
+    t = _INTERNAL_ID_RE.sub("", text)
+    t = t.replace("本行的除数与商", "除数与商").replace("的除数与商", "除数与商")
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _friendly_prompt_label(rule: dict) -> str:
+    basis = _clean_teacher_text(str(rule.get("basis", "")))
+    if "乘积须等于已印刷的总数" in basis:
+        m = re.search(r"总数(\d+)", basis)
+        total = m.group(1) if m else "总数"
+        return f"{total} ÷ □ = □（答案不唯一）"
+    # Keep short readable arithmetic prompt
+    return basis[:36]
 
 
 def main() -> None:
@@ -27,16 +57,19 @@ def main() -> None:
         password="preview123",
         is_admin=True,
     )
-    store.create_class(class_id="class-205", teacher_id="preview-teacher", name="205班（封存组22张预览）")
+    store.create_class(class_id="class-205", teacher_id="preview-teacher", name="205班")
+    for seat_no, name in MOCK_STUDENTS:
+        store.add_student(student_id=f"stu-{seat_no}", class_id="class-205", seat_no=seat_no, name=name)
 
-    # Seed 5 approved answer keys (strip rel_box and attach U05 curriculum tags for preview dashboard)
+    # Seed 5 approved answer keys with clean natural-Chinese titles & U05 curriculum tags
     for page in (45, 46, 48, 49, 50):
         raw = json.loads((ANSWER_KEYS / f"P{page}.json").read_text(encoding="utf-8"))
         v3_rules = []
         for r in raw["rules"]:
             rc = dict(r)
+            rc["basis"] = _clean_teacher_text(str(rc.get("basis", "")))
             kind = rc.get("kind", "integer")
-            basis = str(rc.get("basis", ""))
+            basis = rc["basis"]
             if not rc.get("knowledge_ids"):
                 if kind == "choice" or "口诀" in basis:
                     rc["knowledge_ids"] = ["KP-U05-01"]
@@ -54,22 +87,32 @@ def main() -> None:
 
         v3_questions = []
         rule_by_fid = {fid: r for r in v3_rules for fid in r["field_ids"]}
-        for q in raw["questions"]:
+        for q_idx, q in enumerate(raw["questions"], start=1):
             v3_fields = []
+            kinds_in_q = set()
             for f in q["fields"]:
                 fid = f["field_id"]
                 r = rule_by_fid.get(fid, {})
+                kinds_in_q.add(r.get("kind", "integer"))
                 v3_fields.append(
                     {
                         "field_id": fid,
-                        "prompt_label": str(r.get("basis", ""))[:44],
+                        "prompt_label": _friendly_prompt_label(r),
                         "slot_kind": r.get("kind", "integer"),
                     }
                 )
+            if kinds_in_q == {"choice"}:
+                q_title = f"第 {q_idx} 题（口诀填空）"
+            elif kinds_in_q == {"integer"}:
+                q_title = f"第 {q_idx} 题（算一算，填一填）"
+            elif "open_question" in kinds_in_q and len(v3_fields) >= 6:
+                q_title = f"第 {q_idx} 题（开放算式填空）"
+            else:
+                q_title = f"第 {q_idx} 题（解决问题）"
             v3_questions.append(
                 {
                     "question_id": q["question_id"],
-                    "title": f"第 {page} 页 · {q['question_id']}",
+                    "title": q_title,
                     "fields": v3_fields,
                 }
             )
@@ -83,24 +126,25 @@ def main() -> None:
         }
         store.save_answer_key(ak, approved_by="teacher")
 
-    # Seed 22 holdout submissions + photos
+    # Seed 22 holdout submissions mapped to mock students 01..22
     count = 0
-    for run_file in sorted(HOLDOUT_RUNS.glob("HO-*.json")):
+    for idx, run_file in enumerate(sorted(HOLDOUT_RUNS.glob("HO-*.json"))):
         run = json.loads(run_file.read_text(encoding="utf-8"))
         sha = run["frozen_inputs"]["photo_sha256"]
         src_photo = HOLDOUT_PHOTOS / f"{sha}.jpg"
         if src_photo.is_file():
             store.store_photo_bytes(src_photo.read_bytes())
+        seat_no = MOCK_STUDENTS[idx % len(MOCK_STUDENTS)][0]
         store.save_submission(
             submission_id=run["submission_id"],
             teacher_id="preview-teacher",
             class_id="class-205",
-            student_id=run["submission_id"],
+            student_id=f"stu-{seat_no}",
             run=run,
         )
         count += 1
 
-    print(f"Seeded local preview in {PREVIEW_DIR}: {count} holdout submissions, 5 answer keys.")
+    print(f"Seeded local preview in {PREVIEW_DIR}: {count} submissions (students 01..22), 5 answer keys.")
     print("Login credentials for local preview only: username=teacher, password=preview123")
 
 

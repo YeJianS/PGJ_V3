@@ -27,16 +27,17 @@
     .pill { padding: 5px 12px; border: 1px solid var(--border); background: #fff; border-radius: 99px; cursor: pointer; font-size: 13px; }
     .pill.active { background: #1f2328; color: #fff; border-color: #1f2328; }
 
-    /* Grouped Exception Review */
-    .group-box { background: #fff; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 18px; overflow: hidden; }
-    .group-head { background: #f6f8fa; border-bottom: 1px solid var(--border); padding: 12px 16px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
+    /* Grouped Exception Review (High-density multi-column grid, zero clutter) */
+    .group-box { background: #fff; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 14px; overflow: hidden; }
+    .group-head { background: #f6f8fa; border-bottom: 1px solid var(--border); padding: 10px 14px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
     .group-title { font-size: 15px; font-weight: 700; }
-    .group-answer { font-size: 13px; color: #0550ae; background: #ddf4ff; padding: 3px 10px; border-radius: 6px; margin-top: 4px; display: inline-block; }
-    .group-items { padding: 14px 16px; display: grid; grid-template-columns: repeat(auto-fill, minmax(520px, 1fr)); gap: 14px; }
-    @media (max-width: 640px) { .group-items { grid-template-columns: 1fr; } }
-    .stu-card { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: #fff; display: flex; flex-direction: column; gap: 10px; }
-    .stu-card.reviewed { border-color: #82e0aa; background: #f8fff9; }
-    .review-img { width: 100%; max-height: 300px; object-fit: contain; background: #fafafa; border-radius: 6px; border: 1px solid var(--border); cursor: zoom-in; }
+    .group-answer { font-size: 12px; color: #0550ae; background: #ddf4ff; padding: 2px 8px; border-radius: 6px; margin-left: 8px; display: inline-block; }
+    .group-items { padding: 10px 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 10px; }
+    .stu-card { border: 2px solid var(--border); border-radius: 8px; padding: 8px; background: #fff; display: flex; flex-direction: column; gap: 6px; }
+    .stu-card.st-correct { border-color: #2da44e; background: #f6fff8; }
+    .stu-card.st-incorrect { border-color: #ef4444; background: #fffafa; }
+    .stu-card.st-uncertain { border-color: #f59e0b; background: #fffdf5; }
+    .review-img { width: 100%; height: 175px; object-fit: contain; background: #fafafa; border-radius: 4px; border: 1px solid #e5e7eb; cursor: zoom-in; }
     .badge { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 12px; font-weight: 600; }
     .badge.incorrect { background: var(--red-bg); color: var(--red); }
     .badge.uncertain { background: var(--amber-bg); color: var(--amber); }
@@ -207,6 +208,12 @@
           <div id="error-detail-table" style="overflow-x:auto;"></div>
         </div>
 
+        <div class="dash-panel">
+          <h3>学生维度学情统计（全对表扬榜 & 重点关注学生）</h3>
+          <div id="student-praise-bar" style="margin-bottom:12px;"></div>
+          <div id="student-stats-table" style="overflow-x:auto;"></div>
+        </div>
+
         <div class="dash-panel" style="margin-bottom:0;">
           <h3>分页批改总览表</h3>
           <div id="page-summary-table" style="overflow-x:auto;"></div>
@@ -280,37 +287,37 @@
         const items = onlyUnrev ? g.items.filter(it => !it.teacher_verdict) : g.items;
         if (!items.length) continue;
         const batchPayload = encodeURIComponent(JSON.stringify(items.map(it => ({ submission_id: it.submission_id, field_id: it.field_id }))));
+        const qHead = `第 ${g.page} 页 · ${g.question_title || "作业题"}${g.prompt_label ? " · " + g.prompt_label : ""}`;
         blocks.push(`
           <div class="group-box">
             <div class="group-head">
               <div>
-                <div class="group-title">第 ${g.page} 页 · ${esc(g.question_id)} · <code>${esc(g.field_id)}</code> <span class="muted">（本空共 ${items.length} 人待核）</span></div>
-                ${g.prompt_label ? `<div class="muted" style="margin-top:2px;">题面：${esc(g.prompt_label)}</div>` : ""}
-                ${g.expected_text ? `<div class="group-answer">参考答案 / 评分依据：${esc(g.expected_text)}</div>` : ""}
+                <span class="group-title">${esc(qHead)}</span>
+                <span class="muted">（${items.length} 人）</span>
+                ${g.expected_text ? `<span class="group-answer">标准：${esc(g.expected_text)}</span>` : ""}
               </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button class="btn ok" onclick="batchOverride('${batchPayload}','correct')">本组全部改为对 (${items.length})</button>
-                <button class="btn err" onclick="batchOverride('${batchPayload}','incorrect')">本组全部确认错 (${items.length})</button>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="btn ok" onclick="batchOverride('${batchPayload}','correct')">本组全对 (${items.length})</button>
+                <button class="btn err" onclick="batchOverride('${batchPayload}','incorrect')">本组全错 (${items.length})</button>
               </div>
             </div>
             <div class="group-items">
               ${items.map(it => {
-                const eff = it.teacher_verdict || it.machine_verdict;
+                const eff = it.effective_verdict || it.teacher_verdict || it.machine_verdict;
+                const stateLabel = eff === "correct" ? "对" : (eff === "incorrect" ? "错" : "待核");
                 return `
-                  <div class="stu-card ${it.teacher_verdict ? "reviewed" : ""}">
-                    <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <div class="stu-card st-${eff}">
+                    <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;">
                       <div>
-                        <strong>${esc(it.submission_id)}</strong>
-                        <span class="badge ${eff}" style="margin-left:6px;">${eff === "correct" ? "对" : (eff === "incorrect" ? "错" : "待定")}${it.teacher_verdict ? " · 教师已核" : ""}</span>
+                        <strong>${esc(it.student_label || it.submission_id)}</strong>
+                        <span class="badge ${eff}" style="margin-left:5px;">${stateLabel}${it.teacher_verdict ? "·已核" : ""}</span>
                       </div>
-                      <a class="btn" href="${it.full_photo_url}" target="_blank">看整页</a>
+                      <a class="muted" style="text-decoration:none;" href="${it.full_photo_url}" target="_blank" title="查看整页原图">整页 ↗</a>
                     </div>
-                    <img class="review-img" src="${it.highlight_url}" alt="大题高亮图" loading="lazy" onclick="window.open('${it.full_photo_url}','_blank')" />
-                    <div>转写原文：<code>${esc(it.literal || "(空)")}</code></div>
-                    <div class="muted">${esc(it.reason)}</div>
-                    <div style="display:flex;gap:8px;margin-top:auto;">
-                      <button class="btn ok" onclick="overrideField('${it.submission_id}','${it.field_id}','correct')">改为对</button>
-                      <button class="btn err" onclick="overrideField('${it.submission_id}','${it.field_id}','incorrect')">确认错</button>
+                    <img class="review-img" src="${it.highlight_url}" alt="题目高亮图" loading="lazy" onclick="window.open('${it.full_photo_url}','_blank')" title="点击展开整页原图" />
+                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+                      <button class="btn ${eff === "correct" ? "ok" : ""}" style="padding:5px;" onclick="overrideField('${it.submission_id}','${it.field_id}','correct')">✓ 判对</button>
+                      <button class="btn ${eff === "incorrect" ? "err" : ""}" style="padding:5px;" onclick="overrideField('${it.submission_id}','${it.field_id}','incorrect')">✕ 判错</button>
                     </div>
                   </div>
                 `;
@@ -381,37 +388,68 @@
 
       const qHtml = ak.questions.map((q, qi) => {
         const shortFields = [];
-        const openFields = [];
+        const jointOpenRules = [];
+        const essayOpenRules = [];
+        const seenRids = new Set();
+        const qKps = new Set();
+        const qComps = new Set();
+
         for (const f of q.fields) {
           const r = ruleByFid[f.field_id] || {};
-          if (r.kind === "integer" || r.kind === "choice") shortFields.push({ f, r });
-          else openFields.push({ f, r });
+          (r.knowledge_ids || []).forEach(k => qKps.add(currentCatalog.knowledge[k] || k));
+          (r.competency_ids || []).forEach(c => qComps.add(currentCatalog.competencies[c] || c));
+          if (r.kind === "integer" || r.kind === "choice") {
+            shortFields.push({ f, r });
+          } else if (!seenRids.has(r.rule_id)) {
+            seenRids.add(r.rule_id);
+            if (!r.requires_solution && (r.field_ids || []).length >= 2) {
+              jointOpenRules.push({ f, r });
+            } else {
+              essayOpenRules.push({ f, r });
+            }
+          }
         }
+
+        const qTagsHtml = [
+          ...[...qKps].map(t => `<span class="wb-kp" style="background:#ddf4ff;color:#0550ae;">${esc(t)}</span>`),
+          ...[...qComps].map(t => `<span class="wb-kp" style="background:#fff8c5;color:#9a6700;">${esc(t)}</span>`),
+        ].join("");
 
         let body = "";
         if (shortFields.length) {
           body += `<div class="wb-grid">` + shortFields.map(({ f, r }) => {
             const val = r.kind === "integer" ? (r.expected ?? "") : (r.accepted || []).join(" / ");
-            const lbl = f.prompt_label || r.basis || f.field_id;
+            const lbl = f.prompt_label || r.basis || "";
             return `
-              <div class="wb-slot" title="空号：${esc(f.field_id)}">
+              <div class="wb-slot">
                 <span class="lbl">${esc(lbl)}</span>
                 <input data-rule-id="${esc(r.rule_id)}" data-kind="${esc(r.kind)}" value="${esc(val)}" />
               </div>
             `;
           }).join("") + `</div>`;
         }
-        if (openFields.length) {
-          const seenRids = new Set();
-          body += openFields.map(({ f, r }) => {
-            if (seenRids.has(r.rule_id)) return "";
-            seenRids.add(r.rule_id);
-            const kps = (r.knowledge_ids || []).map(k => `<span class="wb-kp">${esc(currentCatalog.knowledge[k] || k)}</span>`).join("");
+        if (jointOpenRules.length) {
+          body += `<div class="wb-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));">` + jointOpenRules.map(({ f, r }) => {
+            const lbl = f.prompt_label || "开放算式填空";
+            return `
+              <div class="wb-open" style="margin-bottom:0;padding:10px 12px;">
+                <div style="font-weight:600;font-size:14px;margin-bottom:4px;">${esc(lbl)}</div>
+                <textarea style="min-height:46px;font-size:13px;" data-open-rule-id="${esc(r.rule_id)}">${esc(r.basis || "")}</textarea>
+              </div>
+            `;
+          }).join("") + `</div>`;
+        }
+        if (essayOpenRules.length) {
+          body += essayOpenRules.map(({ f, r }) => {
+            const rTags = [
+              ...(r.knowledge_ids || []).map(k => `<span class="wb-kp" style="background:#ddf4ff;color:#0550ae;">${esc(currentCatalog.knowledge[k] || k)}</span>`),
+              ...(r.competency_ids || []).map(c => `<span class="wb-kp" style="background:#fff8c5;color:#9a6700;">${esc(currentCatalog.competencies[c] || c)}</span>`),
+            ].join("");
             return `
               <div class="wb-open">
                 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
-                  <strong>${esc(f.prompt_label || r.field_ids.join(" + "))}</strong>
-                  <div>${kps}</div>
+                  <strong>${esc(f.prompt_label || "解答题")}</strong>
+                  <div>${rTags}</div>
                 </div>
                 <textarea data-open-rule-id="${esc(r.rule_id)}">${esc(r.basis || "")}</textarea>
                 <div style="margin-top:6px;display:flex;gap:16px;font-size:13px;">
@@ -425,7 +463,10 @@
 
         return `
           <div class="wb-question">
-            <div class="wb-q-title">${qi + 1}. ${esc(q.title || q.question_id)} <span class="muted" style="font-weight:400;">（共 ${q.fields.length} 空）</span></div>
+            <div class="wb-q-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+              <span>${qi + 1}. ${esc(q.title || ("第 " + (qi + 1) + " 题"))}</span>
+              <div>${qTagsHtml}</div>
+            </div>
             ${body}
           </div>
         `;
@@ -609,6 +650,43 @@
           </tbody>
         </table>
       ` : `<div style="color:#94a3b8;">暂无错题明细。</div>`;
+
+      // Student-dimension stats (Praise bar + focus students table)
+      const stuList = s.student_stats || [];
+      const praise = stuList.filter(st => st.incorrect_fields === 0 && st.uncertain_fields === 0);
+      $("student-praise-bar").innerHTML = praise.length
+        ? `<span style="color:#4ade80;font-weight:700;font-size:13px;margin-right:8px;">★ 全对表扬榜（${praise.length}人）：</span>`
+          + praise.map(st => `<span style="display:inline-block;padding:3px 9px;border-radius:99px;background:rgba(74,222,128,0.16);color:#86efac;font-size:12px;margin:2px 6px 2px 0;">${esc(st.student_label)}</span>`).join("")
+        : `<span style="color:#94a3b8;font-size:13px;">本次暂无全对学生。</span>`;
+
+      $("student-stats-table").innerHTML = stuList.length ? `
+        <table class="dash-table">
+          <thead>
+            <tr><th style="width:15%;">学号姓名</th><th style="width:10%;">已批页数</th><th style="width:18%;">正确率</th><th style="width:12%;">错题 / 待定</th><th style="width:20%;">薄弱知识点</th><th style="width:25%;">主要错题</th></tr>
+          </thead>
+          <tbody>
+            ${stuList.map(st => {
+              const accPct = Math.round(st.accuracy * 100);
+              const barColor = accPct === 100 ? "#4ade80" : (accPct >= 90 ? "#38bdf8" : "#fb7185");
+              return `
+                <tr>
+                  <td><strong>${esc(st.student_label)}</strong></td>
+                  <td>${st.pages_count} 页</td>
+                  <td>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <div class="bar-track" style="flex:1;height:10px;"><div style="height:100%;width:${accPct}%;background:${barColor};border-radius:99px;"></div></div>
+                      <span style="min-width:38px;color:${barColor};font-weight:700;">${accPct}%</span>
+                    </div>
+                  </td>
+                  <td><span style="color:${st.incorrect_fields ? "#fb7185" : "#4ade80"};font-weight:700;">${st.incorrect_fields}</span> / <span style="color:#fbbf24;">${st.uncertain_fields}</span></td>
+                  <td>${(st.weak_knowledge || []).map(k => `<span class="tag-kp">${esc(k)}</span>`).join("") || "<span style='color:#64748b;'>无</span>"}</td>
+                  <td style="font-size:12px;color:#cbd5e1;">${esc((st.wrong_questions || []).join("；")) || "全部正确"}</td>
+                </tr>
+              `;
+            }).join("")}
+          </tbody>
+        </table>
+      ` : `<div style="color:#94a3b8;">暂无学生维度统计。</div>`;
 
       // Per-page summary table
       const ps = s.page_stats || [];

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 from collections import Counter, defaultdict
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -215,8 +216,10 @@ def create_app(
         exc = build_exception_list(runs)
         cat = CurriculumCatalog.load("curriculum-g2a.json")
 
-        # Per-page & per-field statistics with transparent denominators, original prompt, tags & related questions
+        # Per-page, per-field, and per-student statistics
+        students_map = store.get_students_map(teacher["id"])
         page_stats: dict[int, dict[str, Any]] = {}
+        student_agg: dict[str, dict[str, Any]] = {}
         field_totals: Counter[tuple[int, str]] = Counter()
         field_errors: Counter[tuple[int, str]] = Counter()
         field_uncertain: Counter[tuple[int, str]] = Counter()
@@ -235,18 +238,18 @@ def create_app(
             ak = ak_cache[(wb, pg)]
             if ak:
                 rule_by_fid = {fid: r for r in ak.get("rules", []) for fid in r["field_ids"]}
-                for q in ak.get("questions", []):
+                for q_idx, q in enumerate(ak.get("questions", []), start=1):
+                    q_display = q.get("title") or f"第{q_idx}题"
                     for f in q.get("fields", []):
                         fid = f["field_id"]
                         r = rule_by_fid.get(fid, {})
                         plabel = f.get("prompt_label") or str(r.get("basis", ""))[:50]
-                        qtitle = q.get("title", "")
-                        qtext = f"第{pg}页 · {plabel}" if plabel else f"第{pg}页 · {qtitle or q['question_id']}（{fid}）"
+                        qtext = f"第{pg}页 {q_display}：{plabel}" if plabel else f"第{pg}页 {q_display}"
                         field_meta.setdefault(
                             (pg, fid),
                             {
                                 "question_id": q["question_id"],
-                                "question_title": qtitle,
+                                "question_title": q_display,
                                 "prompt_label": plabel,
                                 "question_text": qtext,
                                 "expected": str(r.get("expected", "")) if r.get("kind") == "integer" else (
@@ -256,6 +259,26 @@ def create_app(
                                 "competency_ids": list(r.get("competency_ids", [])),
                             },
                         )
+
+            stu_key = sub["student_id"] or sub["id"]
+            stu_info = students_map.get(stu_key, {"number": "", "name": stu_key, "label": stu_key})
+            sa = student_agg.setdefault(
+                stu_key,
+                {
+                    "student_id": stu_key,
+                    "student_number": stu_info["number"],
+                    "student_name": stu_info["name"],
+                    "student_label": stu_info["label"],
+                    "pages_count": 0,
+                    "clean_pages": 0,
+                    "total_fields": 0,
+                    "incorrect_fields": 0,
+                    "uncertain_fields": 0,
+                    "wrong_questions": [],
+                    "weak_kps": Counter(),
+                },
+            )
+            sa["pages_count"] += 1
 
             ps = page_stats.setdefault(
                 pg,
@@ -268,6 +291,7 @@ def create_app(
                 if rec["status"] == "blank":
                     continue
                 ps["total_fields"] += 1
+                sa["total_fields"] += 1
                 field_totals[(pg, fid)] += 1
                 eff_verdict = ovs[fid]["teacher_verdict"] if fid in ovs else rec["verdict"]
                 meta = field_meta.get((pg, fid), {})
@@ -276,20 +300,25 @@ def create_app(
                 if eff_verdict == "incorrect":
                     sub_has_exc = True
                     ps["incorrect_fields"] += 1
+                    sa["incorrect_fields"] += 1
+                    sa["wrong_questions"].append(meta.get("question_text", f"第{pg}页"))
                     field_errors[(pg, fid)] += 1
                     sample_error_sub.setdefault((pg, fid), sub["id"])
                     lit = str(rec.get("literal", "")).strip() or "(空)"
                     field_wrong_literals[(pg, fid)][lit] += 1
                     for kp in rec_kps:
                         kp_errors[kp] += 1
+                        sa["weak_kps"][cat.knowledge.get(kp, kp)] += 1
                     for cp in rec_comps:
                         comp_errors[cp] += 1
                 elif eff_verdict == "uncertain":
                     sub_has_exc = True
                     ps["uncertain_fields"] += 1
+                    sa["uncertain_fields"] += 1
                     field_uncertain[(pg, fid)] += 1
             if not sub_has_exc:
                 ps["clean"] += 1
+                sa["clean_pages"] += 1
 
         # Build index of all graded fields by knowledge / competency for related-question lookup
         fields_by_tag: dict[str, list[tuple[int, str]]] = defaultdict(list)
@@ -372,6 +401,28 @@ def create_app(
             for c, v in comp_errors.most_common(10)
         ]
 
+        student_stats = []
+        for sa in student_agg.values():
+            tot = sa["total_fields"]
+            ok_cnt = max(0, tot - sa["incorrect_fields"] - sa["uncertain_fields"])
+            student_stats.append(
+                {
+                    "student_id": sa["student_id"],
+                    "student_number": sa["student_number"],
+                    "student_name": sa["student_name"],
+                    "student_label": sa["student_label"],
+                    "pages_count": sa["pages_count"],
+                    "clean_pages": sa["clean_pages"],
+                    "total_fields": tot,
+                    "incorrect_fields": sa["incorrect_fields"],
+                    "uncertain_fields": sa["uncertain_fields"],
+                    "accuracy": round(ok_cnt / tot, 4) if tot else 1.0,
+                    "wrong_questions": sa["wrong_questions"][:3],
+                    "weak_knowledge": [k for k, _ in sa["weak_kps"].most_common(3)],
+                }
+            )
+        student_stats.sort(key=lambda x: (-x["incorrect_fields"], -x["uncertain_fields"], x["student_number"] or x["student_label"]))
+
         return {
             "class_id": class_id,
             "teacher_burden_metrics": exc["teacher_burden_metrics"],
@@ -379,6 +430,7 @@ def create_app(
             "top_error_fields": top_error_fields,
             "top_error_knowledge": top_error_knowledge,
             "top_error_competencies": top_error_competencies,
+            "student_stats": student_stats,
         }
 
     # --- Teacher: Answer Keys (AI draft + text review, never auto-approved) ---
@@ -455,6 +507,7 @@ def create_app(
         exc = build_exception_list(runs)
 
         # Build field ordering and rubric info per (workbook_id, page)
+        students_map = store.get_students_map(teacher["id"])
         ak_cache: dict[tuple[str, int], dict[str, Any] | None] = {}
         cards: list[dict[str, Any]] = []
         grouped_by_field: dict[tuple[int, int, int, str, str], dict[str, Any]] = {}
@@ -464,11 +517,14 @@ def create_app(
             if (wb, pg) not in ak_cache:
                 ak_cache[(wb, pg)] = store.get_answer_key(wb, pg)
             ak = ak_cache[(wb, pg)]
+            stu_key = sub["student_id"] or sub["id"]
+            stu_label = students_map.get(stu_key, {}).get("label") or stu_key
 
             fid_info: dict[str, dict[str, Any]] = {}
             if ak:
                 rule_by_fid = {fid: r for r in ak.get("rules", []) for fid in r["field_ids"]}
                 for q_idx, q in enumerate(ak.get("questions", [])):
+                    q_display = q.get("title") or f"第 {q_idx + 1} 题"
                     for f_idx, f in enumerate(q.get("fields", [])):
                         fid = f["field_id"]
                         r = rule_by_fid.get(fid, {})
@@ -485,7 +541,7 @@ def create_app(
                             "q_idx": q_idx,
                             "f_idx": f_idx,
                             "question_id": q["question_id"],
-                            "question_title": q.get("title", ""),
+                            "question_title": q_display,
                             "prompt_label": f.get("prompt_label", ""),
                             "expected_text": expected_text,
                         }
@@ -501,15 +557,18 @@ def create_app(
                             "q_idx": 999,
                             "f_idx": 999,
                             "question_id": "page",
-                            "question_title": "",
+                            "question_title": f"第 {pg} 页",
                             "prompt_label": "",
                             "expected_text": "",
                         },
                     )
                     ov = sub["overrides"].get(fid)
+                    eff_state = ov["teacher_verdict"] if ov else rec["verdict"]
+                    hl_url = f"/api/submissions/{sub['id']}/highlight/{info['question_id']}?field_id={fid}&state={eff_state}"
                     item = {
                         "submission_id": sub["id"],
                         "student_id": sub["student_id"],
+                        "student_label": stu_label,
                         "page": pg,
                         "question_id": info["question_id"],
                         "question_title": info["question_title"],
@@ -519,10 +578,11 @@ def create_app(
                         "status": rec["status"],
                         "literal": rec["literal"],
                         "machine_verdict": rec["verdict"],
+                        "effective_verdict": eff_state,
                         "reason": rec["reason"],
                         "teacher_verdict": ov["teacher_verdict"] if ov else None,
                         "teacher_note": ov["teacher_note"] if ov else "",
-                        "highlight_url": f"/api/submissions/{sub['id']}/highlight/{info['question_id']}",
+                        "highlight_url": hl_url,
                         "full_photo_url": f"/api/submissions/{sub['id']}/photo",
                     }
                     grouped_sub[info["question_id"]].append(item)
@@ -546,10 +606,11 @@ def create_app(
                         "submission_id": sub["id"],
                         "class_id": sub["class_id"],
                         "student_id": sub["student_id"],
+                        "student_label": stu_label,
                         "page": pg,
                         "question_id": qid,
                         "question_title": items[0]["question_title"],
-                        "highlight_url": f"/api/submissions/{sub['id']}/highlight/{qid}",
+                        "highlight_url": items[0]["highlight_url"],
                         "full_photo_url": f"/api/submissions/{sub['id']}/photo",
                         "fields": items,
                     }
@@ -559,7 +620,7 @@ def create_app(
         ordered_groups = []
         for gkey in sorted(grouped_by_field.keys()):
             g = grouped_by_field[gkey]
-            g["items"].sort(key=lambda x: x["submission_id"])
+            g["items"].sort(key=lambda x: x["student_label"])
             ordered_groups.append(g)
 
         return {
@@ -598,7 +659,13 @@ def create_app(
         return Response(p.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
     @app.get("/api/submissions/{submission_id}/highlight/{question_id}")
-    def submission_highlight(submission_id: str, question_id: str, request: Request) -> Response:
+    def submission_highlight(
+        submission_id: str,
+        question_id: str,
+        request: Request,
+        field_id: str | None = None,
+        state: str | None = None,
+    ) -> Response:
         teacher = require_teacher(request)
         sub = store.get_submission(submission_id, teacher_id=teacher["id"])
         if not sub:
@@ -607,13 +674,10 @@ def create_app(
         if not photo.is_file():
             raise HTTPException(status_code=404, detail="原图文件缺失")
 
-        cache_path = store.data_dir / "highlights" / f"{submission_id}_{question_id}.jpg"
-        if cache_path.is_file():
-            return Response(cache_path.read_bytes(), media_type="image/jpeg")
-
         ak = store.get_answer_key(sub["workbook_id"], sub["page"])
         qtitle = ""
         targets: list[dict[str, str]] = []
+        field_states: dict[str, str] = {}
         if ak:
             q = next((x for x in ak.get("questions", []) if x["question_id"] == question_id), None)
             if q:
@@ -622,6 +686,9 @@ def create_app(
                     fid = f["field_id"]
                     rec = sub["run"]["records"].get(fid)
                     if rec and rec["verdict"] in ("uncertain", "incorrect"):
+                        ov = sub["overrides"].get(fid)
+                        eff = ov["teacher_verdict"] if ov else rec["verdict"]
+                        field_states[fid] = eff
                         targets.append(
                             {
                                 "field_id": fid,
@@ -633,24 +700,41 @@ def create_app(
         if not targets:
             return Response(photo.read_bytes(), media_type="image/jpeg")
 
-        try:
-            boxes, _ = locate_question_and_exceptions(
-                get_vlm(),
-                photo,
-                question_id=question_id,
-                question_title=qtitle,
-                targets=targets,
-            )
-            rendered = render_highlighted_question_crop(
-                photo,
-                question_box=boxes["question_box"],
-                focus_boxes=boxes["focus_boxes"],
-            )
-            cache_path.write_bytes(rendered)
-            return Response(rendered, media_type="image/jpeg")
-        except Exception:
-            # Graceful fallback to full original photo; display locator never breaks review
-            return Response(photo.read_bytes(), media_type="image/jpeg")
+        boxes_cache = store.data_dir / "highlights" / f"{submission_id}_{question_id}_boxes.json"
+        boxes: dict[str, Any] | None = None
+        if boxes_cache.is_file():
+            try:
+                boxes = json.loads(boxes_cache.read_text(encoding="utf-8"))
+            except Exception:
+                boxes = None
+
+        if boxes is None:
+            try:
+                boxes, _ = locate_question_and_exceptions(
+                    get_vlm(),
+                    photo,
+                    question_id=question_id,
+                    question_title=qtitle,
+                    targets=targets,
+                )
+                boxes_cache.write_text(json.dumps(boxes, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                return Response(photo.read_bytes(), media_type="image/jpeg")
+
+        focus_to_draw = boxes.get("focus_boxes") or {}
+        if field_id and field_id in focus_to_draw:
+            focus_to_draw = {field_id: focus_to_draw[field_id]}
+        if field_id and state in ("correct", "incorrect", "uncertain"):
+            field_states[field_id] = state
+
+        rendered = render_highlighted_question_crop(
+            photo,
+            question_box=boxes.get("question_box"),
+            focus_boxes=focus_to_draw,
+            field_states=field_states,
+            default_state=state if state in ("correct", "incorrect", "uncertain") else "incorrect",
+        )
+        return Response(rendered, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @app.post("/api/submissions/{submission_id}/fields/{field_id}/override")
     def override_field(
