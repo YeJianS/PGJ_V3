@@ -17,7 +17,7 @@
     nav { display: flex; gap: 8px; }
     nav button { padding: 7px 14px; border: 1px solid var(--border); background: #fff; border-radius: 6px; cursor: pointer; font-size: 14px; }
     nav button.active { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
-    main { max-width: 1220px; margin: 18px auto; padding: 0 16px 48px; }
+    main { max-width: 1380px; margin: 16px auto; padding: 0 14px 48px; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
     .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
     .metric { background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
@@ -32,12 +32,12 @@
     .group-head { background: #f6f8fa; border-bottom: 1px solid var(--border); padding: 10px 14px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
     .group-title { font-size: 15px; font-weight: 700; }
     .group-answer { font-size: 12px; color: #0550ae; background: #ddf4ff; padding: 2px 8px; border-radius: 6px; margin-left: 8px; display: inline-block; }
-    .group-items { padding: 10px 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 10px; }
-    .stu-card { border: 2px solid var(--border); border-radius: 8px; padding: 8px; background: #fff; display: flex; flex-direction: column; gap: 6px; }
+    .group-items { padding: 8px 10px; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+    .stu-card { border: 2px solid var(--border); border-radius: 8px; padding: 6px; background: #fff; display: flex; flex-direction: column; gap: 5px; }
     .stu-card.st-correct { border-color: #2da44e; background: #f6fff8; }
     .stu-card.st-incorrect { border-color: #ef4444; background: #fffafa; }
     .stu-card.st-uncertain { border-color: #f59e0b; background: #fffdf5; }
-    .review-img { width: 100%; height: 175px; object-fit: contain; background: #fafafa; border-radius: 4px; border: 1px solid #e5e7eb; cursor: zoom-in; }
+    .review-img { width: 100%; height: auto; max-height: 220px; object-fit: contain; display: block; background: #fafafa; border-radius: 4px; border: 1px solid #e5e7eb; cursor: zoom-in; }
     .badge { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 12px; font-weight: 600; }
     .badge.incorrect { background: var(--red-bg); color: var(--red); }
     .badge.uncertain { background: var(--amber-bg); color: var(--amber); }
@@ -52,21 +52,32 @@
     .muted { color: var(--muted); font-size: 13px; }
     .hidden { display: none; }
 
-    /* Workbook-style Answer Key Editor */
-    .workbook-sheet { background: var(--paper); border: 1px solid #d4c9a8; border-radius: 10px; padding: 24px 28px; box-shadow: 0 2px 10px rgba(0,0,0,0.04); }
-    .wb-header { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 2px solid #2c3e50; padding-bottom: 10px; margin-bottom: 18px; }
-    .wb-header h2 { margin: 0; font-size: 20px; font-family: "KaiTi", "STKaiti", "Songti SC", serif; }
-    .wb-question { margin-bottom: 22px; }
-    .wb-q-title { font-size: 16px; font-weight: 700; margin-bottom: 12px; color: #1f2328; }
-    .wb-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 18px; }
-    @media (max-width: 820px) { .wb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    /* Workbook-style Answer Key Editor (Side-by-side original page + editable tags) */
+    .wb-split { display: grid; grid-template-columns: minmax(340px, 46%) 1fr; gap: 16px; align-items: start; }
+    @media (max-width: 980px) { .wb-split { grid-template-columns: 1fr; } }
+    .wb-orig-panel { position: sticky; top: 66px; background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 10px; }
+    .wb-orig-panel img { width: 100%; height: auto; display: block; border-radius: 6px; border: 1px solid #e5e7eb; cursor: zoom-in; }
+    .workbook-sheet { background: var(--paper); border: 1px solid #d4c9a8; border-radius: 10px; padding: 18px 20px; box-shadow: 0 2px 10px rgba(0,0,0,0.04); }
+    .wb-header { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 2px solid #2c3e50; padding-bottom: 8px; margin-bottom: 14px; }
+    .wb-header h2 { margin: 0; font-size: 18px; font-family: "KaiTi", "STKaiti", "Songti SC", serif; }
+    .wb-question { margin-bottom: 18px; padding-bottom: 12px; border-bottom: 1px dashed #e2d9be; }
+    .wb-question:last-child { border-bottom: none; margin-bottom: 0; }
+    .wb-q-title { font-size: 15px; font-weight: 700; margin-bottom: 8px; color: #1f2328; }
+    .wb-tag-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-bottom: 10px; }
+    .wb-tag { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; padding: 2px 7px; border-radius: 99px; font-weight: 600; }
+    .wb-tag.kp { background: #ddf4ff; color: #0550ae; }
+    .wb-tag.comp { background: #fff8c5; color: #9a6700; }
+    .wb-tag button { border: none; background: transparent; cursor: pointer; font-size: 12px; line-height: 1; padding: 0 1px; color: inherit; opacity: 0.7; }
+    .wb-tag button:hover { opacity: 1; }
+    .wb-tag-select { font-size: 11px; padding: 2px 6px; border: 1px dashed #8c959f; border-radius: 99px; background: #fff; color: #24292f; cursor: pointer; max-width: 150px; }
+    .wb-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 10px; }
+    @media (max-width: 1200px) { .wb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     @media (max-width: 520px) { .wb-grid { grid-template-columns: 1fr; } }
-    .wb-slot { display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: #fff; border: 1px solid #e6dec8; border-radius: 6px; }
-    .wb-slot .lbl { font-size: 14px; flex: 1; color: #24292f; }
-    .wb-slot input { width: 84px; padding: 4px 8px; font-size: 15px; font-weight: 700; color: #0969da; border: 1px solid #8c959f; border-radius: 4px; text-align: center; background: #f8fbff; }
-    .wb-open { background: #fff; border: 1px solid #e6dec8; border-radius: 8px; padding: 12px 14px; margin-bottom: 10px; }
-    .wb-open textarea { width: 100%; min-height: 68px; margin-top: 6px; padding: 8px; font-size: 14px; border: 1px solid var(--border); border-radius: 6px; font-family: inherit; }
-    .wb-kp { font-size: 11px; color: #57606a; background: #eef2f6; padding: 2px 6px; border-radius: 4px; margin-right: 4px; }
+    .wb-slot { display: flex; align-items: center; gap: 6px; padding: 6px 8px; background: #fff; border: 1px solid #e6dec8; border-radius: 6px; }
+    .wb-slot .lbl { font-size: 13px; flex: 1; color: #24292f; }
+    .wb-slot input { width: 68px; padding: 3px 6px; font-size: 14px; font-weight: 700; color: #0969da; border: 1px solid #8c959f; border-radius: 4px; text-align: center; background: #f8fbff; }
+    .wb-open { background: #fff; border: 1px solid #e6dec8; border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
+    .wb-open textarea { width: 100%; min-height: 62px; margin-top: 6px; padding: 7px; font-size: 13px; border: 1px solid var(--border); border-radius: 6px; font-family: inherit; }
 
     /* Charts & Tables -> Classroom Data Dashboard (Dark Big-Screen Style) */
     .dashboard-shell { background: radial-gradient(circle at top right, #1a2947, #0b1220 70%); color: #e6edf3; border-radius: 14px; padding: 20px 22px; box-shadow: 0 10px 30px rgba(8,15,30,0.28); }
@@ -161,14 +172,25 @@
       </div>
 
       <div id="wb-editor-wrap" class="hidden">
-        <div class="workbook-sheet" id="wb-sheet"></div>
-        <div style="margin-top:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-          <button class="btn" id="ak-save-draft">保存草稿</button>
-          <button class="btn ok" id="ak-approve">教师核对无误，确认发布</button>
-          <button class="btn" id="toggle-raw-json" style="margin-left:auto;">高级：查看/编辑原始 JSON</button>
-        </div>
-        <div id="raw-json-wrap" class="hidden">
-          <textarea id="ak-json" class="raw-json"></textarea>
+        <div class="wb-split">
+          <div class="wb-orig-panel" id="wb-orig-panel">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <strong style="font-size:13px;">原作业本页面（含原题与配图）</strong>
+              <a id="wb-orig-link" class="muted" style="text-decoration:none;" href="#" target="_blank">放大查看 ↗</a>
+            </div>
+            <div id="wb-orig-img-box" class="muted">暂无关联空白原页图</div>
+          </div>
+          <div>
+            <div class="workbook-sheet" id="wb-sheet"></div>
+            <div style="margin-top:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+              <button class="btn" id="ak-save-draft">保存草稿</button>
+              <button class="btn ok" id="ak-approve">教师核对无误，确认发布</button>
+              <button class="btn" id="toggle-raw-json" style="margin-left:auto;">高级：原始 JSON</button>
+            </div>
+            <div id="raw-json-wrap" class="hidden">
+              <textarea id="ak-json" class="raw-json"></textarea>
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -363,10 +385,21 @@
       }
     }
 
+    let currentBlankImageUrl = null;
+
     window.openAk = async (page) => {
       const data = await api(`/api/answer-keys/${page}`);
       currentAk = data.answer_key;
       currentCatalog = data.catalog || { knowledge: {}, competencies: {} };
+      currentBlankImageUrl = data.blank_image_url || null;
+      if (currentBlankImageUrl) {
+        $("wb-orig-link").href = currentBlankImageUrl;
+        $("wb-orig-link").classList.remove("hidden");
+        $("wb-orig-img-box").innerHTML = `<img src="${currentBlankImageUrl}" alt="空白原页" onclick="window.open('${currentBlankImageUrl}','_blank')" />`;
+      } else {
+        $("wb-orig-link").classList.add("hidden");
+        $("wb-orig-img-box").textContent = "该页尚未上传空白原页扫描图。";
+      }
       renderWorkbookSheet();
       $("wb-editor-wrap").classList.remove("hidden");
       $("ak-status").textContent = `当前正在核对：第 ${page} 页（状态：${currentAk.status === "teacher_approved" ? "教师已发布" : "草稿待审核"}）`;
@@ -378,6 +411,60 @@
         b.classList.toggle("primary", currentAk && b.textContent.startsWith(`第 ${currentAk.page} 页`));
       });
     }
+
+    function _renderTagBar(ruleIds, kpIds, compIds) {
+      const rKey = encodeURIComponent(JSON.stringify(ruleIds));
+      const kpPills = kpIds.map(id =>
+        `<span class="wb-tag kp">${esc(currentCatalog.knowledge[id] || id)}<button title="移除" onclick="removeTag('${rKey}','knowledge_ids','${esc(id)}')">×</button></span>`
+      ).join("");
+      const compPills = compIds.map(id =>
+        `<span class="wb-tag comp">${esc(currentCatalog.competencies[id] || id)}<button title="移除" onclick="removeTag('${rKey}','competency_ids','${esc(id)}')">×</button></span>`
+      ).join("");
+      const kpOpts = Object.entries(currentCatalog.knowledge || {})
+        .filter(([id]) => !kpIds.includes(id))
+        .map(([id, title]) => `<option value="${esc(id)}">${esc(title)}</option>`).join("");
+      const compOpts = Object.entries(currentCatalog.competencies || {})
+        .filter(([id]) => !compIds.includes(id))
+        .map(([id, title]) => `<option value="${esc(id)}">${esc(title)}</option>`).join("");
+
+      return `
+        <div class="wb-tag-bar">
+          ${kpPills}${compPills}
+          <select class="wb-tag-select" onchange="addTag('${rKey}','knowledge_ids',this)">
+            <option value="">+ 知识点</option>${kpOpts}
+          </select>
+          <select class="wb-tag-select" onchange="addTag('${rKey}','competency_ids',this)">
+            <option value="">+ 核心素养</option>${compOpts}
+          </select>
+        </div>
+      `;
+    }
+
+    window.addTag = (rKey, field, sel) => {
+      const val = sel.value;
+      if (!val || !currentAk) return;
+      currentAk = collectWorkbookEdits();
+      const rids = new Set(JSON.parse(decodeURIComponent(rKey)));
+      for (const r of currentAk.rules) {
+        if (rids.has(r.rule_id)) {
+          r[field] = Array.isArray(r[field]) ? r[field] : [];
+          if (!r[field].includes(val)) r[field].push(val);
+        }
+      }
+      renderWorkbookSheet();
+    };
+
+    window.removeTag = (rKey, field, val) => {
+      if (!currentAk) return;
+      currentAk = collectWorkbookEdits();
+      const rids = new Set(JSON.parse(decodeURIComponent(rKey)));
+      for (const r of currentAk.rules) {
+        if (rids.has(r.rule_id) && Array.isArray(r[field])) {
+          r[field] = r[field].filter(x => x !== val);
+        }
+      }
+      renderWorkbookSheet();
+    };
 
     function renderWorkbookSheet() {
       const ak = currentAk;
@@ -391,13 +478,15 @@
         const jointOpenRules = [];
         const essayOpenRules = [];
         const seenRids = new Set();
-        const qKps = new Set();
-        const qComps = new Set();
+        const qRuleIds = [];
+        const qKps = [];
+        const qComps = [];
 
         for (const f of q.fields) {
           const r = ruleByFid[f.field_id] || {};
-          (r.knowledge_ids || []).forEach(k => qKps.add(currentCatalog.knowledge[k] || k));
-          (r.competency_ids || []).forEach(c => qComps.add(currentCatalog.competencies[c] || c));
+          if (r.rule_id && !qRuleIds.includes(r.rule_id)) qRuleIds.push(r.rule_id);
+          (r.knowledge_ids || []).forEach(k => { if (!qKps.includes(k)) qKps.push(k); });
+          (r.competency_ids || []).forEach(c => { if (!qComps.includes(c)) qComps.push(c); });
           if (r.kind === "integer" || r.kind === "choice") {
             shortFields.push({ f, r });
           } else if (!seenRids.has(r.rule_id)) {
@@ -409,11 +498,6 @@
             }
           }
         }
-
-        const qTagsHtml = [
-          ...[...qKps].map(t => `<span class="wb-kp" style="background:#ddf4ff;color:#0550ae;">${esc(t)}</span>`),
-          ...[...qComps].map(t => `<span class="wb-kp" style="background:#fff8c5;color:#9a6700;">${esc(t)}</span>`),
-        ].join("");
 
         let body = "";
         if (shortFields.length) {
@@ -432,41 +516,31 @@
           body += `<div class="wb-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));">` + jointOpenRules.map(({ f, r }) => {
             const lbl = f.prompt_label || "开放算式填空";
             return `
-              <div class="wb-open" style="margin-bottom:0;padding:10px 12px;">
-                <div style="font-weight:600;font-size:14px;margin-bottom:4px;">${esc(lbl)}</div>
-                <textarea style="min-height:46px;font-size:13px;" data-open-rule-id="${esc(r.rule_id)}">${esc(r.basis || "")}</textarea>
+              <div class="wb-open" style="margin-bottom:0;padding:8px 10px;">
+                <div style="font-weight:600;font-size:13px;margin-bottom:4px;">${esc(lbl)}</div>
+                <textarea style="min-height:42px;font-size:12px;" data-open-rule-id="${esc(r.rule_id)}">${esc(r.basis || "")}</textarea>
               </div>
             `;
           }).join("") + `</div>`;
         }
         if (essayOpenRules.length) {
-          body += essayOpenRules.map(({ f, r }) => {
-            const rTags = [
-              ...(r.knowledge_ids || []).map(k => `<span class="wb-kp" style="background:#ddf4ff;color:#0550ae;">${esc(currentCatalog.knowledge[k] || k)}</span>`),
-              ...(r.competency_ids || []).map(c => `<span class="wb-kp" style="background:#fff8c5;color:#9a6700;">${esc(currentCatalog.competencies[c] || c)}</span>`),
-            ].join("");
-            return `
-              <div class="wb-open">
-                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
-                  <strong>${esc(f.prompt_label || "解答题")}</strong>
-                  <div>${rTags}</div>
-                </div>
-                <textarea data-open-rule-id="${esc(r.rule_id)}">${esc(r.basis || "")}</textarea>
-                <div style="margin-top:6px;display:flex;gap:16px;font-size:13px;">
-                  <label><input type="checkbox" data-req-sol="${esc(r.rule_id)}" ${r.requires_solution ? "checked" : ""} /> 须写出算式</label>
-                  <label><input type="checkbox" data-ord-fac="${esc(r.rule_id)}" ${r.ordered_factors ? "checked" : ""} /> 严格要求每份数在前</label>
-                </div>
+          body += essayOpenRules.map(({ f, r }) => `
+            <div class="wb-open">
+              <div style="font-weight:600;font-size:13px;margin-bottom:4px;">${esc(f.prompt_label || "解答题")}</div>
+              ${_renderTagBar([r.rule_id], r.knowledge_ids || [], r.competency_ids || [])}
+              <textarea data-open-rule-id="${esc(r.rule_id)}">${esc(r.basis || "")}</textarea>
+              <div style="margin-top:6px;display:flex;gap:14px;font-size:12px;">
+                <label><input type="checkbox" data-req-sol="${esc(r.rule_id)}" ${r.requires_solution ? "checked" : ""} /> 须写出算式</label>
+                <label><input type="checkbox" data-ord-fac="${esc(r.rule_id)}" ${r.ordered_factors ? "checked" : ""} /> 严格要求每份数在前</label>
               </div>
-            `;
-          }).join("");
+            </div>
+          `).join("");
         }
 
         return `
           <div class="wb-question">
-            <div class="wb-q-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-              <span>${qi + 1}. ${esc(q.title || ("第 " + (qi + 1) + " 题"))}</span>
-              <div>${qTagsHtml}</div>
-            </div>
+            <div class="wb-q-title">${qi + 1}. ${esc(q.title || ("第 " + (qi + 1) + " 题"))}</div>
+            ${_renderTagBar(qRuleIds, qKps, qComps)}
             ${body}
           </div>
         `;

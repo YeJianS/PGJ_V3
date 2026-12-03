@@ -14,6 +14,16 @@ PREVIEW_DIR = Path("data/preview")
 HOLDOUT_RUNS = Path("data/runs/phase1-holdout-v1")
 HOLDOUT_PHOTOS = Path("data/holdout/photos")
 ANSWER_KEYS = Path("data/benchmark/answer_keys")
+OLD_V2 = Path("D:/Ai_projects/CAT_pgj_v2/data/v2")
+
+# Known read-only blank template images for P45-P50 (for visual side-by-side answer review)
+BLANK_TEMPLATE_SHAS = {
+    45: "4b407227892483643ff1c1dc5286260dead5d540b378f4a1d6858af2325529ed",
+    46: "b6bce7d3e985bcec88d7244c6621c70ae9022d6b826e9b7a41fc37cdac799a0a",
+    48: "5decf4bccc29e7ef2af328154d2d1cd9dbd68eb53626f29d5cb82b316030ddf1",
+    49: "8e8985f92cd0c99db4f3e7f5caadf9788328c54d2ef011158f57d5b118c9ac82",
+    50: "285f820d4dad7213ac1f6e713251cd9ee4eb9e6fe7e4c2313871005b05c9a6cd",
+}
 
 # Synthetic preview roster names (for UI preview only; never real student names)
 MOCK_STUDENTS = [
@@ -116,11 +126,19 @@ def main() -> None:
                     "fields": v3_fields,
                 }
             )
+        blank_sha = BLANK_TEMPLATE_SHAS.get(page)
+        stored_blank_sha = None
+        if blank_sha:
+            found = next((p for p in OLD_V2.rglob(blank_sha) if p.is_file()), None)
+            if found:
+                stored_blank_sha, _ = store.store_photo_bytes(found.read_bytes())
+
         ak = {
             "schema": SCHEMA_VERSION,
             "workbook_id": "WB-G2A-2025",
             "page": page,
             "status": "teacher_approved",
+            "blank_photo_sha256": stored_blank_sha,
             "questions": v3_questions,
             "rules": v3_rules,
         }

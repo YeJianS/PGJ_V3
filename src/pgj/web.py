@@ -446,11 +446,32 @@ def create_app(
         if not ak:
             raise HTTPException(status_code=404, detail="答案表不存在")
         cat = CurriculumCatalog.load("curriculum-g2a.json")
+        blank_sha = ak.get("blank_photo_sha256") or ak.get("draft_meta", {}).get("source_sha256")
+        has_blank = bool(blank_sha and store.photo_path(str(blank_sha)).is_file())
         return {
             "answer_key": ak,
             "review_markdown": render_teacher_review_markdown(ak, catalog=cat),
             "catalog": {"knowledge": cat.knowledge, "competencies": cat.competencies},
+            "blank_image_url": f"/api/answer-keys/{page}/blank-image?workbook_id={workbook_id}" if has_blank else None,
         }
+
+    @app.get("/api/answer-keys/{page}/blank-image")
+    def get_answer_key_blank_image(
+        page: int,
+        request: Request,
+        workbook_id: str = "WB-G2A-2025",
+    ) -> Response:
+        require_teacher(request)
+        ak = store.get_answer_key(workbook_id, page)
+        if not ak:
+            raise HTTPException(status_code=404, detail="答案表不存在")
+        blank_sha = ak.get("blank_photo_sha256") or ak.get("draft_meta", {}).get("source_sha256")
+        if not blank_sha:
+            raise HTTPException(status_code=404, detail="未关联空白原页图")
+        p = store.photo_path(str(blank_sha))
+        if not p.is_file():
+            raise HTTPException(status_code=404, detail="空白原页图文件缺失")
+        return Response(p.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
     @app.post("/api/answer-keys/draft")
     async def draft_answer_key(
