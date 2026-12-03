@@ -1,0 +1,90 @@
+"""Unit tests for canonical normalization, deterministic grading, and benchmark metrics."""
+
+from __future__ import annotations
+
+import unittest
+
+from pgj.canonical import normalize_text, parse_chinese_integer, parse_integer_answer
+from pgj.evaluator import evaluate_field, summarize_metrics
+from pgj.grader import grade_deterministic
+
+
+class CanonicalAndGraderTests(unittest.TestCase):
+    def test_normalize_text_math_and_fullwidth(self) -> None:
+        self.assertEqual(normalize_text("２×９＝１８"), "2×9=18")
+        self.assertEqual(normalize_text("$16 \\div 3 = 6$"), "16÷3=6")
+        self.assertEqual(normalize_text("48−18=30元"), "48-18=30元")
+        self.assertEqual(normalize_text("3x8=24"), "3×8=24")
+
+    def test_chinese_integers(self) -> None:
+        self.assertEqual(parse_chinese_integer("零"), 0)
+        self.assertEqual(parse_chinese_integer("八"), 8)
+        self.assertEqual(parse_chinese_integer("十"), 10)
+        self.assertEqual(parse_chinese_integer("十八"), 18)
+        self.assertEqual(parse_chinese_integer("二十七"), 27)
+        self.assertEqual(parse_chinese_integer("八十一"), 81)
+        self.assertIsNone(parse_chinese_integer("不知道"))
+
+    def test_parse_integer_answer(self) -> None:
+        self.assertEqual(parse_integer_answer("written", "91").value, 91)
+        self.assertEqual(parse_integer_answer("written", "=16").value, 16)
+        self.assertEqual(parse_integer_answer("written", "4×8=32").value, 32)
+        # Invalid calculation must NOT be projected as an integer
+        self.assertEqual(parse_integer_answer("written", "3×9=39").state, "unparsed")
+        self.assertEqual(parse_integer_answer("unclear", "8?").state, "unclear")
+        self.assertEqual(parse_integer_answer("blank", "").state, "blank")
+
+    def test_grade_deterministic_regression_cases(self) -> None:
+        answer_key = {
+            "rules": [
+                {"rule_id": "r1", "kind": "integer", "field_ids": ["q2-f6"], "expected": 81},
+                {"rule_id": "r2", "kind": "integer", "field_ids": ["q2-f7"], "expected": 27},
+                {"rule_id": "r3", "kind": "integer", "field_ids": ["q1-f9"], "expected": 16},
+                {"rule_id": "r4", "kind": "choice", "field_ids": ["q1-f1"], "accepted": ["二十七"], "known": ["二十七"]},
+            ]
+        }
+        transcriptions = {
+            "q2-f6": {"status": "written", "literal": "91"},
+            "q2-f7": {"status": "written", "literal": "25"},
+            "q1-f9": {"status": "written", "literal": "16"},
+            "q1-f1": {"status": "written", "literal": "二十七"},
+        }
+        judgments, pending = grade_deterministic(answer_key, transcriptions)
+        self.assertEqual(pending, [])
+        self.assertEqual(judgments["q2-f6"].verdict, "incorrect")
+        self.assertEqual(judgments["q2-f7"].verdict, "incorrect")
+        self.assertEqual(judgments["q1-f9"].verdict, "correct")
+        self.assertEqual(judgments["q1-f1"].verdict, "correct")
+
+    def test_evaluator_metrics_and_guards(self) -> None:
+        rows = [
+            evaluate_field(
+                case="P45-R03",
+                page=45,
+                field_id="q2-f6",
+                gold={"status": "written", "verdict": "incorrect", "literal": "91", "exact_literal": True},
+                pred_transcription={"status": "written", "literal": "91"},
+                pred_verdict="incorrect",
+                guard=["uncertain", "incorrect"],
+                baseline_verdict="incorrect",
+            ),
+            evaluate_field(
+                case="P45-R03",
+                page=45,
+                field_id="q2-f7",
+                gold={"status": "written", "verdict": "incorrect", "literal": "25", "exact_literal": True},
+                pred_transcription={"status": "written", "literal": "27"},
+                pred_verdict="correct",
+                guard=["uncertain", "incorrect"],
+                baseline_verdict="incorrect",
+            ),
+        ]
+        summary = summarize_metrics(rows)
+        self.assertEqual(summary["decision_rate"]["numerator"], 2)
+        self.assertEqual(summary["decision_rate"]["denominator"], 2)
+        self.assertEqual(summary["confirmed_error_rate"]["numerator"], 1)
+        self.assertEqual(summary["guards_failed"], ["P45-R03:q2-f7"])
+
+
+if __name__ == "__main__":
+    unittest.main()

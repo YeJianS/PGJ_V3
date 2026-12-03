@@ -1,0 +1,451 @@
+{
+  "version": "g3-std2022-volumes-1",
+  "sources": [],
+  "nodes": [
+    {
+      "id": "K-G3-01",
+      "kind": "knowledge",
+      "title": "从不同方位观察物体",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 图形的认识与测量",
+      "metadata": {
+        "volumes": [
+          "三上"
+        ],
+        "evidence": "由视图辨认观察位置，或预测换到另一面后能看见的形状。"
+      }
+    },
+    {
+      "id": "K-G3-02",
+      "kind": "knowledge",
+      "title": "长度单位与估测",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 图形的认识与测量",
+      "metadata": {
+        "volumes": [
+          "三上"
+        ],
+        "evidence": "选择毫米、分米或千米描述长度，并检验估计的合理性。"
+      }
+    },
+    {
+      "id": "K-G3-03",
+      "kind": "knowledge",
+      "title": "长度单位换算",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 图形的认识与测量",
+      "metadata": {
+        "volumes": [
+          "三上"
+        ],
+        "evidence": "在不同长度单位之间换算或比较测量结果。"
+      }
+    },
+    {
+      "id": "K-G3-04",
+      "kind": "knowledge",
+      "title": "直线、射线和线段",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 图形的认识与测量",
+      "metadata": {
+        "volumes": [
+          "三上"
+        ],
+        "evidence": "根据端点和延伸方式区分三种线，辨认或画出线段。"
+      }
+    },
+    {
+      "id": "K-G3-05",
+      "kind": "knowledge",
+      "title": "线段的测量与作图",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 图形的认识与测量",
+      "metadata": {
+        "volumes": [
+          "三上"
+        ],
+        "evidence": "用工具比较、量取或画出给定长度的线段。"
+      }
+    },
+    {
+      "id": "K-G3-06",
+      "kind": "knowledge",
+      "title": "角的组成与大小比较",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 图形的认识与测量",
+      "metadata": {
+        "volumes": [
+          "三上"
+        ],
+        "evidence": "找出顶点和两条边，依据两边张开的程度比较角。"
+      }
+    },
+    {
+      "id": "K-G3-07",
+      "kind": "knowledge",
+      "title": "直角、锐角和钝角",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 图形的认识与测量",
+      "metadata": {
+        "volumes": [
+          "三上"
+        ],
+        "evidence": "以直角为参照辨认、分类、数出或画出图中的角。"
+      }
+    },
+    {
+      "id": "K-G3-08",
+      "kind": "knowledge",
+      "title": "角的拼合与分解",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 图形的认识与测量",
+      "metadata": {
+        "volumes": [
+          "三上"
+        ],
+        "evidence": "根据已知的角，通过拼、分或叠合判断所得角的大小和种类。"
+      }
+    },
+    {
+      "id": "K-G3-09",
+      "kind": "knowledge",
+      "title": "两步混合运算",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 数与运算",
+      "metadata": {
+        "volumes": [
+          "三上"
+        ],
+        "evidence": "确定乘除、加减和括号的运算次序，并解释分步计算的含义。"
+      }
+    },
+    {
+      "id": "K-G3-10",
+      "kind": "knowledge",
+      "title": "多位数乘一位数",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 数与运算",
+      "metadata": {
+        "volumes": [
+          "三上"
+        ],
+        "evidence": "用口算或竖式处理整数乘法，理解进位及数位对齐。"
+      }
+    },
+    {
+      "id": "K-G3-11",
+      "kind": "knowledge",
+      "title": "乘法估算与检验",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 数与运算",
+      "metadata": {
+        "volumes": [
+          "三上"
+        ],
+        "evidence": "用接近的整十、整百数估算乘积，判断答案范围。"
+      }
+    },
+    {
+      "id": "K-G3-12",
+      "kind": "knowledge",
+      "title": "分数表示的一部分",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 数与运算",
+      "metadata": {
+        "volumes": [
+          "三上"
+        ],
+        "evidence": "把同一整体平均分，用分数表示所取部分。"
+      }
+    },
+    {
+      "id": "K-G3-13",
+      "kind": "knowledge",
+      "title": "简单分数的大小比较",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 数与运算",
+      "metadata": {
+        "volumes": [
+          "三上"
+        ],
+        "evidence": "在同一整体下借助图示或分数的意义比较大小。"
+      }
+    },
+    {
+      "id": "K-G3-14",
+      "kind": "knowledge",
+      "title": "简单同分母分数加减",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 数与运算",
+      "metadata": {
+        "volumes": [
+          "三上"
+        ],
+        "evidence": "用分数表示合并或去掉几份的结果。"
+      }
+    },
+    {
+      "id": "K-G3-15",
+      "kind": "knowledge",
+      "title": "质量单位与换算",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 综合与实践",
+      "metadata": {
+        "volumes": [
+          "三上"
+        ],
+        "evidence": "以实际物品为参照选择克、千克或吨，进行换算。"
+      }
+    },
+    {
+      "id": "K-G3-16",
+      "kind": "knowledge",
+      "title": "称量与等量替换",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 综合与实践",
+      "metadata": {
+        "volumes": [
+          "三上"
+        ],
+        "evidence": "在称量问题中用可以比较的等量代替未知量。"
+      }
+    },
+    {
+      "id": "K-G3-17",
+      "kind": "knowledge",
+      "title": "生活中的平移",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 图形的位置与运动",
+      "metadata": {
+        "volumes": [
+          "三下"
+        ],
+        "evidence": "辨认物体沿一定方向整体移动的现象。"
+      }
+    },
+    {
+      "id": "K-G3-18",
+      "kind": "knowledge",
+      "title": "生活中的旋转",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 图形的位置与运动",
+      "metadata": {
+        "volumes": [
+          "三下"
+        ],
+        "evidence": "找出转动围绕的位置并辨别转动方向。"
+      }
+    },
+    {
+      "id": "K-G3-19",
+      "kind": "knowledge",
+      "title": "轴对称现象",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 图形的位置与运动",
+      "metadata": {
+        "volumes": [
+          "三下"
+        ],
+        "evidence": "通过折叠或想象折叠判断两侧能否重合。"
+      }
+    },
+    {
+      "id": "K-G3-20",
+      "kind": "knowledge",
+      "title": "长方形与正方形的特征",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 图形的认识与测量",
+      "metadata": {
+        "volumes": [
+          "三下"
+        ],
+        "evidence": "依据边、角的特点辨认和说明这两种四边形。"
+      }
+    },
+    {
+      "id": "K-G3-21",
+      "kind": "knowledge",
+      "title": "周长的测量与计算",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 图形的认识与测量",
+      "metadata": {
+        "volumes": [
+          "三下"
+        ],
+        "evidence": "沿边界度量一周，计算长方形或正方形的周长。"
+      }
+    },
+    {
+      "id": "K-G3-22",
+      "kind": "knowledge",
+      "title": "面积与面积单位",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 图形的认识与测量",
+      "metadata": {
+        "volumes": [
+          "三下"
+        ],
+        "evidence": "选择平方单位度量面的大小，区分面积和周长。"
+      }
+    },
+    {
+      "id": "K-G3-23",
+      "kind": "knowledge",
+      "title": "面积单位换算",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 图形的认识与测量",
+      "metadata": {
+        "volumes": [
+          "三下"
+        ],
+        "evidence": "从单位正方形铺排的关系推算相邻面积单位的进率。"
+      }
+    },
+    {
+      "id": "K-G3-24",
+      "kind": "knowledge",
+      "title": "长方形与正方形面积",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 图形的认识与测量",
+      "metadata": {
+        "volumes": [
+          "三下"
+        ],
+        "evidence": "用长和宽或边长计算面积，解释计算与铺排的关系。"
+      }
+    },
+    {
+      "id": "K-G3-25",
+      "kind": "knowledge",
+      "title": "除数是一位数的整数除法",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 数与运算",
+      "metadata": {
+        "volumes": [
+          "三下"
+        ],
+        "evidence": "按位分配并求商和余数，检查商的位置和余数范围。"
+      }
+    },
+    {
+      "id": "K-G3-26",
+      "kind": "knowledge",
+      "title": "除法估算与验算",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 数与运算",
+      "metadata": {
+        "volumes": [
+          "三下"
+        ],
+        "evidence": "估计商的范围，用乘法及余数验证结果。"
+      }
+    },
+    {
+      "id": "K-G3-27",
+      "kind": "knowledge",
+      "title": "小数的初步认识与比较",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 数与运算",
+      "metadata": {
+        "volumes": [
+          "三下"
+        ],
+        "evidence": "用小数表达价格或测量值，读写并比较简单小数。"
+      }
+    },
+    {
+      "id": "K-G3-28",
+      "kind": "knowledge",
+      "title": "简单小数加减",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 数与运算",
+      "metadata": {
+        "volumes": [
+          "三下"
+        ],
+        "evidence": "在计量或购物情境中按相同数位进行加减。"
+      }
+    },
+    {
+      "id": "K-G3-29",
+      "kind": "knowledge",
+      "title": "收集与分类记录数据",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 数据的收集、整理与表达",
+      "metadata": {
+        "volumes": [
+          "三下"
+        ],
+        "evidence": "根据问题确定收集对象和分类标准，记录结果。"
+      }
+    },
+    {
+      "id": "K-G3-30",
+      "kind": "knowledge",
+      "title": "统计表的整理与解读",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 数据的收集、整理与表达",
+      "metadata": {
+        "volumes": [
+          "三下"
+        ],
+        "evidence": "整理表中数据，比较类别并说明能够支持的结论。"
+      }
+    },
+    {
+      "id": "K-G3-31",
+      "kind": "knowledge",
+      "title": "年月日与日历",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 综合与实践",
+      "metadata": {
+        "volumes": [
+          "三下"
+        ],
+        "evidence": "利用日历判断月长、闰年和日期之间的间隔。"
+      }
+    },
+    {
+      "id": "K-G3-32",
+      "kind": "knowledge",
+      "title": "24时记时与经过时间",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 综合与实践",
+      "metadata": {
+        "volumes": [
+          "三下"
+        ],
+        "evidence": "转换两种记时方式，根据起止时刻计算经过时间。"
+      }
+    },
+    {
+      "id": "K-G3-33",
+      "kind": "knowledge",
+      "title": "用图或算式表达数量关系",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 数量关系",
+      "metadata": {
+        "volumes": [
+          "三上",
+          "三下"
+        ],
+        "evidence": "用图示、文字或算式表示已知量和所求量的关系。"
+      }
+    },
+    {
+      "id": "K-G3-34",
+      "kind": "knowledge",
+      "title": "用两步运算解决实际问题",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容 · 小学第二学段 · 数量关系",
+      "metadata": {
+        "volumes": [
+          "三上",
+          "三下"
+        ],
+        "evidence": "从问题选取数据，确定中间量，分步求解并检验。"
+      }
+    }
+  ],
+  "edges": []
+}

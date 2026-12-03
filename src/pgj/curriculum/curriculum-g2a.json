@@ -1,0 +1,2108 @@
+{
+  "version": "g2a-draft-1",
+  "sources": [
+    {
+      "id": "SRC-STD-2022",
+      "title": "义务教育数学课程标准（2022年版，2022-05-09修订）",
+      "status": "verified_source",
+      "url": "https://www.moe.gov.cn/srcsite/A26/s8001/202204/W020220510531636118932.pdf",
+      "local_path": "data/references/math-standard-2022.pdf",
+      "note": "教育部公开文件；条目为整理摘要，不代替原文。"
+    },
+    {
+      "id": "SRC-TEXT-G2A",
+      "title": "人教新版数学二年级上册候选PDF",
+      "status": "edition_pending",
+      "url": "",
+      "local_path": "data/references/textbook-grade2-upper-candidate.pdf",
+      "note": "版权页缺正式ISBN与版次；目录及内容可用于草案，未确认与实物作业本配套。"
+    },
+    {
+      "id": "SRC-WORKBOOK",
+      "title": "浙江教育出版社数学课堂作业本二年级上册",
+      "status": "physical_confirmed",
+      "url": "",
+      "local_path": "",
+      "note": "用户实物：ISBN 978-7-231-00208-9，2025年8月第1版，2026年7月第2次印刷。正确内页待提供；旧模板隔离。"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "COMP-01",
+      "kind": "competency",
+      "title": "数感",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "比较数量、判断计算结果是否合理；需有估计或解释证据。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "COMP-02",
+      "kind": "competency",
+      "title": "量感",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "选择长度单位、建立长度表象、估测并检验测量结果。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "COMP-03",
+      "kind": "competency",
+      "title": "符号意识",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "解释乘除符号和算式中各数在具体情境中的含义。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "COMP-04",
+      "kind": "competency",
+      "title": "运算能力",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "理解算理并选择适当方法正确计算，区分理解与熟练。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "COMP-05",
+      "kind": "competency",
+      "title": "几何直观",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "借助图、圈分或示意图表达数量关系并帮助解决问题。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "COMP-06",
+      "kind": "competency",
+      "title": "空间观念",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "根据参照物判断位置、方向，并解释观察位置的影响。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "COMP-07",
+      "kind": "competency",
+      "title": "推理意识",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "说明分类依据、口诀规律或计算方法的理由。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "COMP-08",
+      "kind": "competency",
+      "title": "数据意识",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "根据问题分类整理数据，依据统计结果作出解释。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "COMP-09",
+      "kind": "competency",
+      "title": "模型意识",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "识别同一类数量结构，说明为何可用乘法或除法表示。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "COMP-10",
+      "kind": "competency",
+      "title": "应用意识",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "在生活任务中选用数学知识并解释结果的实际意义。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "COMP-11",
+      "kind": "competency",
+      "title": "创新意识",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "提出不同问题或方法并说明其合理性，须有开放任务证据。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "STD-NUM",
+      "kind": "standard",
+      "title": "数与运算：乘除意义、算理与简单整数乘除",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页18—19；PDF页25—26",
+      "metadata": {
+        "domain": "数与代数",
+        "stage": "第一学段（1—2年级）",
+        "scope": "第一学段覆盖1—2年级；本册仅取表内乘除子集。",
+        "paraphrase": true
+      }
+    },
+    {
+      "id": "STD-REL",
+      "kind": "standard",
+      "title": "数量关系：用运算表示情境并解释结果",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页19；PDF页26",
+      "metadata": {
+        "domain": "数与代数",
+        "stage": "第一学段（1—2年级）",
+        "scope": "把具体情境转成算式，解释数量关系和结果。",
+        "paraphrase": true
+      }
+    },
+    {
+      "id": "STD-LENGTH",
+      "kind": "standard",
+      "title": "图形的认识与测量：长度单位、估测和测量",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容，小学部分，图形与几何，第一学段",
+      "metadata": {
+        "domain": "图形与几何",
+        "stage": "第一学段（1—2年级）",
+        "scope": "本册侧重厘米、米及测量；不等于本学段全部图形内容。",
+        "paraphrase": true
+      }
+    },
+    {
+      "id": "STD-DATA",
+      "kind": "standard",
+      "title": "数据分类：确定标准、分类整理与交流",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容，小学部分，统计与概率，第一学段",
+      "metadata": {
+        "domain": "统计与概率",
+        "stage": "第一学段（1—2年级）",
+        "scope": "按标准分类，记录数量，并据结果交流。",
+        "paraphrase": true
+      }
+    },
+    {
+      "id": "STD-PRACTICE",
+      "kind": "standard",
+      "title": "综合与实践：生活情境中的方向和测量任务",
+      "source_id": "SRC-STD-2022",
+      "locator": "第一学段目标：印刷页12/PDF页19；综合与实践第一学段",
+      "metadata": {
+        "domain": "综合与实践",
+        "stage": "第一学段（1—2年级）",
+        "scope": "跨知识活动，关注操作、表达与反思。",
+        "paraphrase": true
+      }
+    },
+    {
+      "id": "TEXT-G2A",
+      "kind": "textbook",
+      "title": "人教新版数学二年级上册（候选）",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "PDF页1—5",
+      "metadata": {
+        "edition_status": "pending"
+      }
+    },
+    {
+      "id": "WB-G2A-2025",
+      "kind": "workbook",
+      "title": "数学课堂作业本·二年级上册（实物版）",
+      "source_id": "SRC-WORKBOOK",
+      "locator": "用户提供的封面、版权页",
+      "metadata": {
+        "isbn": "978-7-231-00208-9",
+        "edition": "2025-08第1版",
+        "printing": "2026-07第2次印刷",
+        "template_status": "awaiting_correct_pages",
+        "textbook_binding": "unconfirmed"
+      }
+    },
+    {
+      "id": "U01",
+      "kind": "unit",
+      "title": "分类与整理",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页1—9（PDF页6—14）；范围内内容归纳",
+      "metadata": {
+        "start_page": 1,
+        "end_page": 9,
+        "activity": false,
+        "order": 1
+      }
+    },
+    {
+      "id": "KP-U01-01",
+      "kind": "knowledge",
+      "title": "按给定标准分类",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页1—9（PDF页6—14）；范围内内容归纳",
+      "metadata": {
+        "evidence": "指出分类依据，说明每类对象的共同特征。",
+        "unit_id": "U01",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U01-02",
+      "kind": "knowledge",
+      "title": "选择不同标准再次分类",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页1—9（PDF页6—14）；范围内内容归纳",
+      "metadata": {
+        "evidence": "更换分类标准后解释分组为何变化。",
+        "unit_id": "U01",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U01-03",
+      "kind": "knowledge",
+      "title": "分类计数与图示记录",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页1—9（PDF页6—14）；范围内内容归纳",
+      "metadata": {
+        "evidence": "逐类计数并用图或表保留分类结果。",
+        "unit_id": "U01",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U01-04",
+      "kind": "knowledge",
+      "title": "根据整理结果比较与提问",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页1—9（PDF页6—14）；范围内内容归纳",
+      "metadata": {
+        "evidence": "根据各类数量提出并回答问题。",
+        "unit_id": "U01",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "U02",
+      "kind": "unit",
+      "title": "1～6的表内乘法",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页10—29（PDF页15—34）；范围内内容归纳",
+      "metadata": {
+        "start_page": 10,
+        "end_page": 29,
+        "activity": false,
+        "order": 2
+      }
+    },
+    {
+      "id": "KP-U02-01",
+      "kind": "knowledge",
+      "title": "相同加数与几个几",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页10—29（PDF页15—34）；范围内内容归纳",
+      "metadata": {
+        "evidence": "在图或情境中识别每份数与份数。",
+        "unit_id": "U02",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U02-02",
+      "kind": "knowledge",
+      "title": "乘法的意义和算式读写",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页10—29（PDF页15—34）；范围内内容归纳",
+      "metadata": {
+        "evidence": "把相同加数连加表示为乘法并解释各数。",
+        "unit_id": "U02",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U02-03",
+      "kind": "knowledge",
+      "title": "乘法算式与图示对应",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页10—29（PDF页15—34）；范围内内容归纳",
+      "metadata": {
+        "evidence": "用圈、图或摆学具说明乘法算式。",
+        "unit_id": "U02",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U02-04",
+      "kind": "knowledge",
+      "title": "2～6的乘法口诀及1的乘法",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页10—29（PDF页15—34）；范围内内容归纳",
+      "metadata": {
+        "evidence": "通过已有结果推导口诀并应用。",
+        "unit_id": "U02",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U02-05",
+      "kind": "knowledge",
+      "title": "乘加、乘减情境",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页10—29（PDF页15—34）；范围内内容归纳",
+      "metadata": {
+        "evidence": "解释不完整阵列怎样补齐或分组计算。",
+        "unit_id": "U02",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U02-06",
+      "kind": "knowledge",
+      "title": "用1～6乘法解决实际问题",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页10—29（PDF页15—34）；范围内内容归纳",
+      "metadata": {
+        "evidence": "选择乘法并解释每个数量的情境含义。",
+        "unit_id": "U02",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "U03",
+      "kind": "unit",
+      "title": "1～6的表内除法",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页30—48（PDF页35—53）；范围内内容归纳",
+      "metadata": {
+        "start_page": 30,
+        "end_page": 48,
+        "activity": false,
+        "order": 3
+      }
+    },
+    {
+      "id": "KP-U03-01",
+      "kind": "knowledge",
+      "title": "平均分与每份同样多",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页30—48（PDF页35—53）；范围内内容归纳",
+      "metadata": {
+        "evidence": "用操作说明平均分的条件。",
+        "unit_id": "U03",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U03-02",
+      "kind": "knowledge",
+      "title": "按份数平均分与按每份数分",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页30—48（PDF页35—53）；范围内内容归纳",
+      "metadata": {
+        "evidence": "比较两类分法所求数量的差异。",
+        "unit_id": "U03",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U03-03",
+      "kind": "knowledge",
+      "title": "除法的意义和算式读写",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页30—48（PDF页35—53）；范围内内容归纳",
+      "metadata": {
+        "evidence": "解释被分总量、分法与商的含义。",
+        "unit_id": "U03",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U03-04",
+      "kind": "knowledge",
+      "title": "乘除法关系",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页30—48（PDF页35—53）；范围内内容归纳",
+      "metadata": {
+        "evidence": "从同一图示写乘除算式并说明关系。",
+        "unit_id": "U03",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U03-05",
+      "kind": "knowledge",
+      "title": "用1～6乘法口诀求商",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页30—48（PDF页35—53）；范围内内容归纳",
+      "metadata": {
+        "evidence": "说明想哪句口诀以及为什么。",
+        "unit_id": "U03",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U03-06",
+      "kind": "knowledge",
+      "title": "用除法解决实际问题",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页30—48（PDF页35—53）；范围内内容归纳",
+      "metadata": {
+        "evidence": "由平均分情境建立除法算式。",
+        "unit_id": "U03",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "A01",
+      "kind": "unit",
+      "title": "校园小导游",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页49—54（PDF页54—59）；范围内内容归纳",
+      "metadata": {
+        "start_page": 49,
+        "end_page": 54,
+        "activity": true,
+        "order": 4
+      }
+    },
+    {
+      "id": "KP-A01-01",
+      "kind": "knowledge",
+      "title": "认识东南西北及相对方向",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页49—54（PDF页54—59）；范围内内容归纳",
+      "metadata": {
+        "evidence": "依据太阳、方向牌或参照物辨别方向。",
+        "unit_id": "A01",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-A01-02",
+      "kind": "knowledge",
+      "title": "描述位置与简单路线",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页49—54（PDF页54—59）；范围内内容归纳",
+      "metadata": {
+        "evidence": "在校园情境中说明位置、行走方向及参照物。",
+        "unit_id": "A01",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "U04",
+      "kind": "unit",
+      "title": "厘米和米",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页55—67（PDF页60—72）；范围内内容归纳",
+      "metadata": {
+        "start_page": 55,
+        "end_page": 67,
+        "activity": false,
+        "order": 5
+      }
+    },
+    {
+      "id": "KP-U04-01",
+      "kind": "knowledge",
+      "title": "统一长度单位的必要性",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页55—67（PDF页60—72）；范围内内容归纳",
+      "metadata": {
+        "evidence": "比较非标准单位测量结果并说明统一单位的作用。",
+        "unit_id": "U04",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U04-02",
+      "kind": "knowledge",
+      "title": "1厘米和1米的长度表象",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页55—67（PDF页60—72）；范围内内容归纳",
+      "metadata": {
+        "evidence": "用熟悉物体比画和估计长度。",
+        "unit_id": "U04",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U04-03",
+      "kind": "knowledge",
+      "title": "用直尺测量长度",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页55—67（PDF页60—72）；范围内内容归纳",
+      "metadata": {
+        "evidence": "正确对齐起点、读刻度并解释测量方法。",
+        "unit_id": "U04",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U04-04",
+      "kind": "knowledge",
+      "title": "厘米与米的关系及单位选择",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页55—67（PDF页60—72）；范围内内容归纳",
+      "metadata": {
+        "evidence": "依据实际大小选单位，理解1米=100厘米。",
+        "unit_id": "U04",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U04-05",
+      "kind": "knowledge",
+      "title": "认识线段并按长度画线段",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页55—67（PDF页60—72）；范围内内容归纳",
+      "metadata": {
+        "evidence": "辨别直与端点，按给定长度作图。",
+        "unit_id": "U04",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U04-06",
+      "kind": "knowledge",
+      "title": "长度估测、比较和实际问题",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页55—67（PDF页60—72）；范围内内容归纳",
+      "metadata": {
+        "evidence": "先估测后测量，解释差异和结果。",
+        "unit_id": "U04",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "A02",
+      "kind": "unit",
+      "title": "身体上的尺子",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页68—72（PDF页73—77）；范围内内容归纳",
+      "metadata": {
+        "start_page": 68,
+        "end_page": 72,
+        "activity": true,
+        "order": 6
+      }
+    },
+    {
+      "id": "KP-A02-01",
+      "kind": "knowledge",
+      "title": "认识与测量身体尺",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页68—72（PDF页73—77）；范围内内容归纳",
+      "metadata": {
+        "evidence": "测量一拃、一步等，记录个人实际数据。",
+        "unit_id": "A02",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-A02-02",
+      "kind": "knowledge",
+      "title": "用身体尺估测并检验",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页68—72（PDF页73—77）；范围内内容归纳",
+      "metadata": {
+        "evidence": "选择合适身体尺，比较估测与实测。",
+        "unit_id": "A02",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "U05",
+      "kind": "unit",
+      "title": "7～9的表内乘、除法",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页73—90（PDF页78—95）；范围内内容归纳",
+      "metadata": {
+        "start_page": 73,
+        "end_page": 90,
+        "activity": false,
+        "order": 7
+      }
+    },
+    {
+      "id": "KP-U05-01",
+      "kind": "knowledge",
+      "title": "7、8、9的乘法口诀",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页73—90（PDF页78—95）；范围内内容归纳",
+      "metadata": {
+        "evidence": "通过连续增加、已有口诀等推导新结果。",
+        "unit_id": "U05",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U05-02",
+      "kind": "knowledge",
+      "title": "用7～9的口诀计算乘除法",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页73—90（PDF页78—95）；范围内内容归纳",
+      "metadata": {
+        "evidence": "正确计算并在需要时解释算理。",
+        "unit_id": "U05",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U05-03",
+      "kind": "knowledge",
+      "title": "乘法口诀的整理与规律",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页73—90（PDF页78—95）；范围内内容归纳",
+      "metadata": {
+        "evidence": "解释口诀表中的规律及遗漏结果的推导。",
+        "unit_id": "U05",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U05-04",
+      "kind": "knowledge",
+      "title": "表内乘除法实际问题",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页73—90（PDF页78—95）；范围内内容归纳",
+      "metadata": {
+        "evidence": "识别数量关系，选择运算并解释结果。",
+        "unit_id": "U05",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "U06",
+      "kind": "unit",
+      "title": "复习与关联",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页91—100（PDF页96—105）；范围内内容归纳",
+      "metadata": {
+        "start_page": 91,
+        "end_page": 100,
+        "activity": false,
+        "order": 8
+      }
+    },
+    {
+      "id": "KP-U06-01",
+      "kind": "knowledge",
+      "title": "加减乘除的意义与联系",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页91—100（PDF页96—105）；范围内内容归纳",
+      "metadata": {
+        "evidence": "用图、操作或语言关联四则运算。",
+        "unit_id": "U06",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    },
+    {
+      "id": "KP-U06-02",
+      "kind": "knowledge",
+      "title": "综合整理与方法交流",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页91—100（PDF页96—105）；范围内内容归纳",
+      "metadata": {
+        "evidence": "整理知识关系并比较解决问题的方法。",
+        "unit_id": "U06",
+        "granularity": "知识点草案，不冒充正式课时名"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "TEXT-G2A:contains:U01",
+      "from_id": "TEXT-G2A",
+      "to_id": "U01",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "PDF页5目录",
+      "rationale": "目录结构；教材版次待核验。",
+      "status": "draft"
+    },
+    {
+      "id": "U01:contains:KP-U01-01",
+      "from_id": "U01",
+      "to_id": "KP-U01-01",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页1—9（PDF页6—14）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U01-01:aligns_to:STD-DATA",
+      "from_id": "KP-U01-01",
+      "to_id": "STD-DATA",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容，小学部分，统计与概率，第一学段",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U01-01:may_evidence:COMP-08",
+      "from_id": "KP-U01-01",
+      "to_id": "COMP-08",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "指出分类依据，说明每类对象的共同特征。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U01-01:may_evidence:COMP-07",
+      "from_id": "KP-U01-01",
+      "to_id": "COMP-07",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "指出分类依据，说明每类对象的共同特征。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U01:contains:KP-U01-02",
+      "from_id": "U01",
+      "to_id": "KP-U01-02",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页1—9（PDF页6—14）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U01-02:aligns_to:STD-DATA",
+      "from_id": "KP-U01-02",
+      "to_id": "STD-DATA",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容，小学部分，统计与概率，第一学段",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U01-02:may_evidence:COMP-08",
+      "from_id": "KP-U01-02",
+      "to_id": "COMP-08",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "更换分类标准后解释分组为何变化。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U01-02:may_evidence:COMP-07",
+      "from_id": "KP-U01-02",
+      "to_id": "COMP-07",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "更换分类标准后解释分组为何变化。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U01:contains:KP-U01-03",
+      "from_id": "U01",
+      "to_id": "KP-U01-03",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页1—9（PDF页6—14）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U01-03:aligns_to:STD-DATA",
+      "from_id": "KP-U01-03",
+      "to_id": "STD-DATA",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容，小学部分，统计与概率，第一学段",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U01-03:may_evidence:COMP-08",
+      "from_id": "KP-U01-03",
+      "to_id": "COMP-08",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "逐类计数并用图或表保留分类结果。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U01-03:may_evidence:COMP-05",
+      "from_id": "KP-U01-03",
+      "to_id": "COMP-05",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "逐类计数并用图或表保留分类结果。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U01:contains:KP-U01-04",
+      "from_id": "U01",
+      "to_id": "KP-U01-04",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页1—9（PDF页6—14）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U01-04:aligns_to:STD-DATA",
+      "from_id": "KP-U01-04",
+      "to_id": "STD-DATA",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容，小学部分，统计与概率，第一学段",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U01-04:may_evidence:COMP-08",
+      "from_id": "KP-U01-04",
+      "to_id": "COMP-08",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "根据各类数量提出并回答问题。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U01-04:may_evidence:COMP-10",
+      "from_id": "KP-U01-04",
+      "to_id": "COMP-10",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "根据各类数量提出并回答问题。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "TEXT-G2A:contains:U02",
+      "from_id": "TEXT-G2A",
+      "to_id": "U02",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "PDF页5目录",
+      "rationale": "目录结构；教材版次待核验。",
+      "status": "draft"
+    },
+    {
+      "id": "U02:contains:KP-U02-01",
+      "from_id": "U02",
+      "to_id": "KP-U02-01",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页10—29（PDF页15—34）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U02-01:aligns_to:STD-NUM",
+      "from_id": "KP-U02-01",
+      "to_id": "STD-NUM",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页18—19；PDF页25—26",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U02-01:may_evidence:COMP-03",
+      "from_id": "KP-U02-01",
+      "to_id": "COMP-03",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "在图或情境中识别每份数与份数。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U02-01:may_evidence:COMP-05",
+      "from_id": "KP-U02-01",
+      "to_id": "COMP-05",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "在图或情境中识别每份数与份数。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U02:contains:KP-U02-02",
+      "from_id": "U02",
+      "to_id": "KP-U02-02",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页10—29（PDF页15—34）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U02-02:aligns_to:STD-NUM",
+      "from_id": "KP-U02-02",
+      "to_id": "STD-NUM",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页18—19；PDF页25—26",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U02-02:may_evidence:COMP-03",
+      "from_id": "KP-U02-02",
+      "to_id": "COMP-03",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "把相同加数连加表示为乘法并解释各数。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U02-02:may_evidence:COMP-09",
+      "from_id": "KP-U02-02",
+      "to_id": "COMP-09",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "把相同加数连加表示为乘法并解释各数。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U02:contains:KP-U02-03",
+      "from_id": "U02",
+      "to_id": "KP-U02-03",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页10—29（PDF页15—34）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U02-03:aligns_to:STD-NUM",
+      "from_id": "KP-U02-03",
+      "to_id": "STD-NUM",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页18—19；PDF页25—26",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U02-03:may_evidence:COMP-05",
+      "from_id": "KP-U02-03",
+      "to_id": "COMP-05",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "用圈、图或摆学具说明乘法算式。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U02-03:may_evidence:COMP-03",
+      "from_id": "KP-U02-03",
+      "to_id": "COMP-03",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "用圈、图或摆学具说明乘法算式。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U02:contains:KP-U02-04",
+      "from_id": "U02",
+      "to_id": "KP-U02-04",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页10—29（PDF页15—34）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U02-04:aligns_to:STD-NUM",
+      "from_id": "KP-U02-04",
+      "to_id": "STD-NUM",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页18—19；PDF页25—26",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U02-04:may_evidence:COMP-04",
+      "from_id": "KP-U02-04",
+      "to_id": "COMP-04",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "通过已有结果推导口诀并应用。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U02-04:may_evidence:COMP-07",
+      "from_id": "KP-U02-04",
+      "to_id": "COMP-07",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "通过已有结果推导口诀并应用。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U02:contains:KP-U02-05",
+      "from_id": "U02",
+      "to_id": "KP-U02-05",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页10—29（PDF页15—34）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U02-05:aligns_to:STD-NUM",
+      "from_id": "KP-U02-05",
+      "to_id": "STD-NUM",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页18—19；PDF页25—26",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U02-05:may_evidence:COMP-04",
+      "from_id": "KP-U02-05",
+      "to_id": "COMP-04",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "解释不完整阵列怎样补齐或分组计算。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U02-05:may_evidence:COMP-07",
+      "from_id": "KP-U02-05",
+      "to_id": "COMP-07",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "解释不完整阵列怎样补齐或分组计算。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U02:contains:KP-U02-06",
+      "from_id": "U02",
+      "to_id": "KP-U02-06",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页10—29（PDF页15—34）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U02-06:aligns_to:STD-NUM",
+      "from_id": "KP-U02-06",
+      "to_id": "STD-NUM",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页18—19；PDF页25—26",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U02-06:aligns_to:STD-REL",
+      "from_id": "KP-U02-06",
+      "to_id": "STD-REL",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页19；PDF页26",
+      "rationale": "涉及情境数量关系与结果解释。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U02-06:may_evidence:COMP-09",
+      "from_id": "KP-U02-06",
+      "to_id": "COMP-09",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "选择乘法并解释每个数量的情境含义。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U02-06:may_evidence:COMP-10",
+      "from_id": "KP-U02-06",
+      "to_id": "COMP-10",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "选择乘法并解释每个数量的情境含义。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "TEXT-G2A:contains:U03",
+      "from_id": "TEXT-G2A",
+      "to_id": "U03",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "PDF页5目录",
+      "rationale": "目录结构；教材版次待核验。",
+      "status": "draft"
+    },
+    {
+      "id": "U03:contains:KP-U03-01",
+      "from_id": "U03",
+      "to_id": "KP-U03-01",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页30—48（PDF页35—53）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U03-01:aligns_to:STD-NUM",
+      "from_id": "KP-U03-01",
+      "to_id": "STD-NUM",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页18—19；PDF页25—26",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U03-01:may_evidence:COMP-05",
+      "from_id": "KP-U03-01",
+      "to_id": "COMP-05",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "用操作说明平均分的条件。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U03-01:may_evidence:COMP-03",
+      "from_id": "KP-U03-01",
+      "to_id": "COMP-03",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "用操作说明平均分的条件。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U03:contains:KP-U03-02",
+      "from_id": "U03",
+      "to_id": "KP-U03-02",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页30—48（PDF页35—53）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U03-02:aligns_to:STD-NUM",
+      "from_id": "KP-U03-02",
+      "to_id": "STD-NUM",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页18—19；PDF页25—26",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U03-02:may_evidence:COMP-09",
+      "from_id": "KP-U03-02",
+      "to_id": "COMP-09",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "比较两类分法所求数量的差异。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U03-02:may_evidence:COMP-05",
+      "from_id": "KP-U03-02",
+      "to_id": "COMP-05",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "比较两类分法所求数量的差异。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U03:contains:KP-U03-03",
+      "from_id": "U03",
+      "to_id": "KP-U03-03",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页30—48（PDF页35—53）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U03-03:aligns_to:STD-NUM",
+      "from_id": "KP-U03-03",
+      "to_id": "STD-NUM",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页18—19；PDF页25—26",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U03-03:may_evidence:COMP-03",
+      "from_id": "KP-U03-03",
+      "to_id": "COMP-03",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "解释被分总量、分法与商的含义。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U03-03:may_evidence:COMP-09",
+      "from_id": "KP-U03-03",
+      "to_id": "COMP-09",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "解释被分总量、分法与商的含义。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U03:contains:KP-U03-04",
+      "from_id": "U03",
+      "to_id": "KP-U03-04",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页30—48（PDF页35—53）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U03-04:aligns_to:STD-NUM",
+      "from_id": "KP-U03-04",
+      "to_id": "STD-NUM",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页18—19；PDF页25—26",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U03-04:may_evidence:COMP-07",
+      "from_id": "KP-U03-04",
+      "to_id": "COMP-07",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "从同一图示写乘除算式并说明关系。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U03-04:may_evidence:COMP-04",
+      "from_id": "KP-U03-04",
+      "to_id": "COMP-04",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "从同一图示写乘除算式并说明关系。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U03:contains:KP-U03-05",
+      "from_id": "U03",
+      "to_id": "KP-U03-05",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页30—48（PDF页35—53）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U03-05:aligns_to:STD-NUM",
+      "from_id": "KP-U03-05",
+      "to_id": "STD-NUM",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页18—19；PDF页25—26",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U03-05:may_evidence:COMP-04",
+      "from_id": "KP-U03-05",
+      "to_id": "COMP-04",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "说明想哪句口诀以及为什么。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U03-05:may_evidence:COMP-07",
+      "from_id": "KP-U03-05",
+      "to_id": "COMP-07",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "说明想哪句口诀以及为什么。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U03:contains:KP-U03-06",
+      "from_id": "U03",
+      "to_id": "KP-U03-06",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页30—48（PDF页35—53）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U03-06:aligns_to:STD-NUM",
+      "from_id": "KP-U03-06",
+      "to_id": "STD-NUM",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页18—19；PDF页25—26",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U03-06:aligns_to:STD-REL",
+      "from_id": "KP-U03-06",
+      "to_id": "STD-REL",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页19；PDF页26",
+      "rationale": "涉及情境数量关系与结果解释。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U03-06:may_evidence:COMP-09",
+      "from_id": "KP-U03-06",
+      "to_id": "COMP-09",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "由平均分情境建立除法算式。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U03-06:may_evidence:COMP-10",
+      "from_id": "KP-U03-06",
+      "to_id": "COMP-10",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "由平均分情境建立除法算式。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "TEXT-G2A:contains:A01",
+      "from_id": "TEXT-G2A",
+      "to_id": "A01",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "PDF页5目录",
+      "rationale": "目录结构；教材版次待核验。",
+      "status": "draft"
+    },
+    {
+      "id": "A01:contains:KP-A01-01",
+      "from_id": "A01",
+      "to_id": "KP-A01-01",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页49—54（PDF页54—59）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-A01-01:aligns_to:STD-PRACTICE",
+      "from_id": "KP-A01-01",
+      "to_id": "STD-PRACTICE",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "第一学段目标：印刷页12/PDF页19；综合与实践第一学段",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-A01-01:may_evidence:COMP-06",
+      "from_id": "KP-A01-01",
+      "to_id": "COMP-06",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "依据太阳、方向牌或参照物辨别方向。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-A01-01:may_evidence:COMP-10",
+      "from_id": "KP-A01-01",
+      "to_id": "COMP-10",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "依据太阳、方向牌或参照物辨别方向。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "A01:contains:KP-A01-02",
+      "from_id": "A01",
+      "to_id": "KP-A01-02",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页49—54（PDF页54—59）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-A01-02:aligns_to:STD-PRACTICE",
+      "from_id": "KP-A01-02",
+      "to_id": "STD-PRACTICE",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "第一学段目标：印刷页12/PDF页19；综合与实践第一学段",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-A01-02:may_evidence:COMP-06",
+      "from_id": "KP-A01-02",
+      "to_id": "COMP-06",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "在校园情境中说明位置、行走方向及参照物。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-A01-02:may_evidence:COMP-10",
+      "from_id": "KP-A01-02",
+      "to_id": "COMP-10",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "在校园情境中说明位置、行走方向及参照物。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "TEXT-G2A:contains:U04",
+      "from_id": "TEXT-G2A",
+      "to_id": "U04",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "PDF页5目录",
+      "rationale": "目录结构；教材版次待核验。",
+      "status": "draft"
+    },
+    {
+      "id": "U04:contains:KP-U04-01",
+      "from_id": "U04",
+      "to_id": "KP-U04-01",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页55—67（PDF页60—72）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U04-01:aligns_to:STD-LENGTH",
+      "from_id": "KP-U04-01",
+      "to_id": "STD-LENGTH",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容，小学部分，图形与几何，第一学段",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U04-01:may_evidence:COMP-02",
+      "from_id": "KP-U04-01",
+      "to_id": "COMP-02",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "比较非标准单位测量结果并说明统一单位的作用。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U04-01:may_evidence:COMP-07",
+      "from_id": "KP-U04-01",
+      "to_id": "COMP-07",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "比较非标准单位测量结果并说明统一单位的作用。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U04:contains:KP-U04-02",
+      "from_id": "U04",
+      "to_id": "KP-U04-02",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页55—67（PDF页60—72）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U04-02:aligns_to:STD-LENGTH",
+      "from_id": "KP-U04-02",
+      "to_id": "STD-LENGTH",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容，小学部分，图形与几何，第一学段",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U04-02:may_evidence:COMP-02",
+      "from_id": "KP-U04-02",
+      "to_id": "COMP-02",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "用熟悉物体比画和估计长度。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U04:contains:KP-U04-03",
+      "from_id": "U04",
+      "to_id": "KP-U04-03",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页55—67（PDF页60—72）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U04-03:aligns_to:STD-LENGTH",
+      "from_id": "KP-U04-03",
+      "to_id": "STD-LENGTH",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容，小学部分，图形与几何，第一学段",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U04-03:may_evidence:COMP-02",
+      "from_id": "KP-U04-03",
+      "to_id": "COMP-02",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "正确对齐起点、读刻度并解释测量方法。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U04-03:may_evidence:COMP-10",
+      "from_id": "KP-U04-03",
+      "to_id": "COMP-10",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "正确对齐起点、读刻度并解释测量方法。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U04:contains:KP-U04-04",
+      "from_id": "U04",
+      "to_id": "KP-U04-04",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页55—67（PDF页60—72）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U04-04:aligns_to:STD-LENGTH",
+      "from_id": "KP-U04-04",
+      "to_id": "STD-LENGTH",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容，小学部分，图形与几何，第一学段",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U04-04:may_evidence:COMP-02",
+      "from_id": "KP-U04-04",
+      "to_id": "COMP-02",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "依据实际大小选单位，理解1米=100厘米。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U04-04:may_evidence:COMP-04",
+      "from_id": "KP-U04-04",
+      "to_id": "COMP-04",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "依据实际大小选单位，理解1米=100厘米。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U04:contains:KP-U04-05",
+      "from_id": "U04",
+      "to_id": "KP-U04-05",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页55—67（PDF页60—72）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U04-05:aligns_to:STD-LENGTH",
+      "from_id": "KP-U04-05",
+      "to_id": "STD-LENGTH",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容，小学部分，图形与几何，第一学段",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U04-05:may_evidence:COMP-05",
+      "from_id": "KP-U04-05",
+      "to_id": "COMP-05",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "辨别直与端点，按给定长度作图。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U04-05:may_evidence:COMP-02",
+      "from_id": "KP-U04-05",
+      "to_id": "COMP-02",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "辨别直与端点，按给定长度作图。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U04:contains:KP-U04-06",
+      "from_id": "U04",
+      "to_id": "KP-U04-06",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页55—67（PDF页60—72）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U04-06:aligns_to:STD-LENGTH",
+      "from_id": "KP-U04-06",
+      "to_id": "STD-LENGTH",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "四、课程内容，小学部分，图形与几何，第一学段",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U04-06:may_evidence:COMP-02",
+      "from_id": "KP-U04-06",
+      "to_id": "COMP-02",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "先估测后测量，解释差异和结果。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U04-06:may_evidence:COMP-10",
+      "from_id": "KP-U04-06",
+      "to_id": "COMP-10",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "先估测后测量，解释差异和结果。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "TEXT-G2A:contains:A02",
+      "from_id": "TEXT-G2A",
+      "to_id": "A02",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "PDF页5目录",
+      "rationale": "目录结构；教材版次待核验。",
+      "status": "draft"
+    },
+    {
+      "id": "A02:contains:KP-A02-01",
+      "from_id": "A02",
+      "to_id": "KP-A02-01",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页68—72（PDF页73—77）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-A02-01:aligns_to:STD-PRACTICE",
+      "from_id": "KP-A02-01",
+      "to_id": "STD-PRACTICE",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "第一学段目标：印刷页12/PDF页19；综合与实践第一学段",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-A02-01:may_evidence:COMP-02",
+      "from_id": "KP-A02-01",
+      "to_id": "COMP-02",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "测量一拃、一步等，记录个人实际数据。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-A02-01:may_evidence:COMP-10",
+      "from_id": "KP-A02-01",
+      "to_id": "COMP-10",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "测量一拃、一步等，记录个人实际数据。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "A02:contains:KP-A02-02",
+      "from_id": "A02",
+      "to_id": "KP-A02-02",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页68—72（PDF页73—77）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-A02-02:aligns_to:STD-PRACTICE",
+      "from_id": "KP-A02-02",
+      "to_id": "STD-PRACTICE",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "第一学段目标：印刷页12/PDF页19；综合与实践第一学段",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-A02-02:may_evidence:COMP-02",
+      "from_id": "KP-A02-02",
+      "to_id": "COMP-02",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "选择合适身体尺，比较估测与实测。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-A02-02:may_evidence:COMP-10",
+      "from_id": "KP-A02-02",
+      "to_id": "COMP-10",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "选择合适身体尺，比较估测与实测。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "TEXT-G2A:contains:U05",
+      "from_id": "TEXT-G2A",
+      "to_id": "U05",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "PDF页5目录",
+      "rationale": "目录结构；教材版次待核验。",
+      "status": "draft"
+    },
+    {
+      "id": "U05:contains:KP-U05-01",
+      "from_id": "U05",
+      "to_id": "KP-U05-01",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页73—90（PDF页78—95）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U05-01:aligns_to:STD-NUM",
+      "from_id": "KP-U05-01",
+      "to_id": "STD-NUM",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页18—19；PDF页25—26",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U05-01:may_evidence:COMP-04",
+      "from_id": "KP-U05-01",
+      "to_id": "COMP-04",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "通过连续增加、已有口诀等推导新结果。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U05-01:may_evidence:COMP-07",
+      "from_id": "KP-U05-01",
+      "to_id": "COMP-07",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "通过连续增加、已有口诀等推导新结果。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U05:contains:KP-U05-02",
+      "from_id": "U05",
+      "to_id": "KP-U05-02",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页73—90（PDF页78—95）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U05-02:aligns_to:STD-NUM",
+      "from_id": "KP-U05-02",
+      "to_id": "STD-NUM",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页18—19；PDF页25—26",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U05-02:may_evidence:COMP-04",
+      "from_id": "KP-U05-02",
+      "to_id": "COMP-04",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "正确计算并在需要时解释算理。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U05:contains:KP-U05-03",
+      "from_id": "U05",
+      "to_id": "KP-U05-03",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页73—90（PDF页78—95）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U05-03:aligns_to:STD-NUM",
+      "from_id": "KP-U05-03",
+      "to_id": "STD-NUM",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页18—19；PDF页25—26",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U05-03:may_evidence:COMP-07",
+      "from_id": "KP-U05-03",
+      "to_id": "COMP-07",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "解释口诀表中的规律及遗漏结果的推导。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U05-03:may_evidence:COMP-04",
+      "from_id": "KP-U05-03",
+      "to_id": "COMP-04",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "解释口诀表中的规律及遗漏结果的推导。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U05:contains:KP-U05-04",
+      "from_id": "U05",
+      "to_id": "KP-U05-04",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页73—90（PDF页78—95）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U05-04:aligns_to:STD-NUM",
+      "from_id": "KP-U05-04",
+      "to_id": "STD-NUM",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页18—19；PDF页25—26",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U05-04:aligns_to:STD-REL",
+      "from_id": "KP-U05-04",
+      "to_id": "STD-REL",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页19；PDF页26",
+      "rationale": "涉及情境数量关系与结果解释。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U05-04:may_evidence:COMP-09",
+      "from_id": "KP-U05-04",
+      "to_id": "COMP-09",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "识别数量关系，选择运算并解释结果。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U05-04:may_evidence:COMP-10",
+      "from_id": "KP-U05-04",
+      "to_id": "COMP-10",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "识别数量关系，选择运算并解释结果。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "TEXT-G2A:contains:U06",
+      "from_id": "TEXT-G2A",
+      "to_id": "U06",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "PDF页5目录",
+      "rationale": "目录结构；教材版次待核验。",
+      "status": "draft"
+    },
+    {
+      "id": "U06:contains:KP-U06-01",
+      "from_id": "U06",
+      "to_id": "KP-U06-01",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页91—100（PDF页96—105）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U06-01:aligns_to:STD-REL",
+      "from_id": "KP-U06-01",
+      "to_id": "STD-REL",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页19；PDF页26",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U06-01:may_evidence:COMP-07",
+      "from_id": "KP-U06-01",
+      "to_id": "COMP-07",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "用图、操作或语言关联四则运算。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U06-01:may_evidence:COMP-09",
+      "from_id": "KP-U06-01",
+      "to_id": "COMP-09",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "用图、操作或语言关联四则运算。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "U06:contains:KP-U06-02",
+      "from_id": "U06",
+      "to_id": "KP-U06-02",
+      "relation": "contains",
+      "source_id": "SRC-TEXT-G2A",
+      "locator": "教材印刷页91—100（PDF页96—105）；范围内内容归纳",
+      "rationale": "按单元内容整理；教师可复核调整。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U06-02:aligns_to:STD-REL",
+      "from_id": "KP-U06-02",
+      "to_id": "STD-REL",
+      "relation": "aligns_to",
+      "source_id": "SRC-STD-2022",
+      "locator": "印刷页19；PDF页26",
+      "rationale": "课程内容层面的人工归纳关联，不是课标逐题指定。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U06-02:may_evidence:COMP-07",
+      "from_id": "KP-U06-02",
+      "to_id": "COMP-07",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "整理知识关系并比较解决问题的方法。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    },
+    {
+      "id": "KP-U06-02:may_evidence:COMP-05",
+      "from_id": "KP-U06-02",
+      "to_id": "COMP-05",
+      "relation": "may_evidence",
+      "source_id": "SRC-STD-2022",
+      "locator": "小学阶段核心素养内涵；结合教材活动的教学推断",
+      "rationale": "整理知识关系并比较解决问题的方法。 只有题目要求且学生表现提供相应证据时才使用此标签；不是自动评分。",
+      "status": "draft"
+    }
+  ],
+  "boundaries": [
+    "作业本尚未与候选教材建立配套关联。",
+    "旧版页模板隔离，不导入本知识库。",
+    "第一学段要求不可全部算作本册内容。",
+    "核心素养关联是教学推断；不把答题正确率直接转换为核心素养分数。",
+    "知识点页码采用单元范围，未伪造精确课时或逐题定位。"
+  ]
+}

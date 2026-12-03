@@ -1,0 +1,240 @@
+"""Coordinate-free Answer Key schema (pgj-v3-answer-key-v1), curriculum catalog, and teacher review rendering."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+SCHEMA_VERSION = "pgj-v3-answer-key-v1"
+CURRICULUM_DIR = Path(__file__).parent / "curriculum"
+
+
+@dataclass(frozen=True)
+class CurriculumCatalog:
+    version: str
+    knowledge: dict[str, str]  # id -> title
+    competencies: dict[str, str]  # id -> title
+
+    @classmethod
+    def load(cls, name: str = "curriculum-g2a.json") -> "CurriculumCatalog":
+        path = CURRICULUM_DIR / name
+        data = json.loads(path.read_text(encoding="utf-8"))
+        knowledge = {
+            n["id"]: n["title"] for n in data.get("nodes", []) if n.get("kind") == "knowledge"
+        }
+        competencies = {
+            n["id"]: n["title"] for n in data.get("nodes", []) if n.get("kind") == "competency"
+        }
+        return cls(
+            version=str(data.get("version", name)),
+            knowledge=knowledge,
+            competencies=competencies,
+        )
+
+    def prompt_summary(self) -> str:
+        kp_lines = [f"- {k}: {v}" for k, v in self.knowledge.items()]
+        comp_lines = [f"- {k}: {v}" for k, v in self.competencies.items()]
+        return (
+            "可用知识点（knowledge_ids）：\n"
+            + "\n".join(kp_lines)
+            + "\n\n可用核心素养（competency_ids）：\n"
+            + "\n".join(comp_lines)
+        )
+
+
+def validate_answer_key(
+    ak: dict[str, Any],
+    *,
+    catalog: CurriculumCatalog | None = None,
+) -> list[str]:
+    """Return a list of validation errors; empty list means valid."""
+    errors: list[str] = []
+    if ak.get("schema") != SCHEMA_VERSION:
+        errors.append(f"schema must be {SCHEMA_VERSION!r}, got {ak.get('schema')!r}")
+    if not isinstance(ak.get("page"), int) or ak["page"] <= 0:
+        errors.append("page must be a positive integer")
+    if ak.get("status") not in ("draft", "teacher_approved"):
+        errors.append(f"invalid status: {ak.get('status')!r}")
+
+    questions = ak.get("questions")
+    if not isinstance(questions, list) or not questions:
+        errors.append("questions must be a non-empty list")
+        return errors
+
+    seen_fids: list[str] = []
+    for q in questions:
+        qid = q.get("question_id")
+        if not qid:
+            errors.append("question missing question_id")
+        fields = q.get("fields")
+        if not isinstance(fields, list) or not fields:
+            errors.append(f"question {qid} has no fields")
+            continue
+        for f in fields:
+            fid = f.get("field_id")
+            if not fid:
+                errors.append(f"field in {qid} missing field_id")
+                continue
+            if "box" in f or "rel_box" in f:
+                errors.append(f"field {fid} must not store grading coordinates in answer key")
+            seen_fids.append(fid)
+
+    if len(seen_fids) != len(set(seen_fids)):
+        errors.append("duplicate field_id found in questions")
+
+    rules = ak.get("rules")
+    if not isinstance(rules, list) or not rules:
+        errors.append("rules must be a non-empty list")
+        return errors
+
+    covered_fids: list[str] = []
+    for r in rules:
+        rid = r.get("rule_id")
+        kind = r.get("kind")
+        fids = r.get("field_ids")
+        if not rid or not isinstance(fids, list) or not fids:
+            errors.append(f"rule {rid!r} missing rule_id or field_ids")
+            continue
+        covered_fids.extend(fids)
+
+        if kind == "integer":
+            if len(fids) != 1 or not isinstance(r.get("expected"), int):
+                errors.append(f"integer rule {rid} must have 1 field_id and int expected")
+        elif kind == "choice":
+            if len(fids) != 1 or not isinstance(r.get("accepted"), list) or not r["accepted"]:
+                errors.append(f"choice rule {rid} must have 1 field_id and non-empty accepted list")
+        elif kind == "open_question":
+            if not str(r.get("basis", "")).strip():
+                errors.append(f"open_question rule {rid} must provide non-empty basis")
+        else:
+            errors.append(f"rule {rid} has unsupported kind {kind!r}")
+
+        if catalog is not None:
+            for kp in r.get("knowledge_ids", []):
+                if kp not in catalog.knowledge:
+                    errors.append(f"rule {rid} references unknown knowledge_id {kp!r}")
+            for comp in r.get("competency_ids", []):
+                if comp not in catalog.competencies:
+                    errors.append(f"rule {rid} references unknown competency_id {comp!r}")
+
+    expected_set = set(seen_fids)
+    covered_set = set(covered_fids)
+    if expected_set != covered_set:
+        missing = sorted(expected_set - covered_set)
+        extra = sorted(covered_set - expected_set)
+        errors.append(f"field coverage mismatch: missing_in_rules={missing}, extra_in_rules={extra}")
+
+    return errors
+
+
+def build_transcription_checklist(ak: dict[str, Any]) -> str:
+    """Build an answer-free transcription checklist from a V3 AnswerKey (or legacy Phase 0 key)."""
+    lines = [
+        f"本页是小学数学作业本第 {ak['page']} 页，请逐空原样转写以下所有空号（不含任何答案，切勿漏空）："
+    ]
+    rule_kind_by_fid = {fid: r["kind"] for r in ak["rules"] for fid in r["field_ids"]}
+
+    for q_idx, q in enumerate(ak["questions"], start=1):
+        fids = q["fields"]
+        title = q.get("title", "")
+        layout_hint = q.get("layout_hint", "")
+        header = f"\n大题 {q_idx}（{q['question_id']}，共 {len(fids)} 空）"
+        if title:
+            header += f"：{title}"
+        if layout_hint:
+            header += f"【排布：{layout_hint}】"
+        lines.append(header)
+
+        # If V3 answer key has prompt_label, use pure text checklist (zero coordinates)
+        if any("prompt_label" in f for f in fids):
+            for f in fids:
+                fid = f["field_id"]
+                kind = f.get("slot_kind") or rule_kind_by_fid.get(fid, "unknown")
+                tag = (
+                    "解答/开放区"
+                    if kind == "open_question"
+                    else ("口诀/文字空" if kind == "choice" else "数字空")
+                )
+                label = f.get("prompt_label", "")
+                lines.append(f"  - {fid}（{tag}）：{label}" if label else f"  - {fid}（{tag}）")
+        else:
+            # Backward-compatible layout rows for Phase 0 extracted keys
+            rows: list[list[dict[str, Any]]] = []
+            for f in sorted(fids, key=lambda item: (item["rel_box"][1], item["rel_box"][0])):
+                y_center = f["rel_box"][1] + f["rel_box"][3] / 2
+                placed = False
+                for row in rows:
+                    ry = row[0]["rel_box"][1] + row[0]["rel_box"][3] / 2
+                    if abs(y_center - ry) < 0.025:
+                        row.append(f)
+                        placed = True
+                        break
+                if not placed:
+                    rows.append([f])
+            for row in rows:
+                row.sort(key=lambda item: item["rel_box"][0])
+            for r_idx, row in enumerate(rows, start=1):
+                desc = []
+                for f in row:
+                    fid = f["field_id"]
+                    kind = rule_kind_by_fid.get(fid, "unknown")
+                    tag = (
+                        "解答/开放区"
+                        if kind == "open_question"
+                        else ("口诀/文字空" if kind == "choice" else "数字空")
+                    )
+                    x_pct = int(round((f["rel_box"][0] + f["rel_box"][2] / 2) * 100))
+                    y_pct = int(round((f["rel_box"][1] + f["rel_box"][3] / 2) * 100))
+                    desc.append(f"{fid}({tag}, 约横向{x_pct}%/纵向{y_pct}%)")
+                lines.append(f"  第 {r_idx} 行（从左到右）：" + "， ".join(desc))
+
+    lines.append("\n请输出包含以上全部空号的 JSON 对象。")
+    return "\n".join(lines)
+
+
+def render_teacher_review_markdown(
+    ak: dict[str, Any],
+    *,
+    catalog: CurriculumCatalog | None = None,
+) -> str:
+    """Render a lightweight text-only review sheet for the teacher (no boxes)."""
+    rule_by_fid: dict[str, dict[str, Any]] = {}
+    for r in ak["rules"]:
+        for fid in r["field_ids"]:
+            rule_by_fid[fid] = r
+
+    lines = [
+        f"# 第 {ak['page']} 页答案表核对稿（状态：{ak.get('status', 'draft')}）",
+        "",
+        f"- 作业本：`{ak.get('workbook_id', '')}`",
+        f"- 大题数：{len(ak['questions'])}，总空数：{sum(len(q['fields']) for q in ak['questions'])}，规则数：{len(ak['rules'])}",
+        "",
+        "| 题号 | 空号 | 位置／题面 | 判法 | 标准答案／评分依据 | 知识点 | 核心素养 |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for q in ak["questions"]:
+        qid = q["question_id"]
+        for f in q["fields"]:
+            fid = f["field_id"]
+            r = rule_by_fid.get(fid, {})
+            kind = r.get("kind", "")
+            if kind == "integer":
+                ans = f"`{r.get('expected')}`（{r.get('basis', '')}）"
+            elif kind == "choice":
+                ans = f"`{' / '.join(str(x) for x in r.get('accepted', []))}`（{r.get('basis', '')}）"
+            else:
+                ans = str(r.get("basis", ""))
+            kps = ", ".join(
+                f"{k}({catalog.knowledge[k]})" if catalog and k in catalog.knowledge else k
+                for k in r.get("knowledge_ids", [])
+            )
+            comps = ", ".join(
+                f"{c}({catalog.competencies[c]})" if catalog and c in catalog.competencies else c
+                for c in r.get("competency_ids", [])
+            )
+            label = f.get("prompt_label", "")
+            lines.append(f"| {qid} | `{fid}` | {label} | `{kind}` | {ans} | {kps} | {comps} |")
+    lines.append("")
+    return "\n".join(lines)
