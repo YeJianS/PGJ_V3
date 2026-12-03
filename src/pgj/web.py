@@ -215,14 +215,16 @@ def create_app(
         exc = build_exception_list(runs)
         cat = CurriculumCatalog.load("curriculum-g2a.json")
 
-        # Per-page & per-field statistics with transparent denominators and sample wrong literals
+        # Per-page & per-field statistics with transparent denominators, original prompt, tags & related questions
         page_stats: dict[int, dict[str, Any]] = {}
         field_totals: Counter[tuple[int, str]] = Counter()
         field_errors: Counter[tuple[int, str]] = Counter()
         field_uncertain: Counter[tuple[int, str]] = Counter()
         field_wrong_literals: dict[tuple[int, str], Counter[str]] = defaultdict(Counter)
-        field_meta: dict[tuple[int, str], dict[str, str]] = {}
+        field_meta: dict[tuple[int, str], dict[str, Any]] = {}
+        sample_error_sub: dict[tuple[int, str], str] = {}
         kp_errors: Counter[str] = Counter()
+        comp_errors: Counter[str] = Counter()
 
         ak_cache: dict[tuple[str, int], dict[str, Any] | None] = {}
         for sub in subs:
@@ -237,14 +239,21 @@ def create_app(
                     for f in q.get("fields", []):
                         fid = f["field_id"]
                         r = rule_by_fid.get(fid, {})
+                        plabel = f.get("prompt_label") or str(r.get("basis", ""))[:50]
+                        qtitle = q.get("title", "")
+                        qtext = f"第{pg}页 · {plabel}" if plabel else f"第{pg}页 · {qtitle or q['question_id']}（{fid}）"
                         field_meta.setdefault(
                             (pg, fid),
                             {
                                 "question_id": q["question_id"],
-                                "prompt_label": f.get("prompt_label") or str(r.get("basis", ""))[:36],
+                                "question_title": qtitle,
+                                "prompt_label": plabel,
+                                "question_text": qtext,
                                 "expected": str(r.get("expected", "")) if r.get("kind") == "integer" else (
                                     "/".join(str(x) for x in r.get("accepted", [])) if r.get("kind") == "choice" else ""
                                 ),
+                                "knowledge_ids": list(r.get("knowledge_ids", [])),
+                                "competency_ids": list(r.get("competency_ids", [])),
                             },
                         )
 
@@ -261,14 +270,20 @@ def create_app(
                 ps["total_fields"] += 1
                 field_totals[(pg, fid)] += 1
                 eff_verdict = ovs[fid]["teacher_verdict"] if fid in ovs else rec["verdict"]
+                meta = field_meta.get((pg, fid), {})
+                rec_kps = rec.get("knowledge_ids") or meta.get("knowledge_ids", [])
+                rec_comps = rec.get("competency_ids") or meta.get("competency_ids", [])
                 if eff_verdict == "incorrect":
                     sub_has_exc = True
                     ps["incorrect_fields"] += 1
                     field_errors[(pg, fid)] += 1
+                    sample_error_sub.setdefault((pg, fid), sub["id"])
                     lit = str(rec.get("literal", "")).strip() or "(空)"
                     field_wrong_literals[(pg, fid)][lit] += 1
-                    for kp in rec.get("knowledge_ids", []):
+                    for kp in rec_kps:
                         kp_errors[kp] += 1
+                    for cp in rec_comps:
+                        comp_errors[cp] += 1
                 elif eff_verdict == "uncertain":
                     sub_has_exc = True
                     ps["uncertain_fields"] += 1
@@ -276,36 +291,85 @@ def create_app(
             if not sub_has_exc:
                 ps["clean"] += 1
 
+        # Build index of all graded fields by knowledge / competency for related-question lookup
+        fields_by_tag: dict[str, list[tuple[int, str]]] = defaultdict(list)
+        for key, meta in field_meta.items():
+            if field_totals[key] == 0:
+                continue
+            for kp in meta.get("knowledge_ids", []):
+                fields_by_tag[kp].append(key)
+            for cp in meta.get("competency_ids", []):
+                fields_by_tag[cp].append(key)
+
         top_error_fields = []
         for (pg, fid), err_cnt in field_errors.most_common(15):
             den = field_totals[(pg, fid)]
             meta = field_meta.get((pg, fid), {})
+            kps = meta.get("knowledge_ids", [])
+            comps = meta.get("competency_ids", [])
             samples = [
                 f"{lit}（{cnt}人）" for lit, cnt in field_wrong_literals[(pg, fid)].most_common(3)
             ]
+
+            # Find related questions sharing same knowledge point or competency
+            rel_candidates: dict[tuple[int, str], set[str]] = defaultdict(set)
+            for kp in kps:
+                for other_key in fields_by_tag.get(kp, []):
+                    if other_key != (pg, fid):
+                        rel_candidates[other_key].add(cat.knowledge.get(kp, kp))
+            for cp in comps:
+                for other_key in fields_by_tag.get(cp, []):
+                    if other_key != (pg, fid):
+                        rel_candidates[other_key].add(cat.competencies.get(cp, cp))
+
+            related_questions = []
+            for other_key, shared in rel_candidates.items():
+                o_den = field_totals[other_key]
+                o_err = field_errors[other_key]
+                o_meta = field_meta.get(other_key, {})
+                related_questions.append(
+                    {
+                        "page": other_key[0],
+                        "field_id": other_key[1],
+                        "question_text": o_meta.get("question_text", f"第{other_key[0]}页·{other_key[1]}"),
+                        "error_count": o_err,
+                        "denominator": o_den,
+                        "error_rate": round(o_err / o_den, 4) if o_den else 0.0,
+                        "shared_tags": sorted(shared),
+                    }
+                )
+            related_questions.sort(key=lambda x: (-x["error_rate"], -x["error_count"], x["page"], x["field_id"]))
+
+            sub_id = sample_error_sub.get((pg, fid))
+            qid = meta.get("question_id", "")
             top_error_fields.append(
                 {
                     "page": pg,
                     "field_id": fid,
                     "field": f"P{pg}·{fid}",
-                    "question_id": meta.get("question_id", ""),
+                    "question_id": qid,
                     "prompt_label": meta.get("prompt_label", ""),
+                    "question_text": meta.get("question_text", f"第{pg}页·{fid}"),
                     "expected": meta.get("expected", ""),
                     "count": err_cnt,
                     "denominator": den,
                     "error_rate": round(err_cnt / den, 4) if den else 0.0,
                     "uncertain_count": field_uncertain[(pg, fid)],
                     "typical_wrong_answers": samples,
+                    "knowledge_tags": [{"id": k, "title": cat.knowledge.get(k, k)} for k in kps],
+                    "competency_tags": [{"id": c, "title": cat.competencies.get(c, c)} for c in comps],
+                    "sample_highlight_url": f"/api/submissions/{sub_id}/highlight/{qid}" if sub_id and qid else None,
+                    "related_questions": related_questions[:4],
                 }
             )
 
         top_error_knowledge = [
-            {
-                "knowledge_id": k,
-                "title": cat.knowledge.get(k, k),
-                "count": v,
-            }
+            {"knowledge_id": k, "title": cat.knowledge.get(k, k), "count": v}
             for k, v in kp_errors.most_common(10)
+        ]
+        top_error_competencies = [
+            {"competency_id": c, "title": cat.competencies.get(c, c), "count": v}
+            for c, v in comp_errors.most_common(10)
         ]
 
         return {
@@ -314,6 +378,7 @@ def create_app(
             "page_stats": [page_stats[p] for p in sorted(page_stats)],
             "top_error_fields": top_error_fields,
             "top_error_knowledge": top_error_knowledge,
+            "top_error_competencies": top_error_competencies,
         }
 
     # --- Teacher: Answer Keys (AI draft + text review, never auto-approved) ---

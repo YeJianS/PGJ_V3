@@ -67,18 +67,38 @@
     .wb-open textarea { width: 100%; min-height: 68px; margin-top: 6px; padding: 8px; font-size: 14px; border: 1px solid var(--border); border-radius: 6px; font-family: inherit; }
     .wb-kp { font-size: 11px; color: #57606a; background: #eef2f6; padding: 2px 6px; border-radius: 4px; margin-right: 4px; }
 
-    /* Charts & Tables */
-    .chart-grid { display: grid; grid-template-columns: 1.2fr 1fr; gap: 16px; margin-bottom: 16px; }
-    @media (max-width: 900px) { .chart-grid { grid-template-columns: 1fr; } }
-    .bar-row { display: grid; grid-template-columns: 130px 1fr 90px; gap: 10px; align-items: center; margin-bottom: 10px; font-size: 13px; }
-    .bar-track { height: 18px; background: #eaeef2; border-radius: 99px; overflow: hidden; }
-    .bar-fill { height: 100%; border-radius: 99px; transition: width 0.3s ease; }
-    .bar-fill.red { background: linear-gradient(90deg, #f85149, #cf222e); }
-    .bar-fill.blue { background: linear-gradient(90deg, #54aeff, #0969da); }
-    table.stat-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
-    table.stat-table th, table.stat-table td { border-bottom: 1px solid var(--border); padding: 9px 10px; text-align: left; }
-    table.stat-table th { background: #f6f8fa; font-weight: 600; color: #24292f; }
-    table.stat-table tr:hover td { background: #f9fbfd; }
+    /* Charts & Tables -> Classroom Data Dashboard (Dark Big-Screen Style) */
+    .dashboard-shell { background: radial-gradient(circle at top right, #1a2947, #0b1220 70%); color: #e6edf3; border-radius: 14px; padding: 20px 22px; box-shadow: 0 10px 30px rgba(8,15,30,0.28); }
+    .dash-top { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(148,163,184,0.2); padding-bottom: 14px; margin-bottom: 18px; flex-wrap: wrap; gap: 10px; }
+    .dash-top h2 { margin: 0; font-size: 20px; letter-spacing: 1px; color: #f8fafc; }
+    .dash-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-bottom: 18px; }
+    .dash-kpi { background: rgba(255,255,255,0.05); border: 1px solid rgba(148,163,184,0.18); border-radius: 10px; padding: 14px 16px; display: flex; align-items: center; justify-content: space-between; }
+    .dash-kpi .k-lbl { font-size: 12px; color: #94a3b8; }
+    .dash-kpi .k-val { font-size: 26px; font-weight: 800; margin-top: 4px; color: #38bdf8; }
+    .dash-kpi .k-val.red { color: #fb7185; }
+    .dash-kpi .k-val.green { color: #4ade80; }
+    .dash-grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; margin-bottom: 16px; }
+    @media (max-width: 920px) { .dash-grid { grid-template-columns: 1fr; } }
+    .dash-panel { background: rgba(15,23,42,0.72); border: 1px solid rgba(148,163,184,0.2); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    .dash-panel h3 { margin: 0 0 12px; font-size: 15px; color: #e2e8f0; display: flex; align-items: center; gap: 8px; }
+    .dash-panel h3::before { content: ""; display: inline-block; width: 4px; height: 15px; background: #38bdf8; border-radius: 2px; }
+    .bar-row { display: grid; grid-template-columns: minmax(150px, 240px) 1fr 96px; gap: 10px; align-items: center; margin-bottom: 10px; font-size: 13px; }
+    .bar-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #e2e8f0; }
+    .bar-track { height: 16px; background: rgba(148,163,184,0.16); border-radius: 99px; overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 99px; transition: width 0.35s ease; }
+    .bar-fill.red { background: linear-gradient(90deg, #fb7185, #e11d48); }
+    .bar-fill.blue { background: linear-gradient(90deg, #38bdf8, #2563eb); }
+    .bar-fill.amber { background: linear-gradient(90deg, #fbbf24, #d97706); }
+    table.dash-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; color: #e2e8f0; }
+    table.dash-table th, table.dash-table td { border-bottom: 1px solid rgba(148,163,184,0.16); padding: 10px 10px; text-align: left; vertical-align: top; }
+    table.dash-table th { background: rgba(30,41,59,0.85); color: #94a3b8; font-weight: 600; }
+    table.dash-table tr:hover td { background: rgba(56,189,248,0.06); }
+    .tag-kp { display: inline-block; padding: 2px 7px; border-radius: 4px; font-size: 11px; background: rgba(56,189,248,0.18); color: #7dd3fc; margin: 2px 4px 2px 0; }
+    .tag-comp { display: inline-block; padding: 2px 7px; border-radius: 4px; font-size: 11px; background: rgba(251,191,36,0.18); color: #fcd34d; margin: 2px 4px 2px 0; }
+    .rel-item { font-size: 12px; color: #cbd5e1; padding: 3px 0; border-bottom: 1px dashed rgba(148,163,184,0.15); }
+    .rel-item:last-child { border-bottom: none; }
+    .btn-dark { padding: 5px 10px; border-radius: 6px; border: 1px solid rgba(56,189,248,0.45); background: rgba(56,189,248,0.12); color: #7dd3fc; cursor: pointer; font-size: 12px; text-decoration: none; display: inline-block; }
+    .btn-dark:hover { background: rgba(56,189,248,0.25); }
 
     #login-box { max-width: 360px; margin: 80px auto; }
     #login-box input { width: 100%; padding: 8px 10px; margin: 6px 0 12px; border: 1px solid var(--border); border-radius: 6px; }
@@ -152,26 +172,45 @@
       </div>
     </section>
 
-    <!-- Tab 3: Class Report with Charts & Tables -->
+    <!-- Tab 3: Class Teaching Data Dashboard (Big Screen) -->
     <section id="tab-summary" class="hidden">
-      <div id="summary-metrics" class="metrics"></div>
-      <div class="chart-grid">
-        <div class="card">
-          <h3 style="margin-top:0;">高频错题排行（错误率统计图）</h3>
-          <div id="error-bar-chart"></div>
+      <div class="dashboard-shell" id="dashboard-root">
+        <div class="dash-top">
+          <div>
+            <h2 id="dash-title">班级作业学情数据大屏</h2>
+            <div style="font-size:12px;color:#94a3b8;margin-top:4px;">基于原样转写与课标知识点实时统计 · 支持教室大屏讲评</div>
+          </div>
+          <button class="btn-dark" id="dash-fullscreen-btn">全屏大屏讲评</button>
         </div>
-        <div class="card">
-          <h3 style="margin-top:0;">薄弱知识点分布</h3>
-          <div id="kp-bar-chart"></div>
+
+        <div id="summary-metrics" class="dash-kpis"></div>
+
+        <div class="dash-grid">
+          <div class="dash-panel" style="margin-bottom:0;">
+            <h3>高频错题排行（按原题错误率）</h3>
+            <div id="error-bar-chart"></div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:16px;">
+            <div class="dash-panel" style="margin-bottom:0;">
+              <h3>薄弱知识点分布</h3>
+              <div id="kp-bar-chart"></div>
+            </div>
+            <div class="dash-panel" style="margin-bottom:0;">
+              <h3>核心素养错题分布</h3>
+              <div id="comp-bar-chart"></div>
+            </div>
+          </div>
         </div>
-      </div>
-      <div class="card">
-        <h3 style="margin-top:0;">高频错题明细统计表（含学生典型错答原文）</h3>
-        <div id="error-detail-table"></div>
-      </div>
-      <div class="card">
-        <h3 style="margin-top:0;">分页批改汇总表</h3>
-        <div id="page-summary-table"></div>
+
+        <div class="dash-panel" style="margin-top:16px;">
+          <h3>高频错题原题明细 & 同知识点/素养关联题对比</h3>
+          <div id="error-detail-table" style="overflow-x:auto;"></div>
+        </div>
+
+        <div class="dash-panel" style="margin-bottom:0;">
+          <h3>分页批改总览表</h3>
+          <div id="page-summary-table" style="overflow-x:auto;"></div>
+        </div>
       </div>
     </section>
   </main>
@@ -449,74 +488,132 @@
       }
     };
 
-    /* ================= Tab 3: Class Report (Charts + Tables) ================= */
+    /* ================= Tab 3: Class Teaching Data Dashboard ================= */
+    function renderDonutSvg(pct) {
+      const r = 22, c = 2 * Math.PI * r;
+      const offset = c * (1 - pct / 100);
+      return `
+        <svg width="56" height="56" viewBox="0 0 56 56">
+          <circle cx="28" cy="28" r="${r}" fill="none" stroke="rgba(148,163,184,0.2)" stroke-width="6" />
+          <circle cx="28" cy="28" r="${r}" fill="none" stroke="#4ade80" stroke-width="6"
+            stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
+            stroke-linecap="round" transform="rotate(-90 28 28)" />
+          <text x="28" y="32" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="700">${pct}%</text>
+        </svg>
+      `;
+    }
+
     async function loadSummary() {
       const { classes } = await api("/api/classes");
       if (!classes.length) { $("error-bar-chart").textContent = "暂无班级数据。"; return; }
       const s = await api(`/api/classes/${classes[0].id}/summary`);
       const m = s.teacher_burden_metrics;
+      const cleanPct = m.total_submissions ? Math.round(m.clean_submissions / m.total_submissions * 100) : 0;
 
+      $("dash-title").textContent = `${classes[0].name} · 作业学情数据大屏`;
       $("summary-metrics").innerHTML = `
-        <div class="metric"><div class="muted">当前班级</div><div class="num" style="font-size:17px;">${esc(classes[0].name)}</div></div>
-        <div class="metric"><div class="muted">已批作业份数</div><div class="num">${m.total_submissions}</div></div>
-        <div class="metric"><div class="muted">全对免看率</div><div class="num">${m.total_submissions ? Math.round(m.clean_submissions / m.total_submissions * 100) : 0}%（${m.clean_submissions}/${m.total_submissions}）</div></div>
-        <div class="metric"><div class="muted">总错格 / 待定格</div><div class="num">${m.total_incorrect_fields} / ${m.total_uncertain_fields}</div></div>
+        <div class="dash-kpi"><div><div class="k-lbl">已批作业份数</div><div class="k-val">${m.total_submissions}</div></div></div>
+        <div class="dash-kpi"><div><div class="k-lbl">全对免看率（${m.clean_submissions}/${m.total_submissions}）</div><div class="k-val green">${cleanPct}%</div></div>${renderDonutSvg(cleanPct)}</div>
+        <div class="dash-kpi"><div><div class="k-lbl">总错题格 / 待定格</div><div class="k-val red">${m.total_incorrect_fields} <span style="font-size:15px;color:#fbbf24;">/ ${m.total_uncertain_fields}</span></div></div></div>
+        <div class="dash-kpi"><div><div class="k-lbl">折算40人班审阅耗时</div><div class="k-val">${m.estimated_class_40_review_minutes} <span style="font-size:14px;color:#94a3b8;">分钟</span></div></div></div>
       `;
 
-      // Error bar chart
+      // High-frequency error chart (showing original question text, not raw IDs)
       const errs = s.top_error_fields || [];
       const maxRate = Math.max(...errs.map(e => e.error_rate), 0.01);
       $("error-bar-chart").innerHTML = errs.length ? errs.slice(0, 10).map(e => {
         const pct = Math.round(e.error_rate * 100);
-        const w = Math.max(6, Math.round((e.error_rate / maxRate) * 100));
+        const w = Math.max(8, Math.round((e.error_rate / maxRate) * 100));
         return `
           <div class="bar-row">
-            <div title="${esc(e.prompt_label)}"><strong>${esc(e.field)}</strong></div>
+            <div class="bar-label" title="${esc(e.question_text)}">${esc(e.question_text)}</div>
             <div class="bar-track"><div class="bar-fill red" style="width:${w}%"></div></div>
-            <div style="text-align:right;">${e.count}/${e.denominator}（${pct}%）</div>
+            <div style="text-align:right;color:#fda4af;">${e.count}/${e.denominator}（${pct}%）</div>
           </div>
         `;
-      }).join("") : `<div class="muted">暂无错题记录。</div>`;
+      }).join("") : `<div style="color:#94a3b8;">暂无错题记录。</div>`;
 
-      // Knowledge point bar chart
+      // Knowledge point chart
       const kps = s.top_error_knowledge || [];
       const maxKp = Math.max(...kps.map(k => k.count), 1);
       $("kp-bar-chart").innerHTML = kps.length ? kps.map(k => {
-        const w = Math.max(8, Math.round((k.count / maxKp) * 100));
+        const w = Math.max(10, Math.round((k.count / maxKp) * 100));
         return `
-          <div class="bar-row">
-            <div title="${esc(k.knowledge_id)}">${esc(k.title)}</div>
+          <div class="bar-row" style="grid-template-columns:160px 1fr 70px;">
+            <div class="bar-label" title="${esc(k.knowledge_id)}">${esc(k.title)}</div>
             <div class="bar-track"><div class="bar-fill blue" style="width:${w}%"></div></div>
-            <div style="text-align:right;">${k.count} 格次</div>
+            <div style="text-align:right;color:#7dd3fc;">${k.count} 格次</div>
           </div>
         `;
-      }).join("") : `<div class="muted">当前样本尚未挂接课标知识点（使用 AI 起草的新页答案表将自动汇总薄弱知识点）。</div>`;
+      }).join("") : `<div style="color:#94a3b8;font-size:13px;">暂无知识点错题统计。</div>`;
 
-      // Detailed error table
+      // Competency chart
+      const comps = s.top_error_competencies || [];
+      const maxComp = Math.max(...comps.map(c => c.count), 1);
+      $("comp-bar-chart").innerHTML = comps.length ? comps.map(c => {
+        const w = Math.max(10, Math.round((c.count / maxComp) * 100));
+        return `
+          <div class="bar-row" style="grid-template-columns:160px 1fr 70px;">
+            <div class="bar-label" title="${esc(c.competency_id)}">${esc(c.title)}</div>
+            <div class="bar-track"><div class="bar-fill amber" style="width:${w}%"></div></div>
+            <div style="text-align:right;color:#fcd34d;">${c.count} 格次</div>
+          </div>
+        `;
+      }).join("") : `<div style="color:#94a3b8;font-size:13px;">暂无核心素养错题统计。</div>`;
+
+      // Detailed error table with original question, sample photo link, typical wrong answers & related questions
       $("error-detail-table").innerHTML = errs.length ? `
-        <table class="stat-table">
+        <table class="dash-table">
           <thead>
-            <tr><th>页码 / 空号</th><th>题面简述</th><th>参考答案</th><th>错题人数 / 分母</th><th>错误率</th><th>学生典型错答原文</th></tr>
+            <tr>
+              <th style="width:24%;">原题内容与知识点/素养</th>
+              <th style="width:10%;">参考答案</th>
+              <th style="width:12%;">错误率（分子/分母）</th>
+              <th style="width:22%;">学生典型错答原文</th>
+              <th style="width:32%;">同知识点 / 同素养关联其他题表现</th>
+            </tr>
           </thead>
           <tbody>
-            ${errs.map(e => `
-              <tr>
-                <td><strong>${esc(e.field)}</strong></td>
-                <td>${esc(e.prompt_label || "-")}</td>
-                <td><code>${esc(e.expected || "见依据")}</code></td>
-                <td>${e.count} / ${e.denominator}${e.uncertain_count ? `（另${e.uncertain_count}待定）` : ""}</td>
-                <td><strong>${(e.error_rate * 100).toFixed(1)}%</strong></td>
-                <td>${esc((e.typical_wrong_answers || []).join("；"))}</td>
-              </tr>
-            `).join("")}
+            ${errs.map(e => {
+              const tags = [
+                ...(e.knowledge_tags || []).map(t => `<span class="tag-kp">${esc(t.title)}</span>`),
+                ...(e.competency_tags || []).map(t => `<span class="tag-comp">${esc(t.title)}</span>`),
+              ].join("");
+              const relHtml = (e.related_questions || []).length
+                ? e.related_questions.map(rq => `
+                    <div class="rel-item">
+                      <span>${esc(rq.question_text)}</span>
+                      <span style="float:right;color:${rq.error_count > 0 ? "#fda4af" : "#4ade80"};font-weight:600;">
+                        错 ${rq.error_count}/${rq.denominator}（${Math.round(rq.error_rate * 100)}%）
+                      </span>
+                    </div>
+                  `).join("")
+                : `<span style="color:#64748b;font-size:12px;">暂无同标签其他题</span>`;
+              return `
+                <tr>
+                  <td>
+                    <div style="font-weight:700;color:#f8fafc;">${esc(e.question_text)}</div>
+                    <div style="margin-top:4px;">${tags}</div>
+                    ${e.sample_highlight_url ? `<div style="margin-top:6px;"><a class="btn-dark" href="${e.sample_highlight_url}" target="_blank">查看原题实拍高亮</a></div>` : ""}
+                  </td>
+                  <td><code style="color:#7dd3fc;">${esc(e.expected || "见解答依据")}</code></td>
+                  <td>
+                    <div style="font-size:16px;font-weight:700;color:#fb7185;">${(e.error_rate * 100).toFixed(1)}%</div>
+                    <div style="font-size:12px;color:#94a3b8;">${e.count} / ${e.denominator}${e.uncertain_count ? `（+${e.uncertain_count}待定）` : ""}</div>
+                  </td>
+                  <td style="color:#fde68a;">${esc((e.typical_wrong_answers || []).join("；"))}</td>
+                  <td>${relHtml}</td>
+                </tr>
+              `;
+            }).join("")}
           </tbody>
         </table>
-      ` : `<div class="muted">暂无错题明细。</div>`;
+      ` : `<div style="color:#94a3b8;">暂无错题明细。</div>`;
 
       // Per-page summary table
       const ps = s.page_stats || [];
       $("page-summary-table").innerHTML = ps.length ? `
-        <table class="stat-table">
+        <table class="dash-table">
           <thead>
             <tr><th>页码</th><th>已批份数</th><th>全对免看份数</th><th>全对率</th><th>总作答格</th><th>错题格</th><th>待定格</th></tr>
           </thead>
@@ -526,16 +623,22 @@
                 <td><strong>第 ${p.page} 页</strong></td>
                 <td>${p.submissions}</td>
                 <td>${p.clean}</td>
-                <td>${p.submissions ? (p.clean / p.submissions * 100).toFixed(1) : "0.0"}%</td>
+                <td style="color:#4ade80;font-weight:600;">${p.submissions ? (p.clean / p.submissions * 100).toFixed(1) : "0.0"}%</td>
                 <td>${p.total_fields}</td>
-                <td>${p.incorrect_fields}</td>
-                <td>${p.uncertain_fields}</td>
+                <td style="color:#fb7185;">${p.incorrect_fields}</td>
+                <td style="color:#fbbf24;">${p.uncertain_fields}</td>
               </tr>
             `).join("")}
           </tbody>
         </table>
-      ` : `<div class="muted">暂无分页统计。</div>`;
+      ` : `<div style="color:#94a3b8;">暂无分页统计。</div>`;
     }
+
+    $("dash-fullscreen-btn").onclick = () => {
+      const el = $("dashboard-root");
+      if (!document.fullscreenElement) el.requestFullscreen?.();
+      else document.exitFullscreen?.();
+    };
 
     $("login-btn").onclick = async () => {
       try {

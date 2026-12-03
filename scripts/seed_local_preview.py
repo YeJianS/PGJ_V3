@@ -29,11 +29,31 @@ def main() -> None:
     )
     store.create_class(class_id="class-205", teacher_id="preview-teacher", name="205班（封存组22张预览）")
 
-    # Seed 5 approved answer keys (strip rel_box so preview uses clean V3 schema)
+    # Seed 5 approved answer keys (strip rel_box and attach U05 curriculum tags for preview dashboard)
     for page in (45, 46, 48, 49, 50):
         raw = json.loads((ANSWER_KEYS / f"P{page}.json").read_text(encoding="utf-8"))
+        v3_rules = []
+        for r in raw["rules"]:
+            rc = dict(r)
+            kind = rc.get("kind", "integer")
+            basis = str(rc.get("basis", ""))
+            if not rc.get("knowledge_ids"):
+                if kind == "choice" or "口诀" in basis:
+                    rc["knowledge_ids"] = ["KP-U05-01"]
+                    rc["competency_ids"] = ["COMP-04"]
+                elif kind == "open_question" and rc.get("requires_solution", True):
+                    rc["knowledge_ids"] = ["KP-U05-04"]
+                    rc["competency_ids"] = ["COMP-09", "COMP-10"]
+                elif kind == "open_question":
+                    rc["knowledge_ids"] = ["KP-U05-03"]
+                    rc["competency_ids"] = ["COMP-04", "COMP-07"]
+                else:
+                    rc["knowledge_ids"] = ["KP-U05-02"]
+                    rc["competency_ids"] = ["COMP-04"]
+            v3_rules.append(rc)
+
         v3_questions = []
-        rule_by_fid = {fid: r for r in raw["rules"] for fid in r["field_ids"]}
+        rule_by_fid = {fid: r for r in v3_rules for fid in r["field_ids"]}
         for q in raw["questions"]:
             v3_fields = []
             for f in q["fields"]:
@@ -42,7 +62,7 @@ def main() -> None:
                 v3_fields.append(
                     {
                         "field_id": fid,
-                        "prompt_label": str(r.get("basis", ""))[:40],
+                        "prompt_label": str(r.get("basis", ""))[:44],
                         "slot_kind": r.get("kind", "integer"),
                     }
                 )
@@ -59,7 +79,7 @@ def main() -> None:
             "page": page,
             "status": "teacher_approved",
             "questions": v3_questions,
-            "rules": raw["rules"],
+            "rules": v3_rules,
         }
         store.save_answer_key(ak, approved_by="teacher")
 
