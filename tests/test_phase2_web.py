@@ -164,16 +164,31 @@ class Phase2WebTests(unittest.TestCase):
         self.assertEqual(appr.status_code, 200)
         self.assertEqual(appr.json()["status"], "teacher_approved")
 
-        # Fetch centralized exception cards & highlighted crop image
+        # Fetch centralized exception groups & highlighted crop image
         exc = self.client.get("/api/review/exceptions")
         self.assertEqual(exc.status_code, 200)
-        cards = exc.json()["cards"]
-        self.assertEqual(len(cards), 1)
-        self.assertEqual(cards[0]["fields"][0]["prompt_label"], "( )×9=54")
+        groups = exc.json()["groups"]
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0]["field_id"], "q1_f1")
+        self.assertEqual(groups[0]["items"][0]["prompt_label"], "( )×9=54")
 
-        hl = self.client.get(cards[0]["highlight_url"])
+        hl = self.client.get(groups[0]["items"][0]["highlight_url"])
         self.assertEqual(hl.status_code, 200)
         self.assertEqual(hl.headers["content-type"], "image/jpeg")
+
+        # Batch override same-question items
+        bo = self.client.post(
+            "/api/review/batch-override",
+            json={"items": [{"submission_id": "sub-001", "field_id": "q1_f1"}], "verdict": "incorrect"},
+        )
+        self.assertEqual(bo.status_code, 200)
+        self.assertEqual(bo.json()["updated"], 1)
+
+        # Class summary includes denominator, error rate, typical wrong answers, and page_stats
+        summ = self.client.get("/api/classes/c205/summary").json()
+        self.assertEqual(len(summ["page_stats"]), 1)
+        self.assertEqual(summ["top_error_fields"][0]["denominator"], 1)
+        self.assertEqual(summ["top_error_fields"][0]["typical_wrong_answers"], ["5（1人）"])
 
         # Teacher 1-click override to correct
         ov = self.client.post(

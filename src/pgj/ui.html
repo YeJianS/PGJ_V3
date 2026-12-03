@@ -5,36 +5,84 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>PGJ V3 教师工作台</title>
   <style>
-    :root { --bg: #f6f8fa; --card: #fff; --border: #d0d7de; --accent: #0969da; --red: #cf222e; --green: #1a7f37; --amber: #9a6700; }
+    :root {
+      --bg: #f4f6f9; --card: #fff; --border: #d8dee4; --accent: #0969da;
+      --red: #cf222e; --red-bg: #ffebe9; --green: #1a7f37; --green-bg: #dafbe1;
+      --amber: #9a6700; --amber-bg: #fff8c5; --paper: #fffdf7; --muted: #59636e;
+    }
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: #1f2328; }
-    header { background: #fff; border-bottom: 1px solid var(--border); padding: 12px 20px; display: flex; align-items: center; justify-content: space-between; }
-    header h1 { margin: 0; font-size: 18px; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: #1f2328; }
+    header { background: #fff; border-bottom: 1px solid var(--border); padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; position: sticky; top: 0; z-index: 20; }
+    header h1 { margin: 0; font-size: 18px; letter-spacing: 0.5px; }
     nav { display: flex; gap: 8px; }
-    nav button { padding: 6px 14px; border: 1px solid var(--border); background: #fff; border-radius: 6px; cursor: pointer; font-size: 14px; }
-    nav button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
-    main { max-width: 1120px; margin: 20px auto; padding: 0 16px; }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
-    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
-    .metric { background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+    nav button { padding: 7px 14px; border: 1px solid var(--border); background: #fff; border-radius: 6px; cursor: pointer; font-size: 14px; }
+    nav button.active { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+    main { max-width: 1220px; margin: 18px auto; padding: 0 16px 48px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .metric { background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
     .metric .num { font-size: 22px; font-weight: 700; margin-top: 4px; }
-    .review-grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; align-items: start; }
-    @media (max-width: 820px) { .review-grid { grid-template-columns: 1fr; } }
-    .review-img { width: 100%; border-radius: 6px; border: 1px solid var(--border); cursor: zoom-in; }
-    .field-item { border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; margin-bottom: 10px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+    .pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .pill { padding: 5px 12px; border: 1px solid var(--border); background: #fff; border-radius: 99px; cursor: pointer; font-size: 13px; }
+    .pill.active { background: #1f2328; color: #fff; border-color: #1f2328; }
+
+    /* Grouped Exception Review */
+    .group-box { background: #fff; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 18px; overflow: hidden; }
+    .group-head { background: #f6f8fa; border-bottom: 1px solid var(--border); padding: 12px 16px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
+    .group-title { font-size: 15px; font-weight: 700; }
+    .group-answer { font-size: 13px; color: #0550ae; background: #ddf4ff; padding: 3px 10px; border-radius: 6px; margin-top: 4px; display: inline-block; }
+    .group-items { padding: 14px 16px; display: grid; grid-template-columns: repeat(auto-fill, minmax(520px, 1fr)); gap: 14px; }
+    @media (max-width: 640px) { .group-items { grid-template-columns: 1fr; } }
+    .stu-card { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: #fff; display: flex; flex-direction: column; gap: 10px; }
+    .stu-card.reviewed { border-color: #82e0aa; background: #f8fff9; }
+    .review-img { width: 100%; max-height: 300px; object-fit: contain; background: #fafafa; border-radius: 6px; border: 1px solid var(--border); cursor: zoom-in; }
     .badge { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 12px; font-weight: 600; }
-    .badge.incorrect { background: #ffebe9; color: var(--red); }
-    .badge.uncertain { background: #fff8c5; color: var(--amber); }
-    .badge.correct { background: #dafbe1; color: var(--green); }
-    .btn { padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border); cursor: pointer; font-size: 13px; background: #fff; }
+    .badge.incorrect { background: var(--red-bg); color: var(--red); }
+    .badge.uncertain { background: var(--amber-bg); color: var(--amber); }
+    .badge.correct { background: var(--green-bg); color: var(--green); }
+    .btn { padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border); cursor: pointer; font-size: 13px; background: #fff; color: #1f2328; text-decoration: none; }
+    .btn:hover { background: #f3f4f6; }
     .btn.ok { background: var(--green); color: #fff; border-color: var(--green); }
+    .btn.ok:hover { opacity: 0.92; }
     .btn.err { background: var(--red); color: #fff; border-color: var(--red); }
+    .btn.err:hover { opacity: 0.92; }
     .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .muted { color: var(--muted); font-size: 13px; }
     .hidden { display: none; }
-    textarea { width: 100%; min-height: 220px; font-family: ui-monospace, monospace; font-size: 13px; padding: 10px; border: 1px solid var(--border); border-radius: 6px; }
-    .muted { color: #656d76; font-size: 13px; }
+
+    /* Workbook-style Answer Key Editor */
+    .workbook-sheet { background: var(--paper); border: 1px solid #d4c9a8; border-radius: 10px; padding: 24px 28px; box-shadow: 0 2px 10px rgba(0,0,0,0.04); }
+    .wb-header { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 2px solid #2c3e50; padding-bottom: 10px; margin-bottom: 18px; }
+    .wb-header h2 { margin: 0; font-size: 20px; font-family: "KaiTi", "STKaiti", "Songti SC", serif; }
+    .wb-question { margin-bottom: 22px; }
+    .wb-q-title { font-size: 16px; font-weight: 700; margin-bottom: 12px; color: #1f2328; }
+    .wb-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 18px; }
+    @media (max-width: 820px) { .wb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 520px) { .wb-grid { grid-template-columns: 1fr; } }
+    .wb-slot { display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: #fff; border: 1px solid #e6dec8; border-radius: 6px; }
+    .wb-slot .lbl { font-size: 14px; flex: 1; color: #24292f; }
+    .wb-slot input { width: 84px; padding: 4px 8px; font-size: 15px; font-weight: 700; color: #0969da; border: 1px solid #8c959f; border-radius: 4px; text-align: center; background: #f8fbff; }
+    .wb-open { background: #fff; border: 1px solid #e6dec8; border-radius: 8px; padding: 12px 14px; margin-bottom: 10px; }
+    .wb-open textarea { width: 100%; min-height: 68px; margin-top: 6px; padding: 8px; font-size: 14px; border: 1px solid var(--border); border-radius: 6px; font-family: inherit; }
+    .wb-kp { font-size: 11px; color: #57606a; background: #eef2f6; padding: 2px 6px; border-radius: 4px; margin-right: 4px; }
+
+    /* Charts & Tables */
+    .chart-grid { display: grid; grid-template-columns: 1.2fr 1fr; gap: 16px; margin-bottom: 16px; }
+    @media (max-width: 900px) { .chart-grid { grid-template-columns: 1fr; } }
+    .bar-row { display: grid; grid-template-columns: 130px 1fr 90px; gap: 10px; align-items: center; margin-bottom: 10px; font-size: 13px; }
+    .bar-track { height: 18px; background: #eaeef2; border-radius: 99px; overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 99px; transition: width 0.3s ease; }
+    .bar-fill.red { background: linear-gradient(90deg, #f85149, #cf222e); }
+    .bar-fill.blue { background: linear-gradient(90deg, #54aeff, #0969da); }
+    table.stat-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+    table.stat-table th, table.stat-table td { border-bottom: 1px solid var(--border); padding: 9px 10px; text-align: left; }
+    table.stat-table th { background: #f6f8fa; font-weight: 600; color: #24292f; }
+    table.stat-table tr:hover td { background: #f9fbfd; }
+
     #login-box { max-width: 360px; margin: 80px auto; }
     #login-box input { width: 100%; padding: 8px 10px; margin: 6px 0 12px; border: 1px solid var(--border); border-radius: 6px; }
+    textarea.raw-json { width: 100%; min-height: 220px; font-family: ui-monospace, monospace; font-size: 12px; padding: 10px; border: 1px solid var(--border); border-radius: 6px; margin-top: 8px; }
   </style>
 </head>
 <body>
@@ -43,7 +91,7 @@
     <nav id="nav" class="hidden">
       <button data-tab="exceptions" class="active">集中例外审核</button>
       <button data-tab="answer-keys">答案表核对</button>
-      <button data-tab="summary">班级报告</button>
+      <button data-tab="summary">班级统计与报告</button>
       <button id="logout-btn">退出</button>
     </nav>
   </header>
@@ -59,43 +107,83 @@
       <p id="login-err" class="muted" style="color:var(--red)"></p>
     </section>
 
+    <!-- Tab 1: Centralized Exception Review (Grouped by Page -> Question -> Field) -->
     <section id="tab-exceptions" class="hidden">
       <div id="burden-metrics" class="metrics"></div>
-      <div id="exception-cards"></div>
+      <div class="toolbar">
+        <div class="pills" id="page-filter-pills"></div>
+        <label style="font-size:13px;display:flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" id="only-unreviewed" /> 仅看尚未人工确认的项
+        </label>
+      </div>
+      <div id="exception-groups"></div>
     </section>
 
+    <!-- Tab 2: Workbook-style Answer Key Editor -->
     <section id="tab-answer-keys" class="hidden">
       <div class="card">
-        <h3>上传空白页，AI 起草纯文字答案表（零画框）</h3>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <input id="ak-page" type="number" placeholder="页码（如 50）" style="width:130px;padding:6px;" />
-          <input id="ak-file" type="file" accept="image/*" />
-          <button class="btn primary" id="ak-draft-btn">AI 起草草稿</button>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <div>
+            <strong>选择已有页码核对</strong>
+            <div id="ak-list" style="margin-top:8px;"></div>
+          </div>
+          <div style="border-left:1px solid var(--border);padding-left:16px;">
+            <div class="muted" style="margin-bottom:6px;">或上传空白作业本页，AI 自动起草：</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <input id="ak-page" type="number" placeholder="页码" style="width:86px;padding:6px;border:1px solid var(--border);border-radius:6px;" />
+              <input id="ak-file" type="file" accept="image/*" />
+              <button class="btn primary" id="ak-draft-btn">AI 起草</button>
+            </div>
+          </div>
         </div>
-        <p id="ak-status" class="muted"></p>
+        <p id="ak-status" class="muted" style="margin:10px 0 0;"></p>
       </div>
-      <div class="card">
-        <h3>答案表列表与核对</h3>
-        <div id="ak-list" style="margin-bottom:12px;"></div>
-        <textarea id="ak-json" placeholder="选择一页或起草后，在此核对 JSON / 纯文字内容..."></textarea>
-        <div style="margin-top:10px;display:flex;gap:8px;">
+
+      <div id="wb-editor-wrap" class="hidden">
+        <div class="workbook-sheet" id="wb-sheet"></div>
+        <div style="margin-top:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
           <button class="btn" id="ak-save-draft">保存草稿</button>
           <button class="btn ok" id="ak-approve">教师核对无误，确认发布</button>
+          <button class="btn" id="toggle-raw-json" style="margin-left:auto;">高级：查看/编辑原始 JSON</button>
+        </div>
+        <div id="raw-json-wrap" class="hidden">
+          <textarea id="ak-json" class="raw-json"></textarea>
         </div>
       </div>
     </section>
 
+    <!-- Tab 3: Class Report with Charts & Tables -->
     <section id="tab-summary" class="hidden">
+      <div id="summary-metrics" class="metrics"></div>
+      <div class="chart-grid">
+        <div class="card">
+          <h3 style="margin-top:0;">高频错题排行（错误率统计图）</h3>
+          <div id="error-bar-chart"></div>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0;">薄弱知识点分布</h3>
+          <div id="kp-bar-chart"></div>
+        </div>
+      </div>
       <div class="card">
-        <h3>班级错题与知识点概览</h3>
-        <div id="summary-body" class="muted">加载中...</div>
+        <h3 style="margin-top:0;">高频错题明细统计表（含学生典型错答原文）</h3>
+        <div id="error-detail-table"></div>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0;">分页批改汇总表</h3>
+        <div id="page-summary-table"></div>
       </div>
     </section>
   </main>
 
   <script>
     const $ = (id) => document.getElementById(id);
-    let currentAkPage = null;
+    const esc = (s) => String(s ?? "").replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[m]));
+
+    let allExceptionData = null;
+    let selectedPageFilter = "all";
+    let currentAk = null;
+    let currentCatalog = { knowledge: {}, competencies: {} };
 
     async function api(url, opts = {}) {
       const r = await fetch(url, opts);
@@ -120,116 +208,355 @@
       if (name === "summary") loadSummary();
     }
 
+    /* ================= Tab 1: Grouped Exception Review ================= */
     async function loadExceptions() {
-      const data = await api("/api/review/exceptions");
-      const m = data.teacher_burden_metrics;
+      allExceptionData = await api("/api/review/exceptions");
+      const m = allExceptionData.teacher_burden_metrics;
       $("burden-metrics").innerHTML = `
-        <div class="metric"><div class="muted">全对免看</div><div class="num">${m.clean_submissions} / ${m.total_submissions}</div></div>
+        <div class="metric"><div class="muted">全对免看作业</div><div class="num">${m.clean_submissions} / ${m.total_submissions}</div></div>
         <div class="metric"><div class="muted">待定格数</div><div class="num">${m.total_uncertain_fields}</div></div>
         <div class="metric"><div class="muted">判错格数</div><div class="num">${m.total_incorrect_fields}</div></div>
-        <div class="metric"><div class="muted">折算40人班耗时</div><div class="num">${m.estimated_class_40_review_minutes} 分</div></div>
+        <div class="metric"><div class="muted">折算40人班耗时</div><div class="num">${m.estimated_class_40_review_minutes} 分钟</div></div>
       `;
-      const container = $("exception-cards");
-      if (!data.cards.length) { container.innerHTML = `<div class="card">当前无需要教师审核的例外项。</div>`; return; }
-      container.innerHTML = data.cards.map(c => `
-        <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-            <strong>${c.submission_id} · 第 ${c.page} 页 · ${c.question_id} ${c.question_title || ""}</strong>
-            <a class="btn" href="${c.full_photo_url}" target="_blank">展开整页原图</a>
-          </div>
-          <div class="review-grid">
-            <div><img class="review-img" src="${c.highlight_url}" alt="大题高亮图" onclick="window.open('${c.full_photo_url}','_blank')" /></div>
-            <div>
-              ${c.fields.map(f => {
-                const eff = f.teacher_verdict || f.machine_verdict;
+      const pages = [...new Set((allExceptionData.groups || []).map(g => g.page))].sort((a, b) => a - b);
+      $("page-filter-pills").innerHTML = [
+        `<button class="pill ${selectedPageFilter === "all" ? "active" : ""}" onclick="setPageFilter('all')">全部页码</button>`,
+        ...pages.map(p => `<button class="pill ${selectedPageFilter === String(p) ? "active" : ""}" onclick="setPageFilter('${p}')">第 ${p} 页</button>`),
+      ].join("");
+      renderExceptionGroups();
+    }
+
+    window.setPageFilter = (val) => {
+      selectedPageFilter = val;
+      loadExceptions();
+    };
+
+    function renderExceptionGroups() {
+      const onlyUnrev = $("only-unreviewed").checked;
+      const groups = (allExceptionData?.groups || []).filter(g => selectedPageFilter === "all" || String(g.page) === selectedPageFilter);
+      const container = $("exception-groups");
+      const blocks = [];
+
+      for (const g of groups) {
+        const items = onlyUnrev ? g.items.filter(it => !it.teacher_verdict) : g.items;
+        if (!items.length) continue;
+        const batchPayload = encodeURIComponent(JSON.stringify(items.map(it => ({ submission_id: it.submission_id, field_id: it.field_id }))));
+        blocks.push(`
+          <div class="group-box">
+            <div class="group-head">
+              <div>
+                <div class="group-title">第 ${g.page} 页 · ${esc(g.question_id)} · <code>${esc(g.field_id)}</code> <span class="muted">（本空共 ${items.length} 人待核）</span></div>
+                ${g.prompt_label ? `<div class="muted" style="margin-top:2px;">题面：${esc(g.prompt_label)}</div>` : ""}
+                ${g.expected_text ? `<div class="group-answer">参考答案 / 评分依据：${esc(g.expected_text)}</div>` : ""}
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn ok" onclick="batchOverride('${batchPayload}','correct')">本组全部改为对 (${items.length})</button>
+                <button class="btn err" onclick="batchOverride('${batchPayload}','incorrect')">本组全部确认错 (${items.length})</button>
+              </div>
+            </div>
+            <div class="group-items">
+              ${items.map(it => {
+                const eff = it.teacher_verdict || it.machine_verdict;
                 return `
-                  <div class="field-item">
-                    <div>
-                      <strong>${f.field_id}</strong> <span class="muted">${f.prompt_label || ""}</span>
-                      <span class="badge ${eff}">${eff}${f.teacher_verdict ? "（教师已核）" : ""}</span>
+                  <div class="stu-card ${it.teacher_verdict ? "reviewed" : ""}">
+                    <div style="display:flex;justify-content:space-between;align-items:center;">
+                      <div>
+                        <strong>${esc(it.submission_id)}</strong>
+                        <span class="badge ${eff}" style="margin-left:6px;">${eff === "correct" ? "对" : (eff === "incorrect" ? "错" : "待定")}${it.teacher_verdict ? " · 教师已核" : ""}</span>
+                      </div>
+                      <a class="btn" href="${it.full_photo_url}" target="_blank">看整页</a>
                     </div>
-                    <div style="margin:6px 0;">转写：<code>${f.literal || "(空)"}</code></div>
-                    <div class="muted" style="margin-bottom:8px;">${f.reason}</div>
-                    <div style="display:flex;gap:8px;">
-                      <button class="btn ok" onclick="overrideField('${c.submission_id}','${f.field_id}','correct')">改为对</button>
-                      <button class="btn err" onclick="overrideField('${c.submission_id}','${f.field_id}','incorrect')">确认错</button>
+                    <img class="review-img" src="${it.highlight_url}" alt="大题高亮图" loading="lazy" onclick="window.open('${it.full_photo_url}','_blank')" />
+                    <div>转写原文：<code>${esc(it.literal || "(空)")}</code></div>
+                    <div class="muted">${esc(it.reason)}</div>
+                    <div style="display:flex;gap:8px;margin-top:auto;">
+                      <button class="btn ok" onclick="overrideField('${it.submission_id}','${it.field_id}','correct')">改为对</button>
+                      <button class="btn err" onclick="overrideField('${it.submission_id}','${it.field_id}','incorrect')">确认错</button>
                     </div>
                   </div>
                 `;
               }).join("")}
             </div>
           </div>
-        </div>
-      `).join("");
+        `);
+      }
+
+      container.innerHTML = blocks.length ? blocks.join("") : `<div class="card">当前筛选条件下没有需要审核的例外项。</div>`;
     }
 
     window.overrideField = async (subId, fid, verdict) => {
       await api(`/api/submissions/${subId}/fields/${fid}/override`, {
         method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({verdict, note: ""}),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ verdict, note: "" }),
       });
-      loadExceptions();
+      await loadExceptions();
     };
 
+    window.batchOverride = async (encodedItems, verdict) => {
+      const items = JSON.parse(decodeURIComponent(encodedItems));
+      await api("/api/review/batch-override", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items, verdict, note: "同题批量核定" }),
+      });
+      await loadExceptions();
+    };
+
+    $("only-unreviewed").onchange = renderExceptionGroups;
+
+    /* ================= Tab 2: Workbook-style Answer Key Editor ================= */
     async function loadAnswerKeys() {
       const data = await api("/api/answer-keys");
-      $("ak-list").innerHTML = data.answer_keys.map(k =>
-        `<button class="btn" style="margin:0 6px 6px 0;" onclick="openAk(${k.page})">P${k.page} (${k.status})</button>`
-      ).join("") || `<span class="muted">暂无答案表，请上传空白页起草。</span>`;
+      $("ak-list").innerHTML = data.answer_keys.map(k => {
+        const badge = k.status === "teacher_approved" ? "已发布" : "草稿";
+        return `<button class="btn ${currentAk && currentAk.page === k.page ? "primary" : ""}" style="margin:0 6px 6px 0;" onclick="openAk(${k.page})">第 ${k.page} 页（${badge}）</button>`;
+      }).join("") || `<span class="muted">暂无答案表，请上传空白页起草。</span>`;
+      if (!currentAk && data.answer_keys.length) {
+        openAk(data.answer_keys[0].page);
+      }
     }
 
     window.openAk = async (page) => {
-      currentAkPage = page;
       const data = await api(`/api/answer-keys/${page}`);
-      $("ak-json").value = JSON.stringify(data.answer_key, null, 2);
-      $("ak-status").textContent = `已加载第 ${page} 页（状态：${data.answer_key.status}）`;
+      currentAk = data.answer_key;
+      currentCatalog = data.catalog || { knowledge: {}, competencies: {} };
+      renderWorkbookSheet();
+      $("wb-editor-wrap").classList.remove("hidden");
+      $("ak-status").textContent = `当前正在核对：第 ${page} 页（状态：${currentAk.status === "teacher_approved" ? "教师已发布" : "草稿待审核"}）`;
+      loadAnswerKeysListHighlight();
     };
 
-    async function saveAk(approve) {
-      if (!currentAkPage) return alert("请先选择或起草一页答案表");
-      const ak = JSON.parse($("ak-json").value);
-      const res = await api(`/api/answer-keys/${currentAkPage}`, {
-        method: "PUT",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({answer_key: ak, approve}),
+    function loadAnswerKeysListHighlight() {
+      document.querySelectorAll("#ak-list button").forEach(b => {
+        b.classList.toggle("primary", currentAk && b.textContent.startsWith(`第 ${currentAk.page} 页`));
       });
-      $("ak-status").textContent = `第 ${currentAkPage} 页已保存，当前状态：${res.status}`;
+    }
+
+    function renderWorkbookSheet() {
+      const ak = currentAk;
+      const ruleByFid = {};
+      for (const r of ak.rules) {
+        for (const fid of r.field_ids) ruleByFid[fid] = r;
+      }
+
+      const qHtml = ak.questions.map((q, qi) => {
+        const shortFields = [];
+        const openFields = [];
+        for (const f of q.fields) {
+          const r = ruleByFid[f.field_id] || {};
+          if (r.kind === "integer" || r.kind === "choice") shortFields.push({ f, r });
+          else openFields.push({ f, r });
+        }
+
+        let body = "";
+        if (shortFields.length) {
+          body += `<div class="wb-grid">` + shortFields.map(({ f, r }) => {
+            const val = r.kind === "integer" ? (r.expected ?? "") : (r.accepted || []).join(" / ");
+            const lbl = f.prompt_label || r.basis || f.field_id;
+            return `
+              <div class="wb-slot" title="空号：${esc(f.field_id)}">
+                <span class="lbl">${esc(lbl)}</span>
+                <input data-rule-id="${esc(r.rule_id)}" data-kind="${esc(r.kind)}" value="${esc(val)}" />
+              </div>
+            `;
+          }).join("") + `</div>`;
+        }
+        if (openFields.length) {
+          const seenRids = new Set();
+          body += openFields.map(({ f, r }) => {
+            if (seenRids.has(r.rule_id)) return "";
+            seenRids.add(r.rule_id);
+            const kps = (r.knowledge_ids || []).map(k => `<span class="wb-kp">${esc(currentCatalog.knowledge[k] || k)}</span>`).join("");
+            return `
+              <div class="wb-open">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+                  <strong>${esc(f.prompt_label || r.field_ids.join(" + "))}</strong>
+                  <div>${kps}</div>
+                </div>
+                <textarea data-open-rule-id="${esc(r.rule_id)}">${esc(r.basis || "")}</textarea>
+                <div style="margin-top:6px;display:flex;gap:16px;font-size:13px;">
+                  <label><input type="checkbox" data-req-sol="${esc(r.rule_id)}" ${r.requires_solution ? "checked" : ""} /> 须写出算式</label>
+                  <label><input type="checkbox" data-ord-fac="${esc(r.rule_id)}" ${r.ordered_factors ? "checked" : ""} /> 严格要求每份数在前</label>
+                </div>
+              </div>
+            `;
+          }).join("");
+        }
+
+        return `
+          <div class="wb-question">
+            <div class="wb-q-title">${qi + 1}. ${esc(q.title || q.question_id)} <span class="muted" style="font-weight:400;">（共 ${q.fields.length} 空）</span></div>
+            ${body}
+          </div>
+        `;
+      }).join("");
+
+      $("wb-sheet").innerHTML = `
+        <div class="wb-header">
+          <h2>数学课堂作业本 · 第 ${ak.page} 页</h2>
+          <span class="badge ${ak.status === "teacher_approved" ? "correct" : "uncertain"}">${ak.status === "teacher_approved" ? "已审核发布" : "AI 草稿 · 待教师核对"}</span>
+        </div>
+        ${qHtml}
+      `;
+      $("ak-json").value = JSON.stringify(ak, null, 2);
+    }
+
+    function collectWorkbookEdits() {
+      const ak = structuredClone(currentAk);
+      const ruleMap = Object.fromEntries(ak.rules.map(r => [r.rule_id, r]));
+      document.querySelectorAll("#wb-sheet input[data-rule-id]").forEach(inp => {
+        const r = ruleMap[inp.dataset.ruleId];
+        if (!r) return;
+        const v = inp.value.trim();
+        if (r.kind === "integer") r.expected = v === "" ? null : Number(v);
+        else if (r.kind === "choice") r.accepted = v.split(/[\/／,，]/).map(s => s.trim()).filter(Boolean);
+      });
+      document.querySelectorAll("#wb-sheet textarea[data-open-rule-id]").forEach(ta => {
+        const r = ruleMap[ta.dataset.openRuleId];
+        if (r) r.basis = ta.value.trim();
+      });
+      document.querySelectorAll("#wb-sheet input[data-req-sol]").forEach(cb => {
+        const r = ruleMap[cb.dataset.reqSol];
+        if (r) r.requires_solution = cb.checked;
+      });
+      document.querySelectorAll("#wb-sheet input[data-ord-fac]").forEach(cb => {
+        const r = ruleMap[cb.dataset.ordFac];
+        if (r) r.ordered_factors = cb.checked;
+      });
+      return ak;
+    }
+
+    async function saveAk(approve) {
+      if (!currentAk) return alert("请先选择或起草一页答案表");
+      const rawOpen = !$("raw-json-wrap").classList.contains("hidden");
+      const ak = rawOpen ? JSON.parse($("ak-json").value) : collectWorkbookEdits();
+      const res = await api(`/api/answer-keys/${currentAk.page}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ answer_key: ak, approve }),
+      });
+      currentAk = res.answer_key;
+      renderWorkbookSheet();
+      $("ak-status").textContent = `第 ${currentAk.page} 页已保存（状态：${res.status === "teacher_approved" ? "已审核发布" : "草稿"}）`;
       loadAnswerKeys();
     }
 
+    $("toggle-raw-json").onclick = () => {
+      $("raw-json-wrap").classList.toggle("hidden");
+      if (!$("raw-json-wrap").classList.contains("hidden") && currentAk) {
+        $("ak-json").value = JSON.stringify(collectWorkbookEdits(), null, 2);
+      }
+    };
+
+    /* ================= Tab 3: Class Report (Charts + Tables) ================= */
     async function loadSummary() {
-      const {classes} = await api("/api/classes");
-      if (!classes.length) { $("summary-body").textContent = "暂无班级数据。"; return; }
+      const { classes } = await api("/api/classes");
+      if (!classes.length) { $("error-bar-chart").textContent = "暂无班级数据。"; return; }
       const s = await api(`/api/classes/${classes[0].id}/summary`);
-      $("summary-body").innerHTML = `
-        <p><strong>${classes[0].name}</strong> · 已批 ${s.teacher_burden_metrics.total_submissions} 份，全对免看 ${s.teacher_burden_metrics.clean_submissions} 份。</p>
-        <h4>高频错题</h4>
-        <ul>${s.top_error_fields.map(x => `<li>${x.field}：${x.count} 人错</li>`).join("") || "<li>暂无错题</li>"}</ul>
+      const m = s.teacher_burden_metrics;
+
+      $("summary-metrics").innerHTML = `
+        <div class="metric"><div class="muted">当前班级</div><div class="num" style="font-size:17px;">${esc(classes[0].name)}</div></div>
+        <div class="metric"><div class="muted">已批作业份数</div><div class="num">${m.total_submissions}</div></div>
+        <div class="metric"><div class="muted">全对免看率</div><div class="num">${m.total_submissions ? Math.round(m.clean_submissions / m.total_submissions * 100) : 0}%（${m.clean_submissions}/${m.total_submissions}）</div></div>
+        <div class="metric"><div class="muted">总错格 / 待定格</div><div class="num">${m.total_incorrect_fields} / ${m.total_uncertain_fields}</div></div>
       `;
+
+      // Error bar chart
+      const errs = s.top_error_fields || [];
+      const maxRate = Math.max(...errs.map(e => e.error_rate), 0.01);
+      $("error-bar-chart").innerHTML = errs.length ? errs.slice(0, 10).map(e => {
+        const pct = Math.round(e.error_rate * 100);
+        const w = Math.max(6, Math.round((e.error_rate / maxRate) * 100));
+        return `
+          <div class="bar-row">
+            <div title="${esc(e.prompt_label)}"><strong>${esc(e.field)}</strong></div>
+            <div class="bar-track"><div class="bar-fill red" style="width:${w}%"></div></div>
+            <div style="text-align:right;">${e.count}/${e.denominator}（${pct}%）</div>
+          </div>
+        `;
+      }).join("") : `<div class="muted">暂无错题记录。</div>`;
+
+      // Knowledge point bar chart
+      const kps = s.top_error_knowledge || [];
+      const maxKp = Math.max(...kps.map(k => k.count), 1);
+      $("kp-bar-chart").innerHTML = kps.length ? kps.map(k => {
+        const w = Math.max(8, Math.round((k.count / maxKp) * 100));
+        return `
+          <div class="bar-row">
+            <div title="${esc(k.knowledge_id)}">${esc(k.title)}</div>
+            <div class="bar-track"><div class="bar-fill blue" style="width:${w}%"></div></div>
+            <div style="text-align:right;">${k.count} 格次</div>
+          </div>
+        `;
+      }).join("") : `<div class="muted">当前样本尚未挂接课标知识点（使用 AI 起草的新页答案表将自动汇总薄弱知识点）。</div>`;
+
+      // Detailed error table
+      $("error-detail-table").innerHTML = errs.length ? `
+        <table class="stat-table">
+          <thead>
+            <tr><th>页码 / 空号</th><th>题面简述</th><th>参考答案</th><th>错题人数 / 分母</th><th>错误率</th><th>学生典型错答原文</th></tr>
+          </thead>
+          <tbody>
+            ${errs.map(e => `
+              <tr>
+                <td><strong>${esc(e.field)}</strong></td>
+                <td>${esc(e.prompt_label || "-")}</td>
+                <td><code>${esc(e.expected || "见依据")}</code></td>
+                <td>${e.count} / ${e.denominator}${e.uncertain_count ? `（另${e.uncertain_count}待定）` : ""}</td>
+                <td><strong>${(e.error_rate * 100).toFixed(1)}%</strong></td>
+                <td>${esc((e.typical_wrong_answers || []).join("；"))}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      ` : `<div class="muted">暂无错题明细。</div>`;
+
+      // Per-page summary table
+      const ps = s.page_stats || [];
+      $("page-summary-table").innerHTML = ps.length ? `
+        <table class="stat-table">
+          <thead>
+            <tr><th>页码</th><th>已批份数</th><th>全对免看份数</th><th>全对率</th><th>总作答格</th><th>错题格</th><th>待定格</th></tr>
+          </thead>
+          <tbody>
+            ${ps.map(p => `
+              <tr>
+                <td><strong>第 ${p.page} 页</strong></td>
+                <td>${p.submissions}</td>
+                <td>${p.clean}</td>
+                <td>${p.submissions ? (p.clean / p.submissions * 100).toFixed(1) : "0.0"}%</td>
+                <td>${p.total_fields}</td>
+                <td>${p.incorrect_fields}</td>
+                <td>${p.uncertain_fields}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      ` : `<div class="muted">暂无分页统计。</div>`;
     }
 
     $("login-btn").onclick = async () => {
       try {
         await api("/api/auth/login", {
           method: "POST",
-          headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({username: $("u").value, password: $("p").value}),
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username: $("u").value, password: $("p").value }),
         });
         showTab("exceptions");
       } catch (e) { $("login-err").textContent = "登录失败，请检查账号密码"; }
     };
-    $("logout-btn").onclick = async () => { await api("/api/auth/logout", {method: "POST"}); showLogin(); };
+    $("logout-btn").onclick = async () => { await api("/api/auth/logout", { method: "POST" }); showLogin(); };
     document.querySelectorAll("#nav button[data-tab]").forEach(b => b.onclick = () => showTab(b.dataset.tab));
     $("ak-draft-btn").onclick = async () => {
       const page = $("ak-page").value, f = $("ak-file").files[0];
       if (!page || !f) return alert("请填写页码并选择空白页图片");
       $("ak-status").textContent = "AI 起草中（约 20–60 秒）...";
       const fd = new FormData(); fd.append("page", page); fd.append("file", f);
-      const res = await api("/api/answer-keys/draft", {method: "POST", body: fd});
-      currentAkPage = Number(page);
-      $("ak-json").value = JSON.stringify(res.answer_key, null, 2);
-      $("ak-status").textContent = `起草完成（校验错误 ${res.validation_errors.length} 条，待教师核对确认）`;
+      const res = await api("/api/answer-keys/draft", { method: "POST", body: fd });
+      await openAk(Number(page));
+      $("ak-status").textContent = `第 ${page} 页起草完成（校验错误 ${res.validation_errors.length} 条），请在下方仿作业本页面核对并发布。`;
       loadAnswerKeys();
     };
     $("ak-save-draft").onclick = () => saveAk(false);

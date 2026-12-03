@@ -42,6 +42,17 @@ class OverrideBody(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
+class BatchOverrideItem(BaseModel):
+    submission_id: str
+    field_id: str
+
+
+class BatchOverrideBody(BaseModel):
+    items: list[BatchOverrideItem]
+    verdict: Literal["correct", "incorrect"]
+    note: str = Field(default="", max_length=500)
+
+
 class AnswerKeyApproveBody(BaseModel):
     answer_key: dict[str, Any]
     approve: bool = False
@@ -202,23 +213,107 @@ def create_app(
         subs = store.list_submissions_for_teacher(teacher["id"], class_id=class_id, page=page)
         runs = [s["run"] for s in subs]
         exc = build_exception_list(runs)
+        cat = CurriculumCatalog.load("curriculum-g2a.json")
 
+        # Per-page & per-field statistics with transparent denominators and sample wrong literals
+        page_stats: dict[int, dict[str, Any]] = {}
+        field_totals: Counter[tuple[int, str]] = Counter()
+        field_errors: Counter[tuple[int, str]] = Counter()
+        field_uncertain: Counter[tuple[int, str]] = Counter()
+        field_wrong_literals: dict[tuple[int, str], Counter[str]] = defaultdict(Counter)
+        field_meta: dict[tuple[int, str], dict[str, str]] = {}
         kp_errors: Counter[str] = Counter()
-        field_errors: Counter[str] = Counter()
+
+        ak_cache: dict[tuple[str, int], dict[str, Any] | None] = {}
         for sub in subs:
+            pg = int(sub["page"])
+            wb = sub["workbook_id"]
+            if (wb, pg) not in ak_cache:
+                ak_cache[(wb, pg)] = store.get_answer_key(wb, pg)
+            ak = ak_cache[(wb, pg)]
+            if ak:
+                rule_by_fid = {fid: r for r in ak.get("rules", []) for fid in r["field_ids"]}
+                for q in ak.get("questions", []):
+                    for f in q.get("fields", []):
+                        fid = f["field_id"]
+                        r = rule_by_fid.get(fid, {})
+                        field_meta.setdefault(
+                            (pg, fid),
+                            {
+                                "question_id": q["question_id"],
+                                "prompt_label": f.get("prompt_label") or str(r.get("basis", ""))[:36],
+                                "expected": str(r.get("expected", "")) if r.get("kind") == "integer" else (
+                                    "/".join(str(x) for x in r.get("accepted", [])) if r.get("kind") == "choice" else ""
+                                ),
+                            },
+                        )
+
+            ps = page_stats.setdefault(
+                pg,
+                {"page": pg, "submissions": 0, "clean": 0, "incorrect_fields": 0, "uncertain_fields": 0, "total_fields": 0},
+            )
+            ps["submissions"] += 1
             ovs = sub["overrides"]
+            sub_has_exc = False
             for fid, rec in sub["run"]["records"].items():
+                if rec["status"] == "blank":
+                    continue
+                ps["total_fields"] += 1
+                field_totals[(pg, fid)] += 1
                 eff_verdict = ovs[fid]["teacher_verdict"] if fid in ovs else rec["verdict"]
                 if eff_verdict == "incorrect":
-                    field_errors[f"P{sub['page']}·{fid}"] += 1
+                    sub_has_exc = True
+                    ps["incorrect_fields"] += 1
+                    field_errors[(pg, fid)] += 1
+                    lit = str(rec.get("literal", "")).strip() or "(空)"
+                    field_wrong_literals[(pg, fid)][lit] += 1
                     for kp in rec.get("knowledge_ids", []):
                         kp_errors[kp] += 1
+                elif eff_verdict == "uncertain":
+                    sub_has_exc = True
+                    ps["uncertain_fields"] += 1
+                    field_uncertain[(pg, fid)] += 1
+            if not sub_has_exc:
+                ps["clean"] += 1
+
+        top_error_fields = []
+        for (pg, fid), err_cnt in field_errors.most_common(15):
+            den = field_totals[(pg, fid)]
+            meta = field_meta.get((pg, fid), {})
+            samples = [
+                f"{lit}（{cnt}人）" for lit, cnt in field_wrong_literals[(pg, fid)].most_common(3)
+            ]
+            top_error_fields.append(
+                {
+                    "page": pg,
+                    "field_id": fid,
+                    "field": f"P{pg}·{fid}",
+                    "question_id": meta.get("question_id", ""),
+                    "prompt_label": meta.get("prompt_label", ""),
+                    "expected": meta.get("expected", ""),
+                    "count": err_cnt,
+                    "denominator": den,
+                    "error_rate": round(err_cnt / den, 4) if den else 0.0,
+                    "uncertain_count": field_uncertain[(pg, fid)],
+                    "typical_wrong_answers": samples,
+                }
+            )
+
+        top_error_knowledge = [
+            {
+                "knowledge_id": k,
+                "title": cat.knowledge.get(k, k),
+                "count": v,
+            }
+            for k, v in kp_errors.most_common(10)
+        ]
 
         return {
             "class_id": class_id,
             "teacher_burden_metrics": exc["teacher_burden_metrics"],
-            "top_error_fields": [{"field": k, "count": v} for k, v in field_errors.most_common(10)],
-            "top_error_knowledge": [{"knowledge_id": k, "count": v} for k, v in kp_errors.most_common(10)],
+            "page_stats": [page_stats[p] for p in sorted(page_stats)],
+            "top_error_fields": top_error_fields,
+            "top_error_knowledge": top_error_knowledge,
         }
 
     # --- Teacher: Answer Keys (AI draft + text review, never auto-approved) ---
@@ -234,7 +329,11 @@ def create_app(
         if not ak:
             raise HTTPException(status_code=404, detail="答案表不存在")
         cat = CurriculumCatalog.load("curriculum-g2a.json")
-        return {"answer_key": ak, "review_markdown": render_teacher_review_markdown(ak, catalog=cat)}
+        return {
+            "answer_key": ak,
+            "review_markdown": render_teacher_review_markdown(ak, catalog=cat),
+            "catalog": {"knowledge": cat.knowledge, "competencies": cat.competencies},
+        }
 
     @app.post("/api/answer-keys/draft")
     async def draft_answer_key(
@@ -278,7 +377,7 @@ def create_app(
         store.save_answer_key(ak, approved_by=teacher["username"] if body.approve else None)
         return {"answer_key": ak, "status": ak["status"]}
 
-    # --- Teacher: Centralized Exception Review (Question crop + red focus box + 1-click override) ---
+    # --- Teacher: Centralized Exception Review (Grouped by page -> question -> field order) ---
     @app.get("/api/review/exceptions")
     def review_exceptions(
         request: Request,
@@ -290,47 +389,99 @@ def create_app(
         runs = [s["run"] for s in subs]
         exc = build_exception_list(runs)
 
+        # Build field ordering and rubric info per (workbook_id, page)
+        ak_cache: dict[tuple[str, int], dict[str, Any] | None] = {}
         cards: list[dict[str, Any]] = []
-        for sub in subs:
-            ak = store.get_answer_key(sub["workbook_id"], sub["page"])
-            fid_to_q: dict[str, tuple[str, str, str]] = {}
-            if ak:
-                for q in ak.get("questions", []):
-                    for f in q.get("fields", []):
-                        fid_to_q[f["field_id"]] = (
-                            q["question_id"],
-                            q.get("title", ""),
-                            f.get("prompt_label", ""),
-                        )
+        grouped_by_field: dict[tuple[int, int, int, str, str], dict[str, Any]] = {}
 
-            grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for sub in subs:
+            wb, pg = sub["workbook_id"], int(sub["page"])
+            if (wb, pg) not in ak_cache:
+                ak_cache[(wb, pg)] = store.get_answer_key(wb, pg)
+            ak = ak_cache[(wb, pg)]
+
+            fid_info: dict[str, dict[str, Any]] = {}
+            if ak:
+                rule_by_fid = {fid: r for r in ak.get("rules", []) for fid in r["field_ids"]}
+                for q_idx, q in enumerate(ak.get("questions", [])):
+                    for f_idx, f in enumerate(q.get("fields", [])):
+                        fid = f["field_id"]
+                        r = rule_by_fid.get(fid, {})
+                        expected_text = (
+                            f"{r.get('expected')}（{r.get('basis', '')}）"
+                            if r.get("kind") == "integer"
+                            else (
+                                f"{' / '.join(str(x) for x in r.get('accepted', []))}（{r.get('basis', '')}）"
+                                if r.get("kind") == "choice"
+                                else str(r.get("basis", ""))
+                            )
+                        )
+                        fid_info[fid] = {
+                            "q_idx": q_idx,
+                            "f_idx": f_idx,
+                            "question_id": q["question_id"],
+                            "question_title": q.get("title", ""),
+                            "prompt_label": f.get("prompt_label", ""),
+                            "expected_text": expected_text,
+                        }
+
+            grouped_sub: dict[str, list[dict[str, Any]]] = defaultdict(list)
             for fid, rec in sub["run"]["records"].items():
                 if rec["status"] == "blank":
                     continue
                 if rec["verdict"] in ("uncertain", "incorrect"):
-                    qid, qtitle, plabel = fid_to_q.get(fid, ("page", "", ""))
-                    ov = sub["overrides"].get(fid)
-                    grouped[qid].append(
+                    info = fid_info.get(
+                        fid,
                         {
-                            "field_id": fid,
-                            "prompt_label": plabel,
-                            "question_title": qtitle,
-                            "status": rec["status"],
-                            "literal": rec["literal"],
-                            "machine_verdict": rec["verdict"],
-                            "reason": rec["reason"],
-                            "teacher_verdict": ov["teacher_verdict"] if ov else None,
-                            "teacher_note": ov["teacher_note"] if ov else "",
-                        }
+                            "q_idx": 999,
+                            "f_idx": 999,
+                            "question_id": "page",
+                            "question_title": "",
+                            "prompt_label": "",
+                            "expected_text": "",
+                        },
                     )
+                    ov = sub["overrides"].get(fid)
+                    item = {
+                        "submission_id": sub["id"],
+                        "student_id": sub["student_id"],
+                        "page": pg,
+                        "question_id": info["question_id"],
+                        "question_title": info["question_title"],
+                        "field_id": fid,
+                        "prompt_label": info["prompt_label"],
+                        "expected_text": info["expected_text"],
+                        "status": rec["status"],
+                        "literal": rec["literal"],
+                        "machine_verdict": rec["verdict"],
+                        "reason": rec["reason"],
+                        "teacher_verdict": ov["teacher_verdict"] if ov else None,
+                        "teacher_note": ov["teacher_note"] if ov else "",
+                        "highlight_url": f"/api/submissions/{sub['id']}/highlight/{info['question_id']}",
+                        "full_photo_url": f"/api/submissions/{sub['id']}/photo",
+                    }
+                    grouped_sub[info["question_id"]].append(item)
 
-            for qid, items in grouped.items():
+                    gkey = (pg, info["q_idx"], info["f_idx"], info["question_id"], fid)
+                    if gkey not in grouped_by_field:
+                        grouped_by_field[gkey] = {
+                            "page": pg,
+                            "question_id": info["question_id"],
+                            "question_title": info["question_title"],
+                            "field_id": fid,
+                            "prompt_label": info["prompt_label"],
+                            "expected_text": info["expected_text"],
+                            "items": [],
+                        }
+                    grouped_by_field[gkey]["items"].append(item)
+
+            for qid, items in grouped_sub.items():
                 cards.append(
                     {
                         "submission_id": sub["id"],
                         "class_id": sub["class_id"],
                         "student_id": sub["student_id"],
-                        "page": sub["page"],
+                        "page": pg,
                         "question_id": qid,
                         "question_title": items[0]["question_title"],
                         "highlight_url": f"/api/submissions/{sub['id']}/highlight/{qid}",
@@ -339,10 +490,36 @@ def create_app(
                     }
                 )
 
+        # Sort groups strictly in workbook order: page -> question -> field
+        ordered_groups = []
+        for gkey in sorted(grouped_by_field.keys()):
+            g = grouped_by_field[gkey]
+            g["items"].sort(key=lambda x: x["submission_id"])
+            ordered_groups.append(g)
+
         return {
             "teacher_burden_metrics": exc["teacher_burden_metrics"],
+            "groups": ordered_groups,
             "cards": cards,
         }
+
+    @app.post("/api/review/batch-override")
+    def batch_override_fields(body: BatchOverrideBody, request: Request) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        updated = 0
+        for item in body.items:
+            sub = store.get_submission(item.submission_id, teacher_id=teacher["id"])
+            if not sub or item.field_id not in sub["run"]["records"]:
+                continue
+            store.save_field_override(
+                submission_id=item.submission_id,
+                field_id=item.field_id,
+                teacher_verdict=body.verdict,
+                teacher_note=body.note,
+                reviewed_by=teacher["username"],
+            )
+            updated += 1
+        return {"updated": updated, "verdict": body.verdict}
 
     @app.get("/api/submissions/{submission_id}/photo")
     def submission_photo(submission_id: str, request: Request) -> Response:
