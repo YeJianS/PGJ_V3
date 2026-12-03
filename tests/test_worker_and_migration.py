@@ -1,0 +1,180 @@
+"""Unit tests for GradingWorker (D39, unapproved key guard, grading) and legacy SQLite read-only import."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import sqlite3
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
+
+from pgj.answer_key import SCHEMA_VERSION
+from pgj.storage import PGJStore
+from pgj.vlm import CallUsage, VLMResponse
+from pgj.worker import GradingWorker
+
+# Allow importing scripts/import_legacy_data.py in tests
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+from import_legacy_data import import_legacy_sqlite  # noqa: E402
+
+
+def _jpeg_bytes() -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (200, 300), "white").save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+class _SequenceVLM:
+    def __init__(self, payloads: list[dict[str, Any]]) -> None:
+        self._payloads = list(payloads)
+
+    def call_json(self, **kwargs: Any) -> VLMResponse:
+        p = self._payloads.pop(0)
+        return VLMResponse(
+            parsed_json=p,
+            raw_text="{}",
+            usage=CallUsage(100, 50, 150, 100, 0.001),
+            model="qwen3-vl-plus",
+            input_sha256="f" * 64,
+        )
+
+
+class WorkerAndMigrationTests(unittest.TestCase):
+    def test_worker_d39_unapproved_and_approved_flow(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PGJStore(Path(tmp))
+            store.create_teacher(teacher_id="t1", username="t1", display_name="张", password="pw")
+            store.create_class(class_id="c1", teacher_id="t1", name="205班")
+            store.add_student(student_id="stu05", class_id="c1", seat_no="05", name="小华")
+
+            ak = {
+                "schema": SCHEMA_VERSION,
+                "workbook_id": "WB-G2A-2025",
+                "page": 45,
+                "status": "draft",
+                "questions": [
+                    {
+                        "question_id": "q1",
+                        "title": "口算",
+                        "fields": [{"field_id": "q1_f1", "prompt_label": "9×2=", "slot_kind": "integer"}],
+                    }
+                ],
+                "rules": [
+                    {"rule_id": "r1", "field_ids": ["q1_f1"], "kind": "integer", "expected": 18, "basis": "9×2=18"}
+                ],
+            }
+            store.save_answer_key(ak)
+
+            img = _jpeg_bytes()
+            # Event 1: teacher-marked (D39 -> archived_marked, NOT graded)
+            store.record_capture_event(
+                event_id="evt-marked",
+                teacher_id="t1",
+                class_id="c1",
+                device_id="d1",
+                captured_at="2026-12-03T09:00:00Z",
+                roster_sha256="r",
+                original_bytes=img,
+                page_bytes_list=[img],
+            )
+            # Event 2: unmarked but answer key is still 'draft' -> awaiting_answer_key
+            store.record_capture_event(
+                event_id="evt-draft",
+                teacher_id="t1",
+                class_id="c1",
+                device_id="d1",
+                captured_at="2026-12-03T09:01:00Z",
+                roster_sha256="r",
+                original_bytes=img,
+                page_bytes_list=[img],
+            )
+            # Event 3: unmarked + approved answer key -> graded & matched to stu05
+            store.record_capture_event(
+                event_id="evt-ok",
+                teacher_id="t1",
+                class_id="c1",
+                device_id="d1",
+                captured_at="2026-12-03T09:02:00Z",
+                roster_sha256="r",
+                original_bytes=img,
+                page_bytes_list=[img],
+            )
+
+            vlm = _SequenceVLM(
+                [
+                    {"page": 45, "student_number": "05", "already_teacher_marked": True},
+                    {"page": 45, "student_number": "05", "already_teacher_marked": False},
+                    {"page": 45, "student_number": "05", "already_teacher_marked": False},
+                    {"fields": {"q1_f1": {"status": "written", "literal": "18"}}},
+                ]
+            )
+            worker = GradingWorker(store, lambda: vlm)
+
+            self.assertTrue(worker.process_one())
+            self.assertEqual(store.get_capture_event("evt-marked", class_id="c1")["status"], "archived_marked")
+            self.assertEqual(len(store.list_submissions_for_teacher("t1")), 0)
+
+            self.assertTrue(worker.process_one())
+            self.assertEqual(store.get_capture_event("evt-draft", class_id="c1")["status"], "awaiting_answer_key")
+            self.assertEqual(len(store.list_submissions_for_teacher("t1")), 0)
+
+            # Now teacher approves the answer key
+            ak["status"] = "teacher_approved"
+            store.save_answer_key(ak, approved_by="t1")
+
+            self.assertTrue(worker.process_one())
+            self.assertEqual(store.get_capture_event("evt-ok", class_id="c1")["status"], "graded")
+            subs = store.list_submissions_for_teacher("t1")
+            self.assertEqual(len(subs), 1)
+            self.assertEqual(subs[0]["student_id"], "stu05")
+            self.assertEqual(subs[0]["run"]["records"]["q1_f1"]["verdict"], "correct")
+
+    def test_legacy_sqlite_readonly_import_and_password_compat(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy_db = Path(tmp) / "legacy.sqlite3"
+            target_dir = Path(tmp) / "v3_data"
+
+            # Create a mock legacy CAT_pgj_v2 database with pbkdf2-sha256$600000 hash
+            salt_hex = "01" * 16
+            dk_hex = hashlib.pbkdf2_hmac("sha256", b"oldpass", bytes.fromhex(salt_hex), 600_000).hex()
+            legacy_pw = f"pbkdf2-sha256$600000${salt_hex}${dk_hex}"
+            dev_token = "classroom-token-205"
+            dev_hash = hashlib.sha256(dev_token.encode()).hexdigest()
+
+            conn = sqlite3.connect(legacy_db)
+            conn.executescript(
+                """
+                CREATE TABLE users(id TEXT PRIMARY KEY, username TEXT UNIQUE, display_name TEXT, password_hash TEXT, system_admin INTEGER, enabled INTEGER);
+                CREATE TABLE teacher_classes(id TEXT PRIMARY KEY, owner_id TEXT, name TEXT);
+                CREATE TABLE teacher_students(id TEXT PRIMARY KEY, class_id TEXT, number TEXT, name TEXT);
+                CREATE TABLE capture_devices(id TEXT PRIMARY KEY, owner_id TEXT, class_id TEXT, label TEXT, token_hash TEXT, revoked INTEGER);
+                """
+            )
+            conn.execute("INSERT INTO users VALUES('u1','ye','叶老师',?,1,1)", (legacy_pw,))
+            conn.execute("INSERT INTO teacher_classes VALUES('c205','u1','205班')")
+            conn.execute("INSERT INTO teacher_students VALUES('s1','c205','01','小明')")
+            conn.execute("INSERT INTO capture_devices VALUES('d1','u1','c205','205教室',?,0)", (dev_hash,))
+            conn.commit()
+            conn.close()
+
+            counts = import_legacy_sqlite(legacy_db, target_dir)
+            self.assertEqual(counts, {"teachers": 1, "classes": 1, "students": 1, "devices": 1})
+
+            store = PGJStore(target_dir)
+            # Legacy password must work directly in V3!
+            auth = store.authenticate_teacher("ye", "oldpass")
+            self.assertIsNotNone(auth)
+            self.assertEqual(auth["display_name"], "叶老师")
+            # Legacy N150 device token must verify directly in V3!
+            grant = store.verify_device_token(dev_token)
+            self.assertIsNotNone(grant)
+            self.assertEqual(grant["class_id"], "c205")
+
+
+if __name__ == "__main__":
+    unittest.main()

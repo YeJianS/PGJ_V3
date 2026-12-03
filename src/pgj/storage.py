@@ -26,10 +26,20 @@ def hash_password(password: str, *, salt: str | None = None) -> str:
 
 def verify_password(password: str, stored: str) -> bool:
     parts = stored.split("$")
-    if len(parts) != 3 or parts[0] != "pbkdf2_sha256":
-        return False
-    expected = hash_password(password, salt=parts[1])
-    return hmac.compare_digest(expected, stored)
+    # V3 format: pbkdf2_sha256$<salt>$<hex>
+    if len(parts) == 3 and parts[0] == "pbkdf2_sha256":
+        expected = hash_password(password, salt=parts[1])
+        return hmac.compare_digest(expected, stored)
+    # Legacy CAT_pgj_v2 format: pbkdf2-sha256$600000$<hex_salt>$<hex_dk>
+    if len(parts) == 4 and parts[0] == "pbkdf2-sha256":
+        try:
+            rounds = int(parts[1])
+            salt_bytes = bytes.fromhex(parts[2])
+            actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt_bytes, rounds).hex()
+            return hmac.compare_digest(actual, parts[3])
+        except (ValueError, TypeError):
+            return False
+    return False
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -424,6 +434,58 @@ class PGJStore:
         events = [dict(r) for r in rows]
         cursor = events[-1]["seq"] if events else after
         return {"cursor": cursor, "events": events, "source_entry": None}
+
+    def claim_next_received_event(self) -> dict[str, Any] | None:
+        """Atomically claim one 'received' capture event for background grading."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM capture_events WHERE status = 'received' ORDER BY seq ASC LIMIT 1"
+            ).fetchone()
+            if not row:
+                return None
+            cur = conn.execute(
+                "UPDATE capture_events SET status = 'grading' WHERE seq = ? AND status = 'received'",
+                (row["seq"],),
+            )
+            if cur.rowcount != 1:
+                return None
+        return {
+            "seq": row["seq"],
+            "event_id": row["event_id"],
+            "teacher_id": row["teacher_id"],
+            "class_id": row["class_id"],
+            "device_id": row["device_id"],
+            "captured_at": row["captured_at"],
+            "original_sha256": row["original_sha256"],
+            "page_shas": json.loads(row["page_shas_json"]),
+        }
+
+    def update_capture_event_status(self, event_id: str, status: str) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE capture_events SET status = ? WHERE event_id = ?",
+                (status, event_id),
+            )
+
+    def get_class_workbook_id(self, class_id: str) -> str:
+        with self._conn() as conn:
+            row = conn.execute("SELECT workbook_id FROM classes WHERE id = ?", (class_id,)).fetchone()
+        return str(row["workbook_id"]) if row else "WB-G2A-2025"
+
+    def find_student_by_seat_no(self, class_id: str, seat_no: str | None) -> str | None:
+        if not seat_no:
+            return None
+        norm = seat_no.strip().lstrip("0") or "0"
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT id, seat_no FROM students WHERE class_id = ? AND active = 1",
+                (class_id,),
+            ).fetchall()
+        for r in rows:
+            s = str(r["seat_no"]).strip()
+            if s == seat_no.strip() or (s.lstrip("0") or "0") == norm:
+                return str(r["id"])
+        return None
 
     # --- Submissions & Teacher Overrides ---
     def save_submission(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from collections import Counter, defaultdict
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
@@ -17,6 +18,7 @@ from .service import build_exception_list
 from .storage import PGJStore
 from .visual_audit import locate_question_and_exceptions, render_highlighted_question_crop
 from .vlm import VLMClient
+from .worker import GradingWorker
 
 SESSION_COOKIE = "pgj_session"
 UI_HTML_PATH = Path(__file__).parent / "ui.html"
@@ -49,15 +51,30 @@ def create_app(
     data_dir: Path | str = "data/runtime",
     *,
     vlm_client_factory: Any = None,
+    enable_worker: bool = True,
 ) -> FastAPI:
     store = PGJStore(Path(data_dir))
-    app = FastAPI(title="PGJ V3", version="3.0.0")
-    app.state.store = store
 
     def get_vlm() -> VLMClient:
         if vlm_client_factory is not None:
             return vlm_client_factory()
         return VLMClient()
+
+    worker = GradingWorker(store, get_vlm)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if enable_worker:
+            worker.start()
+        try:
+            yield
+        finally:
+            if enable_worker:
+                worker.stop()
+
+    app = FastAPI(title="PGJ V3", version="3.0.0", lifespan=lifespan)
+    app.state.store = store
+    app.state.worker = worker
 
     def require_teacher(request: Request) -> dict[str, Any]:
         token = request.cookies.get(SESSION_COOKIE)
@@ -123,7 +140,7 @@ def create_app(
             page_bytes = [base64.b64decode(p, validate=True) for p in body.pages]
         except Exception as exc:
             raise HTTPException(status_code=422, detail="照片 Base64 编码无效") from exc
-        return store.record_capture_event(
+        res = store.record_capture_event(
             event_id=body.event_id,
             teacher_id=grant["teacher_id"],
             class_id=grant["class_id"],
@@ -133,6 +150,9 @@ def create_app(
             original_bytes=orig_bytes,
             page_bytes_list=page_bytes,
         )
+        if not res["duplicate"]:
+            worker.wake()
+        return res
 
     @app.get("/api/capture-device/events/{identifier}")
     def device_event_status(identifier: str, request: Request) -> dict[str, Any]:
