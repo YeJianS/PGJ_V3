@@ -63,7 +63,10 @@ def import_legacy_sqlite(
                     counts["classes"] += 1
 
             if "teacher_students" in tables:
-                for s in src.execute("SELECT id, class_id, number, name FROM teacher_students").fetchall():
+                for s in src.execute(
+                    "SELECT s.id, s.class_id, s.number, s.name FROM teacher_students s "
+                    "JOIN teacher_classes c ON s.class_id = c.id WHERE c.owner_id IS NOT NULL"
+                ).fetchall():
                     dst.execute(
                         "INSERT OR IGNORE INTO students(id, class_id, seat_no, name, active) "
                         "VALUES (?, ?, ?, ?, 1)",
