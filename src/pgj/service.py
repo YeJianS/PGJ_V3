@@ -136,6 +136,7 @@ def grade_open_questions_text(
             "field_ids": item["field_ids"],
             "scoring_basis": item["basis"],
             "requires_solution": item["requires_solution"],
+            "ordered_factors": bool(item.get("ordered_factors", False)),
             "student_transcription": item["transcriptions"],
         }
         for item in pending_open

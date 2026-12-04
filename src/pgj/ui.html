@@ -32,12 +32,14 @@
     .group-head { background: #f6f8fa; border-bottom: 1px solid var(--border); padding: 10px 14px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
     .group-title { font-size: 15px; font-weight: 700; }
     .group-answer { font-size: 12px; color: #0550ae; background: #ddf4ff; padding: 2px 8px; border-radius: 6px; margin-left: 8px; display: inline-block; }
-    .group-items { padding: 8px 10px; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
-    .stu-card { border: 2px solid var(--border); border-radius: 8px; padding: 6px; background: #fff; display: flex; flex-direction: column; gap: 5px; }
+    .group-items { padding: 8px 10px; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+    .stu-card { border: 2px solid var(--border); border-radius: 8px; padding: 7px; background: #fff; display: flex; flex-direction: column; gap: 6px; }
     .stu-card.st-correct { border-color: #2da44e; background: #f6fff8; }
     .stu-card.st-incorrect { border-color: #ef4444; background: #fffafa; }
     .stu-card.st-uncertain { border-color: #f59e0b; background: #fffdf5; }
-    .review-img { width: 100%; height: auto; max-height: 220px; object-fit: contain; display: block; background: #fafafa; border-radius: 4px; border: 1px solid #e5e7eb; cursor: zoom-in; }
+    .review-img { width: 100%; height: auto; max-height: 240px; object-fit: contain; display: block; background: #fafafa; border-radius: 4px; border: 1px solid #e5e7eb; cursor: zoom-in; }
+    .crop-toggle { border: none; background: transparent; color: var(--accent); cursor: pointer; font-size: 12px; padding: 0 4px; }
+    .crop-toggle:hover { text-decoration: underline; }
     .badge { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 12px; font-weight: 600; }
     .badge.incorrect { background: var(--red-bg); color: var(--red); }
     .badge.uncertain { background: var(--amber-bg); color: var(--amber); }
@@ -62,7 +64,10 @@
     .wb-header h2 { margin: 0; font-size: 18px; font-family: "KaiTi", "STKaiti", "Songti SC", serif; }
     .wb-question { margin-bottom: 18px; padding-bottom: 12px; border-bottom: 1px dashed #e2d9be; }
     .wb-question:last-child { border-bottom: none; margin-bottom: 0; }
-    .wb-q-title { font-size: 15px; font-weight: 700; margin-bottom: 8px; color: #1f2328; }
+    .wb-q-title { font-size: 16px; font-weight: 700; margin-bottom: 6px; color: #1f2328; font-family: "KaiTi", "STKaiti", "Songti SC", serif; line-height: 1.5; }
+    .wb-stem { font-size: 15px; color: #1f2328; line-height: 1.65; margin: 4px 0 10px 18px; font-family: "KaiTi", "STKaiti", "Songti SC", serif; white-space: pre-line; }
+    .wb-figure-wrap { margin: 8px 0 12px 18px; }
+    .wb-figure { max-width: 100%; max-height: 240px; width: auto; height: auto; display: block; border-radius: 6px; border: 1px solid #e2d9be; background: #fff; padding: 4px; cursor: zoom-in; }
     .wb-tag-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-bottom: 10px; }
     .wb-tag { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; padding: 2px 7px; border-radius: 99px; font-weight: 600; }
     .wb-tag.kp { background: #ddf4ff; color: #0550ae; }
@@ -70,14 +75,17 @@
     .wb-tag button { border: none; background: transparent; cursor: pointer; font-size: 12px; line-height: 1; padding: 0 1px; color: inherit; opacity: 0.7; }
     .wb-tag button:hover { opacity: 1; }
     .wb-tag-select { font-size: 11px; padding: 2px 6px; border: 1px dashed #8c959f; border-radius: 99px; background: #fff; color: #24292f; cursor: pointer; max-width: 150px; }
-    .wb-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 10px; }
+    .wb-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 14px; margin-left: 14px; }
     @media (max-width: 1200px) { .wb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     @media (max-width: 520px) { .wb-grid { grid-template-columns: 1fr; } }
-    .wb-slot { display: flex; align-items: center; gap: 6px; padding: 6px 8px; background: #fff; border: 1px solid #e6dec8; border-radius: 6px; }
-    .wb-slot .lbl { font-size: 13px; flex: 1; color: #24292f; }
-    .wb-slot input { width: 68px; padding: 3px 6px; font-size: 14px; font-weight: 700; color: #0969da; border: 1px solid #8c959f; border-radius: 4px; text-align: center; background: #f8fbff; }
-    .wb-open { background: #fff; border: 1px solid #e6dec8; border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
-    .wb-open textarea { width: 100%; min-height: 62px; margin-top: 6px; padding: 7px; font-size: 13px; border: 1px solid var(--border); border-radius: 6px; font-family: inherit; }
+    .wb-slot { display: flex; align-items: center; flex-wrap: nowrap; gap: 2px; padding: 6px 8px; background: #fff; border: 1px solid #ede6d1; border-radius: 6px; font-size: 16px; font-family: "KaiTi", "STKaiti", "Songti SC", "Times New Roman", serif; color: #1f2328; }
+    .wb-slot .expr-part { white-space: pre; }
+    .wb-slot input.wb-inline-input { width: 52px; padding: 2px 4px; margin: 0 2px; font-size: 16px; font-weight: 700; color: #0969da; border: 1.5px solid #54aeff; border-radius: 4px; text-align: center; background: #f0f8ff; font-family: inherit; }
+    .wb-slot input.wb-inline-input.wide { width: 82px; }
+    .wb-open { background: #fff; border: 1px solid #e6dec8; border-radius: 8px; padding: 10px 12px; margin: 0 0 10px 14px; }
+    .wb-subq-stem { font-size: 15px; font-weight: 600; color: #1f2328; line-height: 1.6; margin-bottom: 6px; font-family: "KaiTi", "STKaiti", "Songti SC", serif; }
+    .wb-open .basis-lbl { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .wb-open textarea { width: 100%; min-height: 58px; margin-top: 2px; padding: 7px 9px; font-size: 13px; border: 1px solid var(--border); border-radius: 6px; font-family: inherit; color: #0550ae; background: #fafdff; }
 
     /* Charts & Tables -> Classroom Data Dashboard (Dark Big-Screen Style) */
     .dashboard-shell { background: radial-gradient(circle at top right, #1a2947, #0b1220 70%); color: #e6edf3; border-radius: 14px; padding: 20px 22px; box-shadow: 0 10px 30px rgba(8,15,30,0.28); }
@@ -327,16 +335,22 @@
               ${items.map(it => {
                 const eff = it.effective_verdict || it.teacher_verdict || it.machine_verdict;
                 const stateLabel = eff === "correct" ? "对" : (eff === "incorrect" ? "错" : "待核");
+                const qUrl = it.question_highlight_url || it.highlight_url;
+                const litText = (it.literal || "").trim();
                 return `
                   <div class="stu-card st-${eff}">
-                    <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;">
-                      <div>
+                    <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;gap:4px;">
+                      <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
                         <strong>${esc(it.student_label || it.submission_id)}</strong>
-                        <span class="badge ${eff}" style="margin-left:5px;">${stateLabel}${it.teacher_verdict ? "·已核" : ""}</span>
+                        <span class="badge ${eff}" style="margin-left:4px;">${stateLabel}${it.teacher_verdict ? "·已核" : ""}</span>
+                        ${litText ? `<span class="muted" style="margin-left:4px;font-size:12px;" title="识别内容">写:${esc(litText)}</span>` : ""}
                       </div>
-                      <a class="muted" style="text-decoration:none;" href="${it.full_photo_url}" target="_blank" title="查看整页原图">整页 ↗</a>
+                      <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+                        <button type="button" class="crop-toggle" data-mode="focus" data-focus="${esc(it.highlight_url)}" data-question="${esc(qUrl)}" onclick="toggleCropMode(this)" title="切换查看整道大题或错误小题特写">大题</button>
+                        <a class="muted" style="text-decoration:none;font-size:12px;" href="${it.full_photo_url}" target="_blank" title="查看整页原图">整页↗</a>
+                      </div>
                     </div>
-                    <img class="review-img" src="${it.highlight_url}" alt="题目高亮图" loading="lazy" onclick="window.open('${it.full_photo_url}','_blank')" title="点击展开整页原图" />
+                    <img class="review-img" src="${it.highlight_url}" alt="错误小题特写" loading="lazy" onclick="window.open('${it.full_photo_url}','_blank')" title="点击展开整页原图" />
                     <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
                       <button class="btn ${eff === "correct" ? "ok" : ""}" style="padding:5px;" onclick="overrideField('${it.submission_id}','${it.field_id}','correct')">✓ 判对</button>
                       <button class="btn ${eff === "incorrect" ? "err" : ""}" style="padding:5px;" onclick="overrideField('${it.submission_id}','${it.field_id}','incorrect')">✕ 判错</button>
@@ -351,6 +365,22 @@
 
       container.innerHTML = blocks.length ? blocks.join("") : `<div class="card">当前筛选条件下没有需要审核的例外项。</div>`;
     }
+
+    window.toggleCropMode = (btn) => {
+      const card = btn.closest(".stu-card");
+      const img = card ? card.querySelector("img.review-img") : null;
+      if (!img) return;
+      const isFocus = btn.dataset.mode !== "question";
+      if (isFocus) {
+        img.src = btn.dataset.question;
+        btn.dataset.mode = "question";
+        btn.textContent = "小题";
+      } else {
+        img.src = btn.dataset.focus;
+        btn.dataset.mode = "focus";
+        btn.textContent = "大题";
+      }
+    };
 
     window.overrideField = async (subId, fid, verdict) => {
       await api(`/api/submissions/${subId}/fields/${fid}/override`, {
@@ -500,46 +530,69 @@
         }
 
         let body = "";
+        if (q.stem) {
+          body += `<div class="wb-stem">${esc(q.stem)}</div>`;
+        }
+        if (q.figure_url) {
+          body += `<div class="wb-figure-wrap"><img class="wb-figure" src="${esc(q.figure_url)}" alt="原题配图" onclick="window.open('${esc(q.figure_url)}','_blank')" title="点击放大查看原题配图" /></div>`;
+        }
         if (shortFields.length) {
-          body += `<div class="wb-grid">` + shortFields.map(({ f, r }) => {
+          const cols = Number(q.layout_cols) > 0 ? Number(q.layout_cols) : 3;
+          body += `<div class="wb-grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr));">` + shortFields.map(({ f, r }) => {
             const val = r.kind === "integer" ? (r.expected ?? "") : (r.accepted || []).join(" / ");
-            const lbl = f.prompt_label || r.basis || "";
-            return `
-              <div class="wb-slot">
-                <span class="lbl">${esc(lbl)}</span>
-                <input data-rule-id="${esc(r.rule_id)}" data-kind="${esc(r.kind)}" value="${esc(val)}" />
-              </div>
-            `;
+            const isWide = r.kind === "choice" || String(val).length >= 3;
+            const inputHtml = `<input class="wb-inline-input ${isWide ? "wide" : ""}" data-rule-id="${esc(r.rule_id)}" data-kind="${esc(r.kind)}" value="${esc(val)}" />`;
+            const tpl = (f.display_template || "").trim();
+            let inner = "";
+            if (tpl && tpl.includes("{{slot}}")) {
+              const parts = tpl.split("{{slot}}");
+              inner = `<span class="expr-part">${esc(parts[0])}</span>${inputHtml}<span class="expr-part">${esc(parts.slice(1).join(""))}</span>`;
+            } else {
+              const lbl = (f.prompt_label || "").trim();
+              inner = `<span class="expr-part">${esc(lbl)}</span>${inputHtml}`;
+            }
+            const tip = r.basis ? `判分说明：${r.basis}` : "";
+            return `<div class="wb-slot" title="${esc(tip)}">${inner}</div>`;
           }).join("") + `</div>`;
         }
         if (jointOpenRules.length) {
-          body += `<div class="wb-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));">` + jointOpenRules.map(({ f, r }) => {
-            const lbl = f.prompt_label || "开放算式填空";
+          const cols = Number(q.layout_cols) > 0 ? Number(q.layout_cols) : 2;
+          body += `<div class="wb-grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr));">` + jointOpenRules.map(({ f, r }) => {
+            const lbl = f.display_template || f.prompt_label || "开放算式填空";
             return `
-              <div class="wb-open" style="margin-bottom:0;padding:8px 10px;">
-                <div style="font-weight:600;font-size:13px;margin-bottom:4px;">${esc(lbl)}</div>
+              <div class="wb-open" style="margin:0;padding:8px 10px;">
+                <div class="wb-subq-stem" style="font-size:14px;margin-bottom:4px;">${esc(lbl.replace(/\{\{slot\}\}/g, "□"))}</div>
                 <textarea style="min-height:42px;font-size:12px;" data-open-rule-id="${esc(r.rule_id)}">${esc(r.basis || "")}</textarea>
               </div>
             `;
           }).join("") + `</div>`;
         }
         if (essayOpenRules.length) {
-          body += essayOpenRules.map(({ f, r }) => `
-            <div class="wb-open">
-              <div style="font-weight:600;font-size:13px;margin-bottom:4px;">${esc(f.prompt_label || "解答题")}</div>
-              ${_renderTagBar([r.rule_id], r.knowledge_ids || [], r.competency_ids || [])}
-              <textarea data-open-rule-id="${esc(r.rule_id)}">${esc(r.basis || "")}</textarea>
-              <div style="margin-top:6px;display:flex;gap:14px;font-size:12px;">
-                <label><input type="checkbox" data-req-sol="${esc(r.rule_id)}" ${r.requires_solution ? "checked" : ""} /> 须写出算式</label>
-                <label><input type="checkbox" data-ord-fac="${esc(r.rule_id)}" ${r.ordered_factors ? "checked" : ""} /> 严格要求每份数在前</label>
+          const isGrade2 = /g2|二年级|二上|二下/i.test(`${ak.workbook_id || ""} ${ak.curriculum_version || ""}`);
+          body += essayOpenRules.map(({ f, r }) => {
+            const subStem = (f.question_text || "").trim();
+            const fallbackLbl = (f.prompt_label || "").trim();
+            const ordChecked = typeof r.ordered_factors === "boolean" ? r.ordered_factors : (isGrade2 && !!r.requires_solution);
+            return `
+              <div class="wb-open">
+                ${subStem ? `<div class="wb-subq-stem">${esc(subStem)}</div>` : (fallbackLbl ? `<div class="wb-subq-stem">${esc(fallbackLbl)}</div>` : "")}
+                ${_renderTagBar([r.rule_id], r.knowledge_ids || [], r.competency_ids || [])}
+                <div class="basis-lbl">参考解答 / 判分要点（后台判分依据）：</div>
+                <textarea data-open-rule-id="${esc(r.rule_id)}">${esc(r.basis || "")}</textarea>
+                <div style="margin-top:6px;display:flex;gap:14px;font-size:12px;">
+                  <label><input type="checkbox" data-req-sol="${esc(r.rule_id)}" ${r.requires_solution ? "checked" : ""} /> 须写出算式</label>
+                  <label><input type="checkbox" data-ord-fac="${esc(r.rule_id)}" ${ordChecked ? "checked" : ""} /> 严格要求每份数在前${isGrade2 ? "（二年级默认）" : ""}</label>
+                </div>
               </div>
-            </div>
-          `).join("");
+            `;
+          }).join("");
         }
 
+        const rawTitle = (q.title || "").trim();
+        const titleText = /^[\*＊]?\d+[\.．、]/.test(rawTitle) ? rawTitle : `${qi + 1}. ${rawTitle || ("第 " + (qi + 1) + " 题")}`;
         return `
           <div class="wb-question">
-            <div class="wb-q-title">${qi + 1}. ${esc(q.title || ("第 " + (qi + 1) + " 题"))}</div>
+            <div class="wb-q-title">${esc(titleText)}</div>
             ${_renderTagBar(qRuleIds, qKps, qComps)}
             ${body}
           </div>

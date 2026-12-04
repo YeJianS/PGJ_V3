@@ -166,6 +166,19 @@ class Phase1ServiceTests(unittest.TestCase):
         self.assertEqual(ak["status"], "draft")
         self.assertEqual(ak["rules"][0]["expected"], 6)
         self.assertEqual(ak["rules"][0]["knowledge_ids"], ["KP-U01-01"])
+        # Grade 2 defaults ordered_factors=True for solution open questions
+        self.assertTrue(ak["rules"][2]["ordered_factors"])
+
+        # Grade 3 defaults ordered_factors=False
+        cat_g3 = CurriculumCatalog.load("curriculum-g3.json")
+        client_g3 = _FakeVLMClient([fake_resp])
+        with tempfile.TemporaryDirectory() as tmp:
+            img_path = Path(tmp) / "blank_g3.png"
+            Image.new("RGB", (200, 300), "white").save(img_path)
+            ak_g3, _ = draft_answer_key_from_blank_page(
+                client_g3, img_path, page=10, workbook_id="WB-G3A-2025", catalog=cat_g3
+            )
+        self.assertFalse(ak_g3["rules"][2]["ordered_factors"])
 
     def test_replayable_grade_submission_and_exception_list(self) -> None:
         ak = _sample_answer_key()
@@ -201,8 +214,9 @@ class Phase1ServiceTests(unittest.TestCase):
         self.assertEqual(run1["records"]["q2_f1"]["verdict"], "correct")
         self.assertEqual(run2["records"]["q1_f1"]["verdict"], "incorrect")
         self.assertEqual(run2["records"]["q2_f1"]["verdict"], "uncertain")
-        # Open grader must NOT receive image bytes
+        # Open grader must NOT receive image bytes, and must receive ordered_factors
         self.assertIsNone(client.calls[1]["image_bytes"])
+        self.assertIn('"ordered_factors": true', client.calls[1]["user_text"])
 
         exc = build_exception_list([run1, run2])
         m = exc["teacher_burden_metrics"]

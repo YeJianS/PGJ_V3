@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from .answer_key import CurriculumCatalog, render_teacher_review_markdown, validate_answer_key
-from .drafter import draft_answer_key_from_blank_page
+from .drafter import draft_answer_key_from_blank_page, materialize_question_figures
 from .service import build_exception_list
 from .storage import PGJStore
 from .visual_audit import locate_question_and_exceptions, render_highlighted_question_crop
@@ -473,6 +473,16 @@ def create_app(
             raise HTTPException(status_code=404, detail="空白原页图文件缺失")
         return Response(p.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
+    @app.get("/api/answer-keys/figures/{figure_sha}.jpg")
+    def get_answer_key_figure(figure_sha: str, request: Request) -> Response:
+        require_teacher(request)
+        if not figure_sha.isalnum() or len(figure_sha) > 80:
+            raise HTTPException(status_code=400, detail="配图标识无效")
+        p = store.photo_path(figure_sha)
+        if not p.is_file():
+            raise HTTPException(status_code=404, detail="原题配图不存在")
+        return Response(p.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
     @app.post("/api/answer-keys/draft")
     async def draft_answer_key(
         request: Request,
@@ -484,11 +494,13 @@ def create_app(
         raw = await file.read()
         if not raw:
             raise HTTPException(status_code=422, detail="上传文件为空")
-        _, saved_path = store.store_photo_bytes(raw)
+        blank_sha, saved_path = store.store_photo_bytes(raw)
         cat = CurriculumCatalog.load("curriculum-g2a.json")
         ak, errors = draft_answer_key_from_blank_page(
             get_vlm(), saved_path, page=page, workbook_id=workbook_id, catalog=cat
         )
+        ak["blank_photo_sha256"] = blank_sha
+        materialize_question_figures(saved_path, ak, store)
         # Always saved as draft; teacher must explicitly review and approve
         ak["status"] = "draft"
         store.save_answer_key(ak, approved_by=None)
@@ -585,7 +597,8 @@ def create_app(
                     )
                     ov = sub["overrides"].get(fid)
                     eff_state = ov["teacher_verdict"] if ov else rec["verdict"]
-                    hl_url = f"/api/submissions/{sub['id']}/highlight/{info['question_id']}?field_id={fid}&state={eff_state}"
+                    hl_url = f"/api/submissions/{sub['id']}/highlight/{info['question_id']}?field_id={fid}&state={eff_state}&mode=focus"
+                    q_hl_url = f"/api/submissions/{sub['id']}/highlight/{info['question_id']}?field_id={fid}&state={eff_state}&mode=question"
                     item = {
                         "submission_id": sub["id"],
                         "student_id": sub["student_id"],
@@ -604,6 +617,7 @@ def create_app(
                         "teacher_verdict": ov["teacher_verdict"] if ov else None,
                         "teacher_note": ov["teacher_note"] if ov else "",
                         "highlight_url": hl_url,
+                        "question_highlight_url": q_hl_url,
                         "full_photo_url": f"/api/submissions/{sub['id']}/photo",
                     }
                     grouped_sub[info["question_id"]].append(item)
@@ -686,6 +700,7 @@ def create_app(
         request: Request,
         field_id: str | None = None,
         state: str | None = None,
+        mode: str | None = None,
     ) -> Response:
         teacher = require_teacher(request)
         sub = store.get_submission(submission_id, teacher_id=teacher["id"])
@@ -748,12 +763,14 @@ def create_app(
         if field_id and state in ("correct", "incorrect", "uncertain"):
             field_states[field_id] = state
 
+        eff_mode = mode if mode in ("focus", "question") else ("focus" if field_id else "question")
         rendered = render_highlighted_question_crop(
             photo,
             question_box=boxes.get("question_box"),
             focus_boxes=focus_to_draw,
             field_states=field_states,
             default_state=state if state in ("correct", "incorrect", "uncertain") else "incorrect",
+            mode=eff_mode,
         )
         return Response(rendered, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 

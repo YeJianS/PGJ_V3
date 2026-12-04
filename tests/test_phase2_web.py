@@ -159,6 +159,21 @@ class Phase2WebTests(unittest.TestCase):
         res = self.client.post("/api/auth/login", json={"username": "teacher1", "password": "pw1"})
         self.assertEqual(res.status_code, 200)
 
+        # Materialize question figure from blank page and serve via /api/answer-keys/figures/{sha}.jpg
+        from pgj.drafter import materialize_question_figures
+
+        blank_sha, blank_path = self.store.store_photo_bytes(_make_jpeg_bytes(400, 600))
+        ak["blank_photo_sha256"] = blank_sha
+        ak["questions"][0]["figure_box"] = [100, 100, 500, 300]
+        fig_cnt = materialize_question_figures(blank_path, ak, self.store)
+        self.assertEqual(fig_cnt, 1)
+        self.assertNotIn("figure_box", ak["questions"][0])
+        fig_url = ak["questions"][0]["figure_url"]
+        self.assertTrue(fig_url.startswith("/api/answer-keys/figures/"))
+        fig_resp = self.client.get(fig_url)
+        self.assertEqual(fig_resp.status_code, 200)
+        self.assertEqual(fig_resp.headers["content-type"], "image/jpeg")
+
         # Explicitly approve answer key
         appr = self.client.put("/api/answer-keys/46", json={"answer_key": ak, "approve": True})
         self.assertEqual(appr.status_code, 200)
@@ -175,6 +190,12 @@ class Phase2WebTests(unittest.TestCase):
         hl = self.client.get(groups[0]["items"][0]["highlight_url"])
         self.assertEqual(hl.status_code, 200)
         self.assertEqual(hl.headers["content-type"], "image/jpeg")
+
+        q_hl = self.client.get(groups[0]["items"][0]["question_highlight_url"])
+        self.assertEqual(q_hl.status_code, 200)
+        with Image.open(io.BytesIO(hl.content)) as focus_img, Image.open(io.BytesIO(q_hl.content)) as q_img:
+            self.assertLess(focus_img.width, q_img.width)
+            self.assertLess(focus_img.height, q_img.height)
 
         # Batch override same-question items
         bo = self.client.post(

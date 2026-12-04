@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .answer_key import default_ordered_factors
 from .canonical import normalize_choice_answer, parse_integer_answer, spelling
 
 GRADE_TWO_CONVENTIONS = (
@@ -13,7 +14,8 @@ GRADE_TWO_CONVENTIONS = (
     "省略整段“答：……”不能判错——即使 scoring_basis 中写有“须写出算式、计算过程和答语”或“并写答语”，也必须按本惯例执行，绝不能因缺答句判 incorrect！"
     "但若题目本身要求回答具体项目/选择/次数且学生确实漏答了关键结论，仍须按要求核对。\n"
     "2. 数学单位或答句中用拼音代替不会写的汉字（如用拼音写单位或项目名）不扣分。\n"
-    "3. 因数顺序（如 a×b 与 b×a）：默认不苛求顺序；但如果评分依据中明确要求“每份数在前”等顺序要求，则必须严格执行，写反判 incorrect。\n"
+    "3. 因数顺序（如 a×b 与 b×a）：当规则字段 ordered_factors 为 true 或 scoring_basis 中明确要求“每份数在前”时，"
+    "必须严格执行“每份数×份数”，乘法因数顺序写反判 incorrect；当 ordered_factors 为 false 且 scoring_basis 未作要求时，不苛求因数顺序。\n"
     "4. 算式计算错误（如 16÷3=6、27÷9=3）、数量关系/题意错误（如 48-18=30元）、或漏掉题目要求的其中一问/关键结论，必须判 incorrect。"
     "若题目需要列式计算但学生转写中完全没有算式（例如只有答句），绝不能判 correct（须判 incorrect 或 uncertain）。\n"
     "5. 若转写内容明显不完整、含糊或无法判断是否符合题意，判 uncertain。"
@@ -148,12 +150,19 @@ def grade_deterministic(
                         source="blank_or_unclear",
                     )
             else:
+                req_sol = bool(rule.get("requires_solution", False))
+                ord_fac = (
+                    bool(rule["ordered_factors"])
+                    if "ordered_factors" in rule
+                    else default_ordered_factors(answer_key, requires_solution=req_sol)
+                )
                 pending_open.append(
                     {
                         "rule_id": rule_id,
                         "field_ids": fids,
                         "basis": rule.get("basis", ""),
-                        "requires_solution": bool(rule.get("requires_solution", False)),
+                        "requires_solution": req_sol,
+                        "ordered_factors": ord_fac,
                         "transcriptions": {
                             fid: str(field_trs[fid].get("literal", "")).strip() for fid in fids
                         },

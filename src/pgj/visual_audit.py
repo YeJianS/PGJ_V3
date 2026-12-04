@@ -30,9 +30,9 @@ LOCATOR_SYSTEM_PROMPT = (
 )
 
 STATE_COLORS: dict[str, tuple[tuple[int, int, int, int], tuple[int, int, int, int]]] = {
-    "correct": ((22, 163, 74, 34), (22, 163, 74, 240)),      # green
-    "incorrect": ((220, 38, 38, 38), (220, 38, 38, 245)),    # red
-    "uncertain": ((217, 119, 6, 40), (217, 119, 6, 245)),    # amber
+    "correct": ((22, 163, 74, 22), (22, 163, 74, 240)),      # green
+    "incorrect": ((220, 38, 38, 24), (220, 38, 38, 245)),    # red
+    "uncertain": ((217, 119, 6, 26), (217, 119, 6, 245)),    # amber
 }
 
 
@@ -128,6 +128,41 @@ def _tighten_question_box(
     ]
 
 
+def _build_focus_crop_box(
+    focus_boxes: dict[str, list[int]],
+    question_box: list[int] | None = None,
+) -> list[int] | None:
+    """Build a close-up crop box tightly centered on the target sub-question(s) with safe margin."""
+    if not focus_boxes:
+        return question_box
+    f_x0 = min(fb[0] for fb in focus_boxes.values())
+    f_y0 = min(fb[1] for fb in focus_boxes.values())
+    f_x1 = max(fb[2] for fb in focus_boxes.values())
+    f_y1 = max(fb[3] for fb in focus_boxes.values())
+    fw = max(1, f_x1 - f_x0)
+    fh = max(1, f_y1 - f_y0)
+
+    pad_x = max(45, min(90, int(round(fw * 0.25))))
+    pad_y = max(32, min(70, int(round(fh * 0.60))))
+
+    cx0 = max(0, f_x0 - pad_x)
+    cy0 = max(0, f_y0 - pad_y)
+    cx1 = min(1000, f_x1 + pad_x)
+    cy1 = min(1000, f_y1 + pad_y)
+
+    # Softly clamp to question_box + small margin if available, without ever clipping focus_box
+    if question_box is not None:
+        safe = 18
+        cx0 = max(cx0, min(f_x0 - safe, question_box[0] - 20))
+        cy0 = max(cy0, min(f_y0 - safe, question_box[1] - 20))
+        cx1 = min(cx1, max(f_x1 + safe, question_box[2] + 20))
+        cy1 = min(cy1, max(f_y1 + safe, question_box[3] + 20))
+        cx0, cy0 = max(0, cx0), max(0, cy0)
+        cx1, cy1 = min(1000, cx1), min(1000, cy1)
+
+    return [cx0, cy0, cx1, cy1]
+
+
 def render_highlighted_question_crop(
     image_path: Path,
     *,
@@ -136,19 +171,31 @@ def render_highlighted_question_crop(
     field_states: dict[str, str] | None = None,
     default_state: str = "incorrect",
     pad_ratio: float = 0.035,
+    mode: str = "focus",
 ) -> bytes:
-    """Render a compact question-level JPEG crop with state-colored highlight boxes (no internal IDs)."""
-    tight_q = _tighten_question_box(question_box, focus_boxes)
+    """Render a JPEG crop with state-colored highlight boxes (no internal IDs).
+
+    mode="focus": close-up crop around the specific target sub-question(s) so handwriting is large & legible.
+    mode="question": full question-level crop for broader context.
+    """
+    use_focus_crop = mode == "focus" and bool(focus_boxes)
+    crop_box = (
+        _build_focus_crop_box(focus_boxes, question_box)
+        if use_focus_crop
+        else _tighten_question_box(question_box, focus_boxes)
+    )
+    eff_pad = 0.0 if use_focus_crop else pad_ratio
+
     with Image.open(image_path) as img:
         base = img.convert("RGBA")
         w, h = base.size
 
-        if tight_q is not None:
-            qx0, qy0, qx1, qy1 = tight_q
-            px0 = max(0, int((qx0 / 1000.0 - pad_ratio) * w))
-            py0 = max(0, int((qy0 / 1000.0 - pad_ratio) * h))
-            px1 = min(w, int((qx1 / 1000.0 + pad_ratio) * w))
-            py1 = min(h, int((qy1 / 1000.0 + pad_ratio) * h))
+        if crop_box is not None:
+            qx0, qy0, qx1, qy1 = crop_box
+            px0 = max(0, int((qx0 / 1000.0 - eff_pad) * w))
+            py0 = max(0, int((qy0 / 1000.0 - eff_pad) * h))
+            px1 = min(w, int((qx1 / 1000.0 + eff_pad) * w))
+            py1 = min(h, int((qy1 / 1000.0 + eff_pad) * h))
         else:
             px0, py0, px1, py1 = 0, 0, w, h
 
@@ -157,7 +204,11 @@ def render_highlighted_question_crop(
 
         overlay = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
         draw = ImageDraw.Draw(overlay)
-        stroke = max(4, int(round(min(cw, ch) * 0.006)))
+        stroke = (
+            max(3, int(round(min(cw, ch) * 0.014)))
+            if use_focus_crop
+            else max(4, int(round(min(cw, ch) * 0.006)))
+        )
 
         for fid, fb in focus_boxes.items():
             fx0 = max(2, int(fb[0] / 1000.0 * w) - px0 - 6)
@@ -172,5 +223,5 @@ def render_highlighted_question_crop(
 
         composed = Image.alpha_composite(cropped, overlay).convert("RGB")
         buf = io.BytesIO()
-        composed.save(buf, format="JPEG", quality=88)
+        composed.save(buf, format="JPEG", quality=90)
         return buf.getvalue()

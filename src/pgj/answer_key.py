@@ -11,6 +11,32 @@ SCHEMA_VERSION = "pgj-v3-answer-key-v1"
 CURRICULUM_DIR = Path(__file__).parent / "curriculum"
 
 
+def is_grade_two(
+    workbook_id: str = "",
+    curriculum_version: str = "",
+    grade: Any = None,
+) -> bool:
+    """Return True if the workbook/curriculum targets Grade 2 (二年级), else False."""
+    if grade is not None:
+        s = str(grade).strip().lower()
+        return s in ("2", "g2", "g2a", "g2b", "二", "二年级", "二上", "二下")
+    combined = f"{workbook_id} {curriculum_version}".lower()
+    if "g2" in combined or "二年级" in combined or "二上" in combined or "二下" in combined:
+        return True
+    return False
+
+
+def default_ordered_factors(answer_key: dict[str, Any], *, requires_solution: bool = True) -> bool:
+    """Grade 2 requires ordered factors ('每份数在前') by default for solution questions; other grades do not."""
+    if not requires_solution:
+        return False
+    return is_grade_two(
+        workbook_id=str(answer_key.get("workbook_id", "")),
+        curriculum_version=str(answer_key.get("curriculum_version", "")),
+        grade=answer_key.get("grade"),
+    )
+
+
 @dataclass(frozen=True)
 class CurriculumCatalog:
     version: str
