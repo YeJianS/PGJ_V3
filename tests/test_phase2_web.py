@@ -219,6 +219,14 @@ class Phase2WebTests(unittest.TestCase):
         self.assertEqual(ov.status_code, 200)
         self.assertEqual(ov.json()["teacher_verdict"], "correct")
 
+        # Top KPIs on both summary dashboard and review exceptions must immediately reflect override
+        summ_after = self.client.get("/api/classes/c205/summary").json()
+        self.assertEqual(summ_after["teacher_burden_metrics"]["clean_submissions"], 1)
+        self.assertEqual(summ_after["teacher_burden_metrics"]["total_incorrect_fields"], 0)
+        exc_after = self.client.get("/api/review/exceptions").json()
+        self.assertEqual(exc_after["teacher_burden_metrics"]["clean_submissions"], 1)
+        self.assertEqual(exc_after["teacher_burden_metrics"]["total_incorrect_fields"], 0)
+
         # Teacher2 must NOT see teacher1's class or submission
         self.client.post("/api/auth/logout")
         self.client.post("/api/auth/login", json={"username": "teacher2", "password": "pw2"})

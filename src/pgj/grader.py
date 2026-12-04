@@ -9,16 +9,18 @@ from .answer_key import default_ordered_factors
 from .canonical import normalize_choice_answer, parse_integer_answer, spelling
 
 GRADE_TWO_CONVENTIONS = (
-    "小学二年级数学作业判分惯例（以下惯例优先级高于 scoring_basis 中的“须写答语/并写答语”字样）：\n"
-    "1. 不强制写“答”字或完整答句：只要学生写出正确且符合题意的算式、计算结果和必要单位，"
-    "省略整段“答：……”不能判错——即使 scoring_basis 中写有“须写出算式、计算过程和答语”或“并写答语”，也必须按本惯例执行，绝不能因缺答句判 incorrect！"
+    "小学二年级数学作业判分惯例（以下惯例优先级高于 scoring_basis 中的过严字样）：\n"
+    "1. 不强制写“答”字、完整答句或文字解释理由：只要学生写出正确且符合题意的算式、计算结果和必要单位，"
+    "省略整段“答：……”或未写文字说明（例如用 5-1=4 已体现“最少”思路），绝不能判 incorrect 或 uncertain！"
     "但若题目本身要求回答具体项目/选择/次数且学生确实漏答了关键结论，仍须按要求核对。\n"
-    "2. 数学单位或答句中用拼音代替不会写的汉字（如用拼音写单位或项目名）不扣分。\n"
-    "3. 因数顺序（如 a×b 与 b×a）：当规则字段 ordered_factors 为 true 或 scoring_basis 中明确要求“每份数在前”时，"
-    "必须严格执行“每份数×份数”，乘法因数顺序写反判 incorrect；当 ordered_factors 为 false 且 scoring_basis 未作要求时，不苛求因数顺序。\n"
-    "4. 算式计算错误（如 16÷3=6、27÷9=3）、数量关系/题意错误（如 48-18=30元）、或漏掉题目要求的其中一问/关键结论，必须判 incorrect。"
-    "若题目需要列式计算但学生转写中完全没有算式（例如只有答句），绝不能判 correct（须判 incorrect 或 uncertain）。\n"
-    "5. 若转写内容明显不完整、含糊或无法判断是否符合题意，判 uncertain。"
+    "2. 单位宽容规则：单位或答句中用拼音代替不会写的汉字不扣分；非单位换算题中，同义或手写/转写易混量词（如“盆”与“盒”、“盒”与“个”）只要算式与结果完全正确，不因单个量词字形差异判错。\n"
+    "3. 允许一切合理的等价解法：scoring_basis 中的列式只是常见示例而非封闭白名单！对于看图计数、分区域/平移重排、分步心算等开放应用题，"
+    "只要学生的算式计算无误、数量关系与图形/题意吻合且最终结果正确（例如花盆图用 7×2+8×2=30、12×2+3×2=30、6×4+6=30、6×5=30、7×6-12=30、3×5-3=12 等），必须判 correct！\n"
+    "4. 因数顺序（如 a×b 与 b×a）：当规则字段 ordered_factors 为 true 时，对单价×数量、每份数×份数明确不对称的情境（如每瓶8元买3瓶须写 8×3，每组3个有4组须写 3×4），写反判 incorrect；"
+    "但对于行列对称的方阵/图形计数（如 6行×7列 与 7列×6行，或 5组×6个 与 6组×5个），按行看或按列看皆可，不得判反！\n"
+    "5. 真错必须拦截：算式计算错误（如 16÷3=6、27÷9=3、7×2+8×2=32、6×4=24 后又写 24-2=22）、数量关系/题意错误（如买3瓶却减优惠）、"
+    "或漏掉题目要求的其中一步关键计算/结论，必须判 incorrect。需要列式但完全没有算式绝不能判 correct。\n"
+    "6. 若转写内容为空、明显残缺或确实无法判断是否符合题意，判 uncertain。"
 )
 
 
@@ -88,7 +90,39 @@ def grade_deterministic(
             fid = fids[0]
             tr = transcriptions.get(fid, {"status": "unclear", "literal": ""})
             state, text = normalize_choice_answer(tr.get("status", "unclear"), str(tr.get("literal", "")))
-            if state in ("blank", "unclear"):
+            accepted = {spelling(str(a)) for a in rule.get("accepted", []) if str(a).strip()}
+            # Empty accepted list means this checkbox/slot is expected to remain blank (not ticked)
+            if not accepted:
+                if state == "blank":
+                    judgments[fid] = FieldJudgment(
+                        field_id=fid,
+                        rule_id=rule_id,
+                        kind=kind,
+                        verdict="correct",
+                        reason="expected_blank_match",
+                        source="deterministic",
+                        canonical_value="",
+                    )
+                elif state == "unclear":
+                    judgments[fid] = FieldJudgment(
+                        field_id=fid,
+                        rule_id=rule_id,
+                        kind=kind,
+                        verdict="uncertain",
+                        reason="unclear",
+                        source="blank_or_unclear",
+                    )
+                else:
+                    judgments[fid] = FieldJudgment(
+                        field_id=fid,
+                        rule_id=rule_id,
+                        kind=kind,
+                        verdict="incorrect",
+                        reason=f"expected_blank_got:{text}",
+                        source="deterministic",
+                        canonical_value=text,
+                    )
+            elif state in ("blank", "unclear"):
                 judgments[fid] = FieldJudgment(
                     field_id=fid,
                     rule_id=rule_id,
@@ -98,7 +132,6 @@ def grade_deterministic(
                     source="blank_or_unclear",
                 )
             else:
-                accepted = {spelling(str(a)) for a in rule.get("accepted", [])}
                 known = {spelling(str(k)) for k in rule.get("known", [])}
                 sp = spelling(text)
                 if sp in accepted:
@@ -112,7 +145,6 @@ def grade_deterministic(
                         canonical_value=text,
                     )
                 elif known and sp not in known:
-                    # Unknown choice text: could still be wrong or misread; mark incorrect only if clearly different
                     judgments[fid] = FieldJudgment(
                         field_id=fid,
                         rule_id=rule_id,

@@ -23,6 +23,7 @@ MODEL_PRICING_CNY_PER_1M: dict[str, tuple[float, float]] = {
     "qwen3.5-plus": (0.8, 4.8),
     "qwen-vl-max": (1.6, 4.0),
     "qwen4-max": (10.0, 30.0),
+    "glm-5.3-flash": (0.1, 0.1),
 }
 
 
@@ -114,6 +115,30 @@ class VLMClient:
             os.environ.get("PGJ_VLM_TIMEOUT_SECONDS", "180")
         )
 
+    @classmethod
+    def for_drafter(cls) -> "VLMClient":
+        """Create a VLMClient for blank-page answer-key drafting (prefers GLM-5.3-Flash when configured)."""
+        load_dotenv()
+        if os.environ.get("PGJ_DRAFTER_API_KEY"):
+            return cls(
+                endpoint=os.environ.get(
+                    "PGJ_DRAFTER_ENDPOINT",
+                    "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+                ),
+                api_key=os.environ["PGJ_DRAFTER_API_KEY"],
+                model=os.environ.get("PGJ_DRAFTER_MODEL", "glm-5.3-flash"),
+            )
+        if os.environ.get("PGJ_GLM_API_KEY"):
+            return cls(
+                endpoint=os.environ.get(
+                    "PGJ_GLM_ENDPOINT",
+                    "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+                ),
+                api_key=os.environ["PGJ_GLM_API_KEY"],
+                model=os.environ.get("PGJ_DRAFTER_MODEL", "glm-5.3-flash"),
+            )
+        return cls()
+
     def call_json(
         self,
         *,
@@ -121,6 +146,7 @@ class VLMClient:
         user_text: str,
         image_bytes: bytes | None = None,
         enable_thinking: bool = False,
+        reasoning_effort: str | None = None,
         temperature: float = 0.0,
         max_tokens: int = 4096,
     ) -> VLMResponse:
@@ -149,6 +175,14 @@ class VLMClient:
         # DashScope Qwen3/Qwen3-VL supports enable_thinking flag in request body
         if "dashscope" in self.endpoint or self.model.startswith("qwen3"):
             payload["enable_thinking"] = enable_thinking
+        # Zhipu GLM-4.5V / GLM-5.3-Flash supports thinking={"type": "enabled"|"disabled"}
+        elif "bigmodel.cn" in self.endpoint or self.model.startswith("glm-"):
+            if "5.3" in self.model:
+                # glm-5.3-flash requires thinking enabled; default low for fast transcription, max for drafting
+                payload["thinking"] = {"type": "enabled"}
+                payload["reasoning_effort"] = reasoning_effort or "low"
+            else:
+                payload["thinking"] = {"type": "enabled" if enable_thinking else "disabled"}
 
         digest_src = hashlib.sha256()
         digest_src.update(self.model.encode("utf-8"))

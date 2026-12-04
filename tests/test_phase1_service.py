@@ -141,37 +141,79 @@ class Phase1ServiceTests(unittest.TestCase):
 
     def test_drafter_always_sets_draft_and_filters_hallucinated_ids(self) -> None:
         cat = CurriculumCatalog.load("curriculum-g2a.json")
-        fake_resp = {
-            "questions": _sample_answer_key()["questions"],
+        step1_resp = {
+            "questions": [
+                {
+                    "question_id": "q1",
+                    "title": "直接写出得数",
+                    "layout_cols": 2,
+                    "fields": [
+                        {"field_id": "q1_f1", "prompt_label": "42÷7=", "display_template": "42÷7={{slot}}", "slot_kind": "integer"},
+                        {"field_id": "q1_f2", "prompt_label": "64÷8=", "display_template": "64÷8={{slot}}", "slot_kind": "integer"},
+                    ],
+                },
+                _sample_answer_key()["questions"][1],
+            ],
             "rules": [
                 {
                     "rule_id": "r1",
                     "field_ids": ["q1_f1"],
                     "kind": "integer",
-                    "expected": "6",
-                    "basis": "42÷7=6",
-                    "knowledge_ids": ["KP-U01-01", "KP-FAKE"],
-                    "competency_ids": ["COMP-04"],
+                    "expected": "7",  # Deliberately wrong; Python cross-check must fix to 6
+                    "basis": "42÷7",
                 },
-                _sample_answer_key()["rules"][1],
-                _sample_answer_key()["rules"][2],
+                {
+                    "rule_id": "r2",
+                    "field_ids": ["q1_f2"],
+                    "kind": "integer",
+                    "expected": 8,
+                    "basis": "64÷8",
+                },
+                {
+                    "rule_id": "r3",
+                    "field_ids": ["q2_f1"],
+                    "kind": "open_question",
+                    "basis": "placeholder",
+                    "requires_solution": True,
+                },
             ],
         }
-        client = _FakeVLMClient([fake_resp])
+        step2_solve_resp = {
+            "solutions": {
+                "r3": {
+                    "basis": "便宜1元。允许解法：27÷3=9（元），10-9=1（元）。",
+                    "requires_solution": True,
+                    "ordered_factors": True,
+                }
+            }
+        }
+        step3_tag_resp = {
+            "tags": {
+                "r1": {"knowledge_ids": ["KP-U01-01", "KP-FAKE"], "competency_ids": ["COMP-04"]},
+                "r2": {"knowledge_ids": ["KP-U01-01"], "competency_ids": ["COMP-04"]},
+                "r3": {"knowledge_ids": ["KP-U01-01"], "competency_ids": ["COMP-04", "COMP-BAD"]},
+            }
+        }
+        client = _FakeVLMClient([step1_resp, step2_solve_resp, step3_tag_resp])
         with tempfile.TemporaryDirectory() as tmp:
             img_path = Path(tmp) / "blank.png"
             Image.new("RGB", (200, 300), "white").save(img_path)
             ak, errs = draft_answer_key_from_blank_page(client, img_path, page=50, catalog=cat)
         self.assertEqual(errs, [])
         self.assertEqual(ak["status"], "draft")
-        self.assertEqual(ak["rules"][0]["expected"], 6)
+        self.assertEqual(ak["rules"][0]["expected"], 6)  # Corrected by Python arithmetic verifier
         self.assertEqual(ak["rules"][0]["knowledge_ids"], ["KP-U01-01"])
-        # Grade 2 defaults ordered_factors=True for solution open questions
+        self.assertEqual(ak["rules"][2]["competency_ids"], ["COMP-04"])
+        self.assertIn("便宜1元", ak["rules"][2]["basis"])
         self.assertTrue(ak["rules"][2]["ordered_factors"])
+        self.assertEqual(len(client.calls), 3)
+        self.assertIsNone(client.calls[2]["image_bytes"])  # Step 3 tagging must be text-only
 
         # Grade 3 defaults ordered_factors=False
         cat_g3 = CurriculumCatalog.load("curriculum-g3.json")
-        client_g3 = _FakeVLMClient([fake_resp])
+        step2_g3 = {"solutions": {"r3": {"basis": "便宜1元。", "requires_solution": True, "ordered_factors": False}}}
+        step3_g3 = {"tags": {"r1": {"knowledge_ids": [], "competency_ids": []}}}
+        client_g3 = _FakeVLMClient([step1_resp, step2_g3, step3_g3])
         with tempfile.TemporaryDirectory() as tmp:
             img_path = Path(tmp) / "blank_g3.png"
             Image.new("RGB", (200, 300), "white").save(img_path)

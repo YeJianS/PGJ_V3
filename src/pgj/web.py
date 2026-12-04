@@ -59,6 +59,25 @@ class AnswerKeyApproveBody(BaseModel):
     approve: bool = False
 
 
+def _effective_runs_with_overrides(subs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return shallow run copies with teacher_verdict overrides applied so top KPIs stay live."""
+    effective: list[dict[str, Any]] = []
+    for s in subs:
+        run = s["run"]
+        ovs = s.get("overrides") or {}
+        if not ovs:
+            effective.append(run)
+            continue
+        recs = {}
+        for fid, rec in run["records"].items():
+            if fid in ovs:
+                recs[fid] = {**rec, "verdict": ovs[fid]["teacher_verdict"]}
+            else:
+                recs[fid] = rec
+        effective.append({**run, "records": recs})
+    return effective
+
+
 def create_app(
     data_dir: Path | str = "data/runtime",
     *,
@@ -212,8 +231,7 @@ def create_app(
         if class_id not in allowed:
             raise HTTPException(status_code=403, detail="无权查看该班级")
         subs = store.list_submissions_for_teacher(teacher["id"], class_id=class_id, page=page)
-        runs = [s["run"] for s in subs]
-        exc = build_exception_list(runs)
+        exc = build_exception_list(_effective_runs_with_overrides(subs))
         cat = CurriculumCatalog.load("curriculum-g2a.json")
 
         # Per-page, per-field, and per-student statistics
@@ -496,8 +514,9 @@ def create_app(
             raise HTTPException(status_code=422, detail="上传文件为空")
         blank_sha, saved_path = store.store_photo_bytes(raw)
         cat = CurriculumCatalog.load("curriculum-g2a.json")
+        drafter_vlm = vlm_client_factory() if vlm_client_factory else VLMClient.for_drafter()
         ak, errors = draft_answer_key_from_blank_page(
-            get_vlm(), saved_path, page=page, workbook_id=workbook_id, catalog=cat
+            drafter_vlm, saved_path, page=page, workbook_id=workbook_id, catalog=cat
         )
         ak["blank_photo_sha256"] = blank_sha
         materialize_question_figures(saved_path, ak, store)
@@ -536,8 +555,7 @@ def create_app(
     ) -> dict[str, Any]:
         teacher = require_teacher(request)
         subs = store.list_submissions_for_teacher(teacher["id"], class_id=class_id, page=page)
-        runs = [s["run"] for s in subs]
-        exc = build_exception_list(runs)
+        exc = build_exception_list(_effective_runs_with_overrides(subs))
 
         # Build field ordering and rubric info per (workbook_id, page)
         students_map = store.get_students_map(teacher["id"])

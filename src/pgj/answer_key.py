@@ -129,8 +129,8 @@ def validate_answer_key(
             if len(fids) != 1 or not isinstance(r.get("expected"), int):
                 errors.append(f"integer rule {rid} must have 1 field_id and int expected")
         elif kind == "choice":
-            if len(fids) != 1 or not isinstance(r.get("accepted"), list) or not r["accepted"]:
-                errors.append(f"choice rule {rid} must have 1 field_id and non-empty accepted list")
+            if len(fids) != 1 or not isinstance(r.get("accepted"), list):
+                errors.append(f"choice rule {rid} must have 1 field_id and accepted list (empty list allowed for expected-blank checkboxes)")
         elif kind == "open_question":
             if not str(r.get("basis", "")).strip():
                 errors.append(f"open_question rule {rid} must provide non-empty basis")

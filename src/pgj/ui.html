@@ -123,6 +123,14 @@
     #login-box { max-width: 360px; margin: 80px auto; }
     #login-box input { width: 100%; padding: 8px 10px; margin: 6px 0 12px; border: 1px solid var(--border); border-radius: 6px; }
     textarea.raw-json { width: 100%; min-height: 220px; font-family: ui-monospace, monospace; font-size: 12px; padding: 10px; border: 1px solid var(--border); border-radius: 6px; margin-top: 8px; }
+
+    /* Unified Lightbox Modal: click anywhere outside dialog (or press Esc) to close */
+    .img-modal-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.72); z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 24px; cursor: pointer; }
+    .img-modal-backdrop.hidden { display: none; }
+    .img-modal-dialog { max-width: 92vw; max-height: 92vh; background: #fff; color: #1f2328; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45); cursor: default; }
+    .img-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--border); padding-bottom: 6px; font-size: 13px; }
+    .img-modal-body { overflow: auto; display: flex; align-items: center; justify-content: center; }
+    .img-modal-body img { max-width: 88vw; max-height: 82vh; width: auto; height: auto; object-fit: contain; display: block; border-radius: 6px; }
   </style>
 </head>
 <body>
@@ -184,7 +192,7 @@
           <div class="wb-orig-panel" id="wb-orig-panel">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
               <strong style="font-size:13px;">原作业本页面（含原题与配图）</strong>
-              <a id="wb-orig-link" class="muted" style="text-decoration:none;" href="#" target="_blank">放大查看 ↗</a>
+              <a id="wb-orig-link" class="muted" style="text-decoration:none;cursor:pointer;" href="#" onclick="event.preventDefault(); if (currentBlankImageUrl) openPreviewModal(currentBlankImageUrl, '空白原页放大查看');">放大查看 ↗</a>
             </div>
             <div id="wb-orig-img-box" class="muted">暂无关联空白原页图</div>
           </div>
@@ -252,9 +260,43 @@
     </section>
   </main>
 
+  <!-- Unified preview modal (click backdrop outside dialog or press Esc to close) -->
+  <div id="img-preview-modal" class="img-modal-backdrop hidden" onclick="if (event.target === this) closePreviewModal();">
+    <div class="img-modal-dialog" onclick="event.stopPropagation();">
+      <div class="img-modal-head">
+        <strong id="img-modal-title">图片预览</strong>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span class="muted" style="font-size:12px;">点击空白处或按 Esc 关闭</span>
+          <a id="img-modal-ext" class="muted" style="text-decoration:none;font-size:12px;" href="#" target="_blank">新窗口 ↗</a>
+          <button type="button" class="btn" style="padding:3px 9px;font-size:12px;" onclick="closePreviewModal()">✕</button>
+        </div>
+      </div>
+      <div class="img-modal-body">
+        <img id="img-modal-pic" src="" alt="放大预览" />
+      </div>
+    </div>
+  </div>
+
   <script>
     const $ = (id) => document.getElementById(id);
     const esc = (s) => String(s ?? "").replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[m]));
+
+    window.openPreviewModal = (url, title = "图片预览") => {
+      if (!url) return;
+      $("img-modal-title").textContent = title;
+      $("img-modal-pic").src = url;
+      $("img-modal-ext").href = url;
+      $("img-preview-modal").classList.remove("hidden");
+    };
+    window.closePreviewModal = () => {
+      $("img-preview-modal").classList.add("hidden");
+      $("img-modal-pic").src = "";
+    };
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !$("img-preview-modal").classList.contains("hidden")) {
+        closePreviewModal();
+      }
+    });
 
     let allExceptionData = null;
     let selectedPageFilter = "all";
@@ -347,10 +389,10 @@
                       </div>
                       <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
                         <button type="button" class="crop-toggle" data-mode="focus" data-focus="${esc(it.highlight_url)}" data-question="${esc(qUrl)}" onclick="toggleCropMode(this)" title="切换查看整道大题或错误小题特写">大题</button>
-                        <a class="muted" style="text-decoration:none;font-size:12px;" href="${it.full_photo_url}" target="_blank" title="查看整页原图">整页↗</a>
+                        <button type="button" class="crop-toggle" style="color:var(--muted);" onclick="openPreviewModal('${esc(it.full_photo_url)}','${esc((it.student_label || it.submission_id) + ' · 整页原图')}')" title="查看整页原图">整页↗</button>
                       </div>
                     </div>
-                    <img class="review-img" src="${it.highlight_url}" alt="错误小题特写" loading="lazy" onclick="window.open('${it.full_photo_url}','_blank')" title="点击展开整页原图" />
+                    <img class="review-img" src="${it.highlight_url}" alt="错误小题特写" loading="lazy" onclick="openPreviewModal('${esc(it.full_photo_url)}','${esc((it.student_label || it.submission_id) + ' · 整页原图')}')" title="点击弹出整页原图（点空白处关闭）" />
                     <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
                       <button class="btn ${eff === "correct" ? "ok" : ""}" style="padding:5px;" onclick="overrideField('${it.submission_id}','${it.field_id}','correct')">✓ 判对</button>
                       <button class="btn ${eff === "incorrect" ? "err" : ""}" style="padding:5px;" onclick="overrideField('${it.submission_id}','${it.field_id}','incorrect')">✕ 判错</button>
@@ -425,7 +467,7 @@
       if (currentBlankImageUrl) {
         $("wb-orig-link").href = currentBlankImageUrl;
         $("wb-orig-link").classList.remove("hidden");
-        $("wb-orig-img-box").innerHTML = `<img src="${currentBlankImageUrl}" alt="空白原页" onclick="window.open('${currentBlankImageUrl}','_blank')" />`;
+        $("wb-orig-img-box").innerHTML = `<img src="${currentBlankImageUrl}" alt="空白原页" onclick="openPreviewModal('${currentBlankImageUrl}','第 ${page} 页 · 空白原页')" title="点击放大（点空白处关闭）" />`;
       } else {
         $("wb-orig-link").classList.add("hidden");
         $("wb-orig-img-box").textContent = "该页尚未上传空白原页扫描图。";
@@ -534,7 +576,7 @@
           body += `<div class="wb-stem">${esc(q.stem)}</div>`;
         }
         if (q.figure_url) {
-          body += `<div class="wb-figure-wrap"><img class="wb-figure" src="${esc(q.figure_url)}" alt="原题配图" onclick="window.open('${esc(q.figure_url)}','_blank')" title="点击放大查看原题配图" /></div>`;
+          body += `<div class="wb-figure-wrap"><img class="wb-figure" src="${esc(q.figure_url)}" alt="原题配图" onclick="openPreviewModal('${esc(q.figure_url)}','原题配图放大')" title="点击放大查看原题配图（点空白处关闭）" /></div>`;
         }
         if (shortFields.length) {
           const cols = Number(q.layout_cols) > 0 ? Number(q.layout_cols) : 3;
@@ -762,7 +804,7 @@
                   <td>
                     <div style="font-weight:700;color:#f8fafc;">${esc(e.question_text)}</div>
                     <div style="margin-top:4px;">${tags}</div>
-                    ${e.sample_highlight_url ? `<div style="margin-top:6px;"><a class="btn-dark" href="${e.sample_highlight_url}" target="_blank">查看原题实拍高亮</a></div>` : ""}
+                    ${e.sample_highlight_url ? `<div style="margin-top:6px;"><button type="button" class="btn-dark" onclick="openPreviewModal('${esc(e.sample_highlight_url)}','${esc(e.question_text + ' · 典型实拍高亮')}')">查看原题实拍高亮</button></div>` : ""}
                   </td>
                   <td><code style="color:#7dd3fc;">${esc(e.expected || "见解答依据")}</code></td>
                   <td>

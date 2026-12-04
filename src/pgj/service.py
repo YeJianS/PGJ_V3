@@ -25,7 +25,8 @@ WHOLE_PAGE_SYSTEM = (
     "1. 严禁替学生做算术、严禁纠正错数、严禁补全漏字！\n"
     "   - 对于数字空：必须逐位观察真实手写笔画（特别是十位与个位：9 是一圈加一竖，8 是上下两圈；5 与 7、4 与 7、6 与 0 要严格看字形），"
     "绝对不能因为看到等号左边的算式就脑补正确答案（例如 9×9= 后面若手写 91 必须抄 91，2×9+9= 后面若手写 25 必须抄 25）。\n"
-    "   - 对于答句：学生写到哪个字就抄到哪个字，没写完绝对不能自动补全（例如只写到“玩了”绝不能补出“3次”），拼音保留原拼音（如“海dào chán”）。\n"
+    "   - 对于答句与单位：学生写到哪个字就抄到哪个字，没写完绝对不能自动补全（例如只写到“玩了”绝不能补出“3次”），拼音保留原拼音（如“海dào chán”）；"
+    "注意看清手写单位和运算符号字形（例如“盆”与“盒”、“÷”与“+”、“<”与“×”不要混淆）。\n"
     "2. 区分填空区与解答区：\n"
     "   - 标注为“数字空/口诀/文字空”的格：只抄录学生手写填入该空的内容，不要抄印刷题面。\n"
     "   - 标注为“解答/开放区”的大块书写区：必须把学生在该题手写的【全部算式（含所有步骤、序号、单位）以及全部答句】从上到下逐行完整抄录，多行用 \\n 连接，绝不能只抄答句而漏掉上面的算式！\n"
@@ -151,7 +152,7 @@ def grade_open_questions_text(
         image_bytes=None,
         enable_thinking=enable_thinking,
         temperature=0.0,
-        max_tokens=2048,
+        max_tokens=4096,
     )
     expected_rids = {item["rule_id"] for item in pending_open}
     raw_judgments = _extract_judgments_dict(resp.parsed_json, expected_rids)
@@ -192,6 +193,7 @@ def grade_submission(
     answer_key: dict[str, Any],
     enable_local_reread: bool = False,
     enable_thinking: bool = False,
+    grader_client: VLMClient | None = None,
 ) -> dict[str, Any]:
     """Run full replayable grading pipeline for one student workbook page.
 
@@ -210,7 +212,7 @@ def grade_submission(
     # 2. Independent grading
     judgments, pending_open = grade_deterministic(answer_key, whole_trs)
     open_judgments, open_meta = grade_open_questions_text(
-        client, pending_open, enable_thinking=enable_thinking
+        grader_client or client, pending_open, enable_thinking=enable_thinking
     )
     judgments.update(open_judgments)
 

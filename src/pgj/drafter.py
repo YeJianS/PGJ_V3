@@ -1,9 +1,20 @@
-"""AI answer key drafter: blank workbook page -> pgj-v3-answer-key-v1 draft (always requires teacher review)."""
+"""AI answer key drafter (v4): 3-step decoupled pipeline for blank workbook pages.
+
+Step 1: Whole-page structure & template extraction (low reasoning, no curriculum catalog, no deep solving).
+Step 2: Concurrent per-question solving for open/word problems (cropped local figure, max reasoning)
+        + deterministic Python arithmetic verification for integer slots.
+Step 3: Text-only curriculum tagging (knowledge_ids & competency_ids, no image).
+
+Always sets status='draft'; never auto-approves teacher review.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import io
+import json
+import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,37 +23,56 @@ from typing import Any
 from PIL import Image
 
 from .answer_key import SCHEMA_VERSION, CurriculumCatalog, is_grade_two, validate_answer_key
-from .vlm import VLMClient
+from .vlm import CallUsage, VLMClient
 
-DRAFTER_PROMPT_VERSION = "drafter-v2"
+DRAFTER_PROMPT_VERSION = "drafter-v4-decoupled"
 
-DRAFTER_SYSTEM_PROMPT = (
-    "你是小学数学教研助手，负责把一张【空白作业本页面】起草为结构化答案表草稿（JSON）。\n"
+STRUCTURE_SYSTEM_PROMPT = (
+    "你是小学数学作业本【版式与录题助手】，只负责把一张【空白作业本页面】准确录入为结构化题目骨架（JSON）。\n"
+    "本步骤只管录题、版式和配图位置，不需要打课标标签，也不需要为应用题写长篇解答。\n"
     "严格遵守以下规则：\n"
     "1. 答案表与判分坐标完全解耦：绝对不要在 fields 中输出任何像素坐标或边界框。\n"
-    "2. 完整还原原题文字与版式，便于教师对照原页直观核对：\n"
-    "   - 为页面上的每一道大题分配简洁题号（q1, q2, ...），在 title 中写明原题大标题（如“1. 算一算，填一填。”），"
-    "在 stem 中保留该大题的完整公共题干/情景说明（无则留空字符串），在 layout_cols 中写明口算/填空每行列数（通常 1~3）。\n"
+    "2. 完整还原原题文字与版式：\n"
+    "   - 为页面上每道大题分配简洁题号（q1, q2, ...），在 title 中写明原题大标题（如“1. 算一算，填一填。”、“5. 下面一共摆了多少盆花？”），"
+    "在 stem 中保留大题公共题干（无则留空字符串），在 layout_cols 中写明口算/填空每行列数（通常 1~3）。\n"
     "   - 若某道大题带有插图、示意图、情景图或配图表格，仅在大题级可选提供 figure_box: [xmin, ymin, xmax, ymax]（0..1000 归一化坐标），"
-    "用于系统自动裁剪原题配图并在界面中还原显示（不参与判分）。无插图则省略。\n"
-    "   - 为每个学生需要作答的空分配唯一空号（如 q1_f1, q1_f2...），必须提供：\n"
+    "用于系统裁剪原题配图（不参与判分）。无插图则省略。\n"
+    "   - 为每个学生作答空分配唯一空号（如 q1_f1, q1_f2...），必须提供：\n"
     "     * prompt_label：简短纯文字题面（不含答案，如“9×4=”、“( )×9=54”）；\n"
-    "     * display_template：原版式填空模板，用 {{slot}} 标记填空框位置（如“9×4={{slot}}”、“({{slot}})×9=54”、“三九（{{slot}}）”）；\n"
-    "     * question_text：若是应用题/解答题或带独立小问文字，填写该小问的完整原题文字（如“(1) 王阿姨用A种盒子装满了9盒，共装了多少个？”）。\n"
+    "     * display_template：原版式填空模板，用 {{slot}} 标记填空框位置（如“9×4={{slot}}”、“({{slot}})×9=54”）；\n"
+    "     * question_text：若是应用题/解答题或带独立小问文字，填写该小问的完整原题文字。\n"
     "3. 判法 kind 仅允许三种：\n"
-    "   - integer：单格填写整数（口算、括号填数、填空数字），必须提供整数 expected 和简短 basis。\n"
-    "   - choice：单格填写固定文字/符号/乘法口诀/选项（如“二十七”、“>”、“②”），必须提供 accepted 字符串数组和 basis。\n"
-    "   - open_question：需要列式解答的应用题、开放填空或多空联合校验题，必须提供清晰完整的 basis（含标准算式、结果、必要单位及是否要求“每份数在前”）和布尔值 requires_solution。\n"
-    "4. 必须从给定的课标词表中选择准确的 knowledge_ids 和 competency_ids（每条规则选 1-2 个最贴切的 ID，不得编造词表外的 ID）。\n"
-    "5. 仅输出合法 JSON，顶层结构严格为：\n"
+    "   - integer：单格填写整数（口算、括号填数、填空数字），给出整数 expected 和简短 basis。\n"
+    "   - choice：单格填写固定文字/符号/乘法口诀/选项，给出 accepted 数组和简短 basis。\n"
+    "   - open_question：需要列式解答的应用题、看图解答题或开放填空，先给出简短占位 basis 和布尔值 requires_solution（深度解答将在下一步单独完成）。\n"
+    "4. 仅输出合法 JSON，顶层结构严格为：\n"
     "{\n"
     "  \"questions\": [{\"question_id\": \"q1\", \"title\": \"...\", \"stem\": \"...\", \"layout_cols\": 3, "
     "\"figure_box\": [xmin, ymin, xmax, ymax], "
-    "\"fields\": [{\"field_id\": \"q1_f1\", \"prompt_label\": \"...\", \"display_template\": \"9×4={{slot}}\", \"question_text\": \"\", \"slot_kind\": \"integer|choice|open_question\"}]}],\n"
+    "\"fields\": [{\"field_id\": \"q1_f1\", \"prompt_label\": \"...\", \"display_template\": \"...\", \"question_text\": \"\", \"slot_kind\": \"integer|choice|open_question\"}]}],\n"
     "  \"rules\": [{\"rule_id\": \"r1\", \"field_ids\": [\"q1_f1\"], \"kind\": \"integer|choice|open_question\", "
-    "\"expected\": 18, \"accepted\": [...], \"basis\": \"...\", \"requires_solution\": false, "
-    "\"ordered_factors\": false, \"knowledge_ids\": [\"KP-...\"], \"competency_ids\": [\"COMP-...\"]}]\n"
+    "\"expected\": 18, \"accepted\": [...], \"basis\": \"...\", \"requires_solution\": false}]\n"
     "}"
+)
+
+SOLVE_QUESTION_SYSTEM_PROMPT = (
+    "你是严谨的小学数学教研员。现在只给你【一道大题】的原题文字（以及该题配图，如有），请你专心解出这道题的准确参考答案。\n"
+    "严格遵守：\n"
+    "1. 如果题目带图（例如数花盆、数图形、看价格表、找图形周期规律），请逐行逐个仔细数清，并对每一步计算二次验算！\n"
+    "2. 严禁把草稿纸式的自我纠结、猜测或编造“查阅教辅”写入 basis！\n"
+    "3. 每条规则的 basis 必须精炼直白，只写：【标准结果】+【多种允许的正确列式解法】+【必要单位或关键要求】。\n"
+    "   - 严禁写“必须写文字说明理由”“必须写完整答语”；小学生只要算式步骤体现思路即可。\n"
+    "   - 对于看图计数/方阵/组合图形题，必须注明“允许其他合理分块、按行或按列计数、平移重排等等价列式”，严禁对行列对称图形写“严禁写 6×7”。\n"
+    "   - 例如：“共30盆。允许解法：7×2+4×4=30、7×2+8×2=30、6×4+3×2=30、7×6-3×4=30 等，其他合理分块或平移等价列式且结果30正确即可。”\n"
+    "4. 仅输出合法 JSON：{\"solutions\": {\"<rule_id>\": {\"basis\": \"...\", \"requires_solution\": true, \"ordered_factors\": true}}}。"
+)
+
+TAGGING_SYSTEM_PROMPT = (
+    "你是小学数学课标教研员。根据给定的题目文字和课标词表，为每条规则选择最贴切的 knowledge_ids 和 competency_ids。\n"
+    "严格遵守：\n"
+    "1. 每条规则选 1-2 个最准确的知识点 ID 和 1-2 个核心素养 ID。\n"
+    "2. 绝对禁止编造词表以外的 ID。\n"
+    "3. 仅输出合法 JSON：{\"tags\": {\"<rule_id>\": {\"knowledge_ids\": [\"...\"], \"competency_ids\": [\"...\"]}}}。"
 )
 
 
@@ -60,6 +90,22 @@ def _clamp_figure_box(box: Any) -> list[int] | None:
     if x1 - x0 < 20 or y1 - y0 < 20:
         return None
     return [x0, y0, x1, y1]
+
+
+def _crop_box_jpeg(image_path: Path, box_1000: list[int], pad_ratio: float = 0.03) -> bytes:
+    """Crop a 0..1000 normalized box from image_path as JPEG bytes."""
+    with Image.open(image_path) as img:
+        rgb = img.convert("RGB")
+        w, h = rgb.size
+        x0, y0, x1, y1 = box_1000
+        px0 = max(0, int((x0 / 1000.0 - pad_ratio) * w))
+        py0 = max(0, int((y0 / 1000.0 - pad_ratio) * h))
+        px1 = min(w, int((x1 / 1000.0 + pad_ratio) * w))
+        py1 = min(h, int((y1 / 1000.0 + pad_ratio) * h))
+        cropped = rgb.crop((px0, py0, px1, py1))
+        buf = io.BytesIO()
+        cropped.save(buf, format="JPEG", quality=92)
+        return buf.getvalue()
 
 
 def materialize_question_figures(
@@ -115,6 +161,129 @@ def _prepare_blank_image_bytes(image_path: Path, max_dim: int = 2000) -> bytes:
         return buf.getvalue()
 
 
+_SAFE_EXPR_RE = re.compile(r"^[\d+\-*/()\s]+$")
+
+
+def _safe_eval_int_expr(expr: str) -> int | None:
+    norm = (
+        expr.replace("×", "*")
+        .replace("x", "*")
+        .replace("÷", "/")
+        .replace("−", "-")
+        .replace("–", "-")
+        .replace("（", "(")
+        .replace("）", ")")
+        .strip()
+    )
+    if not norm or not _SAFE_EXPR_RE.match(norm):
+        return None
+    try:
+        val = eval(norm, {"__builtins__": {}}, {})  # noqa: S307 - strictly validated arithmetic chars only
+    except Exception:
+        return None
+    if isinstance(val, (int, float)) and abs(val - round(val)) < 1e-9:
+        return int(round(val))
+    return None
+
+
+def verify_integer_slot_answer(display_template: str) -> int | None:
+    """Deterministically compute expected integer for simple arithmetic templates like '9×4={{slot}}' or '({{slot}})×9=54'."""
+    tpl = display_template.strip()
+    if tpl.count("{{slot}}") != 1 or "=" not in tpl:
+        return None
+    lhs, rhs = tpl.split("=", 1)
+    lhs, rhs = lhs.strip(), rhs.strip()
+    # Direct result: expr = {{slot}}
+    if rhs == "{{slot}}":
+        return _safe_eval_int_expr(lhs)
+    # Direct result on left: {{slot}} = expr
+    if lhs == "{{slot}}":
+        return _safe_eval_int_expr(rhs)
+    # Solve single unknown integer by testing 0..1000 when RHS is a plain integer
+    target = _safe_eval_int_expr(rhs)
+    if target is not None and "{{slot}}" in lhs:
+        for cand in range(0, 1001):
+            v = _safe_eval_int_expr(lhs.replace("{{slot}}", str(cand)))
+            if v == target:
+                return cand
+    return None
+
+
+def _sum_usages(usages: list[CallUsage]) -> dict[str, Any]:
+    return {
+        "prompt_tokens": sum(u.prompt_tokens for u in usages),
+        "completion_tokens": sum(u.completion_tokens for u in usages),
+        "total_tokens": sum(u.total_tokens for u in usages),
+        "latency_ms": sum(u.latency_ms for u in usages),
+        "estimated_cost_cny": round(sum(u.estimated_cost_cny for u in usages), 6),
+    }
+
+
+def _solve_single_open_question(
+    client: VLMClient,
+    *,
+    question: dict[str, Any],
+    q_rules: list[dict[str, Any]],
+    image_path: Path,
+    full_image_bytes: bytes,
+    grade2: bool,
+    enable_thinking: bool,
+) -> tuple[dict[str, Any], CallUsage, str]:
+    """Step 2 worker: solve one open/word question with full focus and optional cropped figure."""
+    fig_box = _clamp_figure_box(question.get("figure_box"))
+    # Send full page if no figure_box (or cropped figure with generous margin if figure_box exists,
+    # wait: for word problems with surrounding text/diagrams like P54 Q6/Q7/Q8, sending the full page
+    # lets the model read any speech bubbles/icons cleanly while focusing solely on this one question).
+    # If figure_box is small/dense (like Q5 flower pots), crop with generous margin for higher visual clarity.
+    img_bytes = _crop_box_jpeg(image_path, fig_box, pad_ratio=0.05) if fig_box else full_image_bytes
+
+    f_by_id = {f["field_id"]: f for f in question.get("fields", [])}
+    rule_specs = []
+    for r in q_rules:
+        sub_texts = [
+            f_by_id[fid].get("question_text") or f_by_id[fid].get("prompt_label", "")
+            for fid in r["field_ids"]
+            if fid in f_by_id
+        ]
+        rule_specs.append(
+            {
+                "rule_id": r["rule_id"],
+                "field_ids": r["field_ids"],
+                "sub_question": " / ".join(t for t in sub_texts if t),
+            }
+        )
+
+    grade2_rule = (
+        "\n【二年级乘法顺序硬性要求】本题属于二年级，凡涉及乘法列式，必须严格要求“每份数在前、份数在后”"
+        "（例如每瓶8元买3瓶只能写 8×3=24，严禁把份数在前的 3×8=24 列入允许解法），且 ordered_factors 设为 true。"
+        if grade2
+        else ""
+    )
+
+    user_text = (
+        f"请专心解答以下【这一道大题】，不要管页面上的其他题：\n"
+        f"大题标题：{question.get('title', '')}\n"
+        f"大题公共题干：{question.get('stem', '')}\n"
+        f"需要给出标准答案与多种允许解法的规则列表：\n"
+        f"{json.dumps(rule_specs, ensure_ascii=False, indent=2)}"
+        f"{grade2_rule}"
+    )
+
+    resp = client.call_json(
+        system_prompt=SOLVE_QUESTION_SYSTEM_PROMPT,
+        user_text=user_text,
+        image_bytes=img_bytes,
+        enable_thinking=enable_thinking,
+        reasoning_effort="max" if enable_thinking else "low",
+        temperature=0.0,
+        max_tokens=8192,
+    )
+    sols = resp.parsed_json.get("solutions")
+    if not isinstance(sols, dict):
+        sols = resp.parsed_json if isinstance(resp.parsed_json, dict) else {}
+    return sols, resp.usage, question["question_id"]
+
+
 def draft_answer_key_from_blank_page(
     client: VLMClient,
     image_path: Path,
@@ -122,44 +291,53 @@ def draft_answer_key_from_blank_page(
     page: int,
     workbook_id: str = "WB-G2A-2025",
     catalog: CurriculumCatalog | None = None,
-    enable_thinking: bool = False,
+    enable_thinking: bool = True,
+    max_solve_workers: int = 4,
 ) -> tuple[dict[str, Any], list[str]]:
-    """Draft a coordinate-free AnswerKey from a blank workbook page image.
+    """Draft a coordinate-free AnswerKey via 3-step decoupled pipeline.
 
     Always sets status='draft'; never auto-approves teacher review.
     Returns (answer_key_dict, validation_errors).
     """
     cat = catalog or CurriculumCatalog.load("curriculum-g2a.json")
+    grade2 = is_grade_two(workbook_id=workbook_id, curriculum_version=cat.version)
     raw_bytes = image_path.read_bytes()
     source_sha256 = hashlib.sha256(raw_bytes).hexdigest()
     upload_bytes = _prepare_blank_image_bytes(image_path)
 
-    user_text = (
-        f"请为这张小学二年级上册数学课堂作业本第 {page} 页空白扫描件起草完整答案表 JSON。\n"
-        "请仔细核对每一道大题、每一个作答空，确保答案计算 100% 正确、不漏空、不重号。\n\n"
-        f"{cat.prompt_summary()}"
-    )
+    all_usages: list[CallUsage] = []
+    step_logs: list[dict[str, Any]] = []
 
-    resp = client.call_json(
-        system_prompt=DRAFTER_SYSTEM_PROMPT,
-        user_text=user_text,
+    # ---- Step 1: Whole-page structure & template extraction (fast low-effort) ----
+    step1_user = (
+        f"请为这张小学数学课堂作业本第 {page} 页空白扫描件录入所有大题、原题干、配图框（如有）与作答空骨架 JSON。\n"
+        "请仔细核对不要漏题、不要漏空、不要重号；口算/填空题请写出原版式 display_template（如 9×4={{slot}}）。"
+    )
+    resp1 = client.call_json(
+        system_prompt=STRUCTURE_SYSTEM_PROMPT,
+        user_text=step1_user,
         image_bytes=upload_bytes,
         enable_thinking=enable_thinking,
+        reasoning_effort="low",
         temperature=0.0,
         max_tokens=4096,
     )
+    all_usages.append(resp1.usage)
+    step_logs.append({"step": "structure", "latency_ms": resp1.usage.latency_ms, "tokens": resp1.usage.total_tokens})
 
-    parsed = resp.parsed_json
-    questions = parsed.get("questions", [])
-    rules = parsed.get("rules", [])
+    parsed1 = resp1.parsed_json
+    questions: list[dict[str, Any]] = parsed1.get("questions", [])
+    raw_rules: list[dict[str, Any]] = parsed1.get("rules", [])
 
-    # Clean up optional fields per kind and filter any hallucinated catalog IDs
+    # Normalize rules & run deterministic Python verification on integer slots
+    field_by_id = {f["field_id"]: f for q in questions for f in q.get("fields", [])}
     cleaned_rules: list[dict[str, Any]] = []
-    for idx, r in enumerate(rules, start=1):
+    for idx, r in enumerate(raw_rules, start=1):
         kind = r.get("kind", "open_question")
+        fids = [str(f) for f in r.get("field_ids", [])]
         item: dict[str, Any] = {
             "rule_id": str(r.get("rule_id") or f"r{idx}"),
-            "field_ids": [str(f) for f in r.get("field_ids", [])],
+            "field_ids": fids,
             "kind": kind,
             "basis": str(r.get("basis", "")),
             "knowledge_ids": [k for k in r.get("knowledge_ids", []) if k in cat.knowledge],
@@ -169,6 +347,12 @@ def draft_answer_key_from_blank_page(
             exp = r.get("expected")
             if isinstance(exp, str) and exp.strip().lstrip("+-").isdigit():
                 exp = int(exp.strip())
+            # Python arithmetic cross-check when display_template is a clean equation
+            if len(fids) == 1 and fids[0] in field_by_id:
+                dtpl = str(field_by_id[fids[0]].get("display_template", ""))
+                py_ans = verify_integer_slot_answer(dtpl)
+                if py_ans is not None:
+                    exp = py_ans
             item["expected"] = exp
         elif kind == "choice":
             acc = r.get("accepted", [])
@@ -178,13 +362,100 @@ def draft_answer_key_from_blank_page(
         elif kind == "open_question":
             req_sol = bool(r.get("requires_solution", True))
             item["requires_solution"] = req_sol
-            grade2 = is_grade_two(workbook_id=workbook_id, curriculum_version=cat.version)
-            if "ordered_factors" in r and isinstance(r["ordered_factors"], bool):
-                # Grade 2 defaults to True for solution questions unless explicitly set; other grades default False
-                item["ordered_factors"] = True if (grade2 and req_sol) else r["ordered_factors"]
-            else:
-                item["ordered_factors"] = bool(grade2 and req_sol)
+            item["ordered_factors"] = bool(grade2 and req_sol)
         cleaned_rules.append(item)
+
+    rule_by_id = {r["rule_id"]: r for r in cleaned_rules}
+
+    # ---- Step 2: Concurrent per-question deep solving for open_question rules ----
+    open_tasks: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    for q in questions:
+        q_fids = {f["field_id"] for f in q.get("fields", [])}
+        q_open = [r for r in cleaned_rules if r["kind"] == "open_question" and (set(r["field_ids"]) & q_fids)]
+        if q_open:
+            open_tasks.append((q, q_open))
+
+    if open_tasks:
+        with ThreadPoolExecutor(max_workers=min(max_solve_workers, len(open_tasks))) as pool:
+            futs = [
+                pool.submit(
+                    _solve_single_open_question,
+                    client,
+                    question=q,
+                    q_rules=qr,
+                    image_path=image_path,
+                    full_image_bytes=upload_bytes,
+                    grade2=grade2,
+                    enable_thinking=enable_thinking,
+                )
+                for q, qr in open_tasks
+            ]
+            for fut in as_completed(futs):
+                sols, usage, qid = fut.result()
+                all_usages.append(usage)
+                step_logs.append(
+                    {"step": f"solve:{qid}", "latency_ms": usage.latency_ms, "tokens": usage.total_tokens}
+                )
+                for rid, sol in sols.items():
+                    if rid in rule_by_id and isinstance(sol, dict):
+                        basis = str(sol.get("basis", "")).strip()
+                        if basis:
+                            rule_by_id[rid]["basis"] = basis
+                        if "requires_solution" in sol:
+                            req_sol = bool(sol["requires_solution"])
+                            rule_by_id[rid]["requires_solution"] = req_sol
+                            rule_by_id[rid]["ordered_factors"] = bool(grade2 and req_sol)
+                        elif "ordered_factors" in sol and not grade2:
+                            rule_by_id[rid]["ordered_factors"] = bool(sol["ordered_factors"])
+
+    # ---- Step 3: Text-only curriculum tagging (fast, no image) ----
+    need_tagging = [r for r in cleaned_rules if not r["knowledge_ids"] or not r["competency_ids"]]
+    if need_tagging:
+        tag_items = []
+        for q in questions:
+            q_fids = {f["field_id"] for f in q.get("fields", [])}
+            for r in need_tagging:
+                if set(r["field_ids"]) & q_fids:
+                    sub_lbls = [
+                        field_by_id[fid].get("question_text") or field_by_id[fid].get("prompt_label", "")
+                        for fid in r["field_ids"]
+                        if fid in field_by_id
+                    ]
+                    tag_items.append(
+                        {
+                            "rule_id": r["rule_id"],
+                            "question_title": q.get("title", ""),
+                            "item_text": " / ".join(x for x in sub_lbls if x),
+                            "basis": r.get("basis", "")[:120],
+                        }
+                    )
+        tag_user = (
+            "请为以下题目规则匹配最准确的知识点和核心素养 ID：\n"
+            f"{json.dumps(tag_items, ensure_ascii=False, indent=2)}\n\n"
+            f"{cat.prompt_summary()}"
+        )
+        resp3 = client.call_json(
+            system_prompt=TAGGING_SYSTEM_PROMPT,
+            user_text=tag_user,
+            image_bytes=None,
+            enable_thinking=False,
+            reasoning_effort="low",
+            temperature=0.0,
+            max_tokens=2048,
+        )
+        all_usages.append(resp3.usage)
+        step_logs.append({"step": "tagging", "latency_ms": resp3.usage.latency_ms, "tokens": resp3.usage.total_tokens})
+        raw_tags = resp3.parsed_json.get("tags")
+        if not isinstance(raw_tags, dict):
+            raw_tags = resp3.parsed_json if isinstance(resp3.parsed_json, dict) else {}
+        for rid, tdata in raw_tags.items():
+            if rid in rule_by_id and isinstance(tdata, dict):
+                kps = [k for k in tdata.get("knowledge_ids", []) if k in cat.knowledge]
+                comps = [c for c in tdata.get("competency_ids", []) if c in cat.competencies]
+                if kps:
+                    rule_by_id[rid]["knowledge_ids"] = kps
+                if comps:
+                    rule_by_id[rid]["competency_ids"] = comps
 
     answer_key: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
@@ -196,12 +467,13 @@ def draft_answer_key_from_blank_page(
         "rules": cleaned_rules,
         "draft_meta": {
             "created_at": datetime.now(timezone.utc).isoformat(),
-            "model": resp.model,
+            "model": resp1.model,
             "prompt_version": DRAFTER_PROMPT_VERSION,
             "source_image": image_path.name,
             "source_sha256": source_sha256,
-            "input_sha256": resp.input_sha256,
-            "usage": asdict(resp.usage),
+            "input_sha256": resp1.input_sha256,
+            "usage": _sum_usages(all_usages),
+            "steps": step_logs,
         },
     }
     errors = validate_answer_key(answer_key, catalog=cat)
