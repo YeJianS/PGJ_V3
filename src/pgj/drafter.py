@@ -39,12 +39,14 @@ STRUCTURE_SYSTEM_PROMPT = (
     "用于系统裁剪原题配图（不参与判分）。无插图则省略。\n"
     "   - 为每个学生作答空分配唯一空号（如 q1_f1, q1_f2...），必须提供：\n"
     "     * prompt_label：简短纯文字题面（不含答案，如“9×4=”、“( )×9=54”）；\n"
-    "     * display_template：原版式填空模板，用 {{slot}} 标记填空框位置（如“9×4={{slot}}”、“({{slot}})×9=54”）；\n"
+    "     * display_template：原版式填空模板，用 {{slot}} 标记填空框位置（如“9×4={{slot}}”、“({{slot}})×9=54”）；"
+    "【硬性要求】每个单空 field 的 display_template 只能包含 1 个 {{slot}}！若一句话里有两个空（如“铅笔长( )厘米，橡皮长( )厘米”），必须拆分为两个独立的短模板（如“（1）铅笔长({{slot}})厘米”与“橡皮长({{slot}})厘米”），严禁把整句含两个空重复填进两个 field！\n"
     "     * question_text：若是应用题/解答题或带独立小问文字，填写该小问的完整原题文字。\n"
     "3. 判法 kind 仅允许三种：\n"
     "   - integer：单格填写整数（口算、括号填数、填空数字），给出整数 expected 和简短 basis。\n"
     "   - choice：单格填写固定文字/符号/乘法口诀/选项，给出 accepted 数组和简短 basis。\n"
     "   - open_question：需要列式解答的应用题、看图解答题或开放填空，先给出简短占位 basis 和布尔值 requires_solution（深度解答将在下一步单独完成）。\n"
+    "   - 【硬性要求】每一条 integer 或 choice 规则的 field_ids 必须严格只有 1 个空号！严禁把多个空合并进同一条 integer 或 choice 规则（例如 4 个勾选括号必须拆成 4 条独立 choice 规则，应画√的 accepted 写 [\"√\",\"✓\"]，不应画√应留空的 accepted 写 []；图形的 3 条边长必须拆成 3 条独立 integer 规则）。\n"
     "4. 仅输出合法 JSON，顶层结构严格为：\n"
     "{\n"
     "  \"questions\": [{\"question_id\": \"q1\", \"title\": \"...\", \"stem\": \"...\", \"layout_cols\": 3, "
@@ -335,35 +337,41 @@ def draft_answer_key_from_blank_page(
     for idx, r in enumerate(raw_rules, start=1):
         kind = r.get("kind", "open_question")
         fids = [str(f) for f in r.get("field_ids", [])]
-        item: dict[str, Any] = {
-            "rule_id": str(r.get("rule_id") or f"r{idx}"),
-            "field_ids": fids,
-            "kind": kind,
-            "basis": str(r.get("basis", "")),
-            "knowledge_ids": [k for k in r.get("knowledge_ids", []) if k in cat.knowledge],
-            "competency_ids": [c for c in r.get("competency_ids", []) if c in cat.competencies],
-        }
-        if kind == "integer":
-            exp = r.get("expected")
-            if isinstance(exp, str) and exp.strip().lstrip("+-").isdigit():
-                exp = int(exp.strip())
-            # Python arithmetic cross-check when display_template is a clean equation
-            if len(fids) == 1 and fids[0] in field_by_id:
-                dtpl = str(field_by_id[fids[0]].get("display_template", ""))
-                py_ans = verify_integer_slot_answer(dtpl)
-                if py_ans is not None:
-                    exp = py_ans
-            item["expected"] = exp
-        elif kind == "choice":
-            acc = r.get("accepted", [])
-            item["accepted"] = [str(x) for x in acc] if isinstance(acc, list) else [str(acc)]
-            if "known" in r and isinstance(r["known"], list):
-                item["known"] = [str(x) for x in r["known"]]
-        elif kind == "open_question":
-            req_sol = bool(r.get("requires_solution", True))
-            item["requires_solution"] = req_sol
-            item["ordered_factors"] = bool(grade2 and req_sol)
-        cleaned_rules.append(item)
+        base_rid = str(r.get("rule_id") or f"r{idx}")
+        # Structural safeguard: integer and choice rules MUST have exactly 1 field_id each.
+        # If the model bundled multiple slots into one integer/choice rule, split them deterministically.
+        split_groups = [[fid] for fid in fids] if (kind in ("integer", "choice") and len(fids) > 1) else [fids]
+        for sub_i, sub_fids in enumerate(split_groups, start=1):
+            rid = f"{base_rid}_{sub_i}" if len(split_groups) > 1 else base_rid
+            item: dict[str, Any] = {
+                "rule_id": rid,
+                "field_ids": sub_fids,
+                "kind": kind,
+                "basis": str(r.get("basis", "")),
+                "knowledge_ids": [k for k in r.get("knowledge_ids", []) if k in cat.knowledge],
+                "competency_ids": [c for c in r.get("competency_ids", []) if c in cat.competencies],
+            }
+            if kind == "integer":
+                exp = r.get("expected")
+                if isinstance(exp, str) and exp.strip().lstrip("+-").isdigit():
+                    exp = int(exp.strip())
+                # Python arithmetic cross-check when display_template is a clean equation
+                if len(sub_fids) == 1 and sub_fids[0] in field_by_id:
+                    dtpl = str(field_by_id[sub_fids[0]].get("display_template", ""))
+                    py_ans = verify_integer_slot_answer(dtpl)
+                    if py_ans is not None:
+                        exp = py_ans
+                item["expected"] = exp
+            elif kind == "choice":
+                acc = r.get("accepted", [])
+                item["accepted"] = [str(x) for x in acc] if isinstance(acc, list) else [str(acc)]
+                if "known" in r and isinstance(r["known"], list):
+                    item["known"] = [str(x) for x in r["known"]]
+            elif kind == "open_question":
+                req_sol = bool(r.get("requires_solution", True))
+                item["requires_solution"] = req_sol
+                item["ordered_factors"] = bool(grade2 and req_sol)
+            cleaned_rules.append(item)
 
     rule_by_id = {r["rule_id"]: r for r in cleaned_rules}
 

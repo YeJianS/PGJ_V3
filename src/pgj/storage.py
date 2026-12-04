@@ -6,12 +6,43 @@ import contextlib
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import sqlite3
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+# Statuses that appear in the teacher's actionable "待处理照片" inbox badge
+ACTIONABLE_CAPTURE_STATUSES = (
+    "unknown_class",
+    "unknown_student",
+    "unknown_page",
+    "awaiting_answer_key",
+    "failed",
+)
+
+DEFAULT_WORKBOOKS = [
+    ("WB-G2A-2025", "二年级上册数学课堂作业本", 2, "curriculum-g2a.json", ""),
+]
+UNASSIGNED_WORKBOOK_ID = "__UNASSIGNED__"
+
+
+def _normalize_class_digits(label: str | None) -> str:
+    if not label:
+        return ""
+    s = str(label).strip()
+    digits = "".join(re.findall(r"\d+", s))
+    return digits or s.lower()
+
+
+def _normalize_seat_no(raw: str) -> str:
+    """Pad single-digit numeric student numbers to 2 digits (e.g. '1' -> '01')."""
+    s = str(raw).strip()
+    if s.isdigit() and len(s) < 2:
+        return s.zfill(2)
+    return s
 
 
 def _utc_now() -> str:
@@ -155,8 +186,67 @@ class PGJStore:
                     reviewed_at TEXT NOT NULL,
                     PRIMARY KEY (submission_id, field_id)
                 );
+                CREATE TABLE IF NOT EXISTS workbooks (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    grade INTEGER NOT NULL DEFAULT 2,
+                    curriculum_file TEXT NOT NULL DEFAULT 'curriculum-g2a.json',
+                    prefix_tag TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS class_workbooks (
+                    class_id TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+                    workbook_id TEXT NOT NULL REFERENCES workbooks(id) ON DELETE CASCADE,
+                    is_default INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (class_id, workbook_id)
+                );
+                CREATE TABLE IF NOT EXISTS capture_pages (
+                    id TEXT PRIMARY KEY,
+                    event_id TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    teacher_id TEXT NOT NULL,
+                    class_id TEXT,
+                    workbook_id TEXT,
+                    page INTEGER,
+                    student_id TEXT,
+                    photo_sha256 TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    detected_class TEXT,
+                    detected_student_no TEXT,
+                    detected_prefix TEXT,
+                    has_blue_star INTEGER NOT NULL DEFAULT 0,
+                    force_unmarked INTEGER NOT NULL DEFAULT 0,
+                    error_message TEXT NOT NULL DEFAULT '',
+                    submission_id TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
+            self._ensure_columns(conn)
+            # Only seed default workbook when table is completely empty (never resurrect deleted workbooks)
+            wb_cnt = int(conn.execute("SELECT COUNT(*) FROM workbooks").fetchone()[0])
+            if wb_cnt == 0:
+                now = _utc_now()
+                for wb_id, name, grade, cur_file, prefix in DEFAULT_WORKBOOKS:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO workbooks(id, name, grade, curriculum_file, prefix_tag, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (wb_id, name, grade, cur_file, prefix, now),
+                    )
+
+    @staticmethod
+    def _ensure_columns(conn: sqlite3.Connection) -> None:
+        migrations = [
+            ("teachers", "enabled", "INTEGER NOT NULL DEFAULT 1"),
+            ("device_tokens", "allowed_class_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("device_tokens", "last_seen_at", "TEXT"),
+            ("device_tokens", "upload_count", "INTEGER NOT NULL DEFAULT 0"),
+        ]
+        for table, col, ddl in migrations:
+            existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            if col not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
     # --- Teachers & Sessions ---
     def create_teacher(
@@ -180,7 +270,7 @@ class PGJStore:
     def authenticate_teacher(self, username: str, password: str) -> dict[str, Any] | None:
         with self._conn() as conn:
             row = conn.execute("SELECT * FROM teachers WHERE username = ?", (username,)).fetchone()
-        if not row or not verify_password(password, row["password_hash"]):
+        if not row or not int(row["enabled"]) or not verify_password(password, row["password_hash"]):
             return None
         return {
             "id": row["id"],
@@ -203,11 +293,11 @@ class PGJStore:
             return None
         with self._conn() as conn:
             row = conn.execute(
-                "SELECT t.id, t.username, t.display_name, t.is_admin "
+                "SELECT t.id, t.username, t.display_name, t.is_admin, t.enabled "
                 "FROM sessions s JOIN teachers t ON s.teacher_id = t.id WHERE s.token = ?",
                 (token,),
             ).fetchone()
-        if not row:
+        if not row or not int(row["enabled"]):
             return None
         return {
             "id": row["id"],
@@ -239,10 +329,11 @@ class PGJStore:
         return {"id": class_id, "teacher_id": teacher_id, "name": name, "workbook_id": workbook_id}
 
     def add_student(self, *, student_id: str, class_id: str, seat_no: str, name: str) -> None:
+        norm_seat = _normalize_seat_no(seat_no)
         with self._conn() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO students(id, class_id, seat_no, name, active) VALUES (?, ?, ?, ?, 1)",
-                (student_id, class_id, seat_no, name),
+                (student_id, class_id, norm_seat, name.strip()),
             )
 
     def list_classes_for_teacher(self, teacher_id: str) -> list[dict[str, Any]]:
@@ -253,14 +344,81 @@ class PGJStore:
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def issue_device_token(self, *, device_id: str, teacher_id: str, class_id: str, raw_token: str | None = None) -> str:
+    def update_class(
+        self,
+        class_id: str,
+        *,
+        actor_teacher_id: str,
+        is_admin: bool,
+        name: str | None = None,
+        owner_teacher_id: str | None = None,
+    ) -> dict[str, Any]:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT id, teacher_id, name, workbook_id FROM classes WHERE id = ?",
+                (class_id,),
+            ).fetchone()
+            if not row or (not is_admin and row["teacher_id"] != actor_teacher_id):
+                raise KeyError(class_id)
+            new_name = name.strip() if name is not None else str(row["name"])
+            if not new_name:
+                raise ValueError("班级名称不能为空")
+            new_owner = (
+                owner_teacher_id.strip()
+                if (is_admin and owner_teacher_id and owner_teacher_id.strip())
+                else str(row["teacher_id"])
+            )
+            dup = conn.execute(
+                "SELECT id FROM classes WHERE teacher_id = ? AND name = ? AND id != ?",
+                (new_owner, new_name, class_id),
+            ).fetchone()
+            if dup:
+                raise ValueError(f"目标教师名下已存在同名班级「{new_name}」")
+            conn.execute(
+                "UPDATE classes SET name = ?, teacher_id = ? WHERE id = ?",
+                (new_name, new_owner, class_id),
+            )
+            if new_owner != str(row["teacher_id"]):
+                conn.execute("UPDATE submissions SET teacher_id = ? WHERE class_id = ?", (new_owner, class_id))
+                conn.execute("UPDATE capture_pages SET teacher_id = ? WHERE class_id = ?", (new_owner, class_id))
+        return {"id": class_id, "teacher_id": new_owner, "name": new_name, "workbook_id": row["workbook_id"]}
+
+    def list_all_classes(self) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT id, teacher_id, name, workbook_id, created_at FROM classes ORDER BY name"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_class(self, class_id: str, *, teacher_id: str, is_admin: bool = False) -> bool:
+        """Delete a class (and its roster/device bindings via cascade; preserves historical submissions)."""
+        with self._conn() as conn:
+            if is_admin:
+                cur = conn.execute("DELETE FROM classes WHERE id = ?", (class_id,))
+            else:
+                cur = conn.execute(
+                    "DELETE FROM classes WHERE id = ? AND teacher_id = ?",
+                    (class_id, teacher_id),
+                )
+            return cur.rowcount == 1
+
+    def issue_device_token(
+        self,
+        *,
+        device_id: str,
+        teacher_id: str,
+        class_id: str,
+        raw_token: str | None = None,
+        allowed_class_ids: list[str] | None = None,
+    ) -> str:
         token = raw_token or secrets.token_urlsafe(32)
         token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        allowed = list(dict.fromkeys([class_id, *(allowed_class_ids or [])]))
         with self._conn() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO device_tokens(token_hash, device_id, teacher_id, class_id, revoked, created_at) "
-                "VALUES (?, ?, ?, ?, 0, ?)",
-                (token_hash, device_id, teacher_id, class_id, _utc_now()),
+                "INSERT OR REPLACE INTO device_tokens(token_hash, device_id, teacher_id, class_id, "
+                "allowed_class_ids_json, revoked, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
+                (token_hash, device_id, teacher_id, class_id, json.dumps(allowed), _utc_now()),
             )
         return token
 
@@ -268,12 +426,32 @@ class PGJStore:
         if not raw_token:
             return None
         token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+        now = _utc_now()
         with self._conn() as conn:
             row = conn.execute(
-                "SELECT device_id, teacher_id, class_id FROM device_tokens WHERE token_hash = ? AND revoked = 0",
+                "SELECT device_id, teacher_id, class_id, allowed_class_ids_json "
+                "FROM device_tokens WHERE token_hash = ? AND revoked = 0",
                 (token_hash,),
             ).fetchone()
-        return dict(row) if row else None
+            if not row:
+                return None
+            conn.execute(
+                "UPDATE device_tokens SET last_seen_at = ? WHERE token_hash = ?",
+                (now, token_hash),
+            )
+        try:
+            allowed = json.loads(row["allowed_class_ids_json"] or "[]")
+        except Exception:
+            allowed = []
+        if row["class_id"] not in allowed:
+            allowed = [row["class_id"], *allowed]
+        return {
+            "token_hash": token_hash,
+            "device_id": row["device_id"],
+            "teacher_id": row["teacher_id"],
+            "class_id": row["class_id"],
+            "allowed_class_ids": allowed,
+        }
 
     def get_class_roster(self, class_id: str) -> dict[str, Any]:
         with self._conn() as conn:
@@ -341,6 +519,77 @@ class PGJStore:
                     "FROM answer_keys ORDER BY workbook_id, page"
                 ).fetchall()
         return [dict(r) for r in rows]
+
+    def delete_answer_key(self, workbook_id: str, page: int) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "DELETE FROM answer_keys WHERE workbook_id = ? AND page = ?",
+                (workbook_id, int(page)),
+            )
+            return cur.rowcount == 1
+
+    def reassign_answer_key(
+        self,
+        *,
+        old_workbook_id: str,
+        page: int,
+        target_workbook_id: str,
+        target_page: int | None = None,
+    ) -> dict[str, Any]:
+        """Move an answer key page to another workbook (or UNASSIGNED_WORKBOOK_ID) without losing its content."""
+        new_wb = target_workbook_id.strip() or UNASSIGNED_WORKBOOK_ID
+        new_pg = int(target_page) if target_page is not None else int(page)
+        if new_wb == old_workbook_id and new_pg == int(page):
+            ak = self.get_answer_key(old_workbook_id, page)
+            if not ak:
+                raise KeyError((old_workbook_id, page))
+            return ak
+
+        now = _utc_now()
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM answer_keys WHERE workbook_id = ? AND page = ?",
+                (old_workbook_id, int(page)),
+            ).fetchone()
+            if not row:
+                raise KeyError((old_workbook_id, page))
+            conflict = conn.execute(
+                "SELECT 1 FROM answer_keys WHERE workbook_id = ? AND page = ?",
+                (new_wb, new_pg),
+            ).fetchone()
+            if conflict:
+                raise ValueError(f"目标作业本（{new_wb}）已存在第 {new_pg} 页，请先处理冲突页")
+
+            ak = json.loads(row["data_json"])
+            ak["workbook_id"] = new_wb
+            ak["page"] = new_pg
+            conn.execute(
+                "UPDATE answer_keys SET workbook_id = ?, page = ?, data_json = ?, updated_at = ? "
+                "WHERE workbook_id = ? AND page = ?",
+                (new_wb, new_pg, json.dumps(ak, ensure_ascii=False), now, old_workbook_id, int(page)),
+            )
+            # Keep existing submissions & capture_pages linked to the reassigned answer key
+            sub_rows = conn.execute(
+                "SELECT id, run_json FROM submissions WHERE workbook_id = ? AND page = ?",
+                (old_workbook_id, int(page)),
+            ).fetchall()
+            for sr in sub_rows:
+                try:
+                    rj = json.loads(sr["run_json"])
+                    rj["workbook_id"] = new_wb
+                    rj["page"] = new_pg
+                    new_rj = json.dumps(rj, ensure_ascii=False)
+                except Exception:
+                    new_rj = sr["run_json"]
+                conn.execute(
+                    "UPDATE submissions SET workbook_id = ?, page = ?, run_json = ? WHERE id = ?",
+                    (new_wb, new_pg, new_rj, sr["id"]),
+                )
+            conn.execute(
+                "UPDATE capture_pages SET workbook_id = ?, page = ? WHERE workbook_id = ? AND page = ?",
+                (new_wb, new_pg, old_workbook_id, int(page)),
+            )
+        return ak
 
     # --- Photos & Capture Events (idempotent) ---
     def store_photo_bytes(self, raw: bytes) -> tuple[str, Path]:
@@ -606,3 +855,588 @@ class PGJStore:
             "reviewed_by": reviewed_by,
             "reviewed_at": now,
         }
+
+    # --- Workbooks & Class Bindings ---
+    def list_workbooks(self) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT id, name, grade, curriculum_file, prefix_tag, created_at "
+                "FROM workbooks ORDER BY grade, created_at"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def upsert_workbook(
+        self,
+        *,
+        workbook_id: str,
+        name: str,
+        grade: int = 2,
+        curriculum_file: str = "curriculum-g2a.json",
+        prefix_tag: str = "",
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT INTO workbooks(id, name, grade, curriculum_file, prefix_tag, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET name=excluded.name, grade=excluded.grade, "
+                "curriculum_file=excluded.curriculum_file, prefix_tag=excluded.prefix_tag",
+                (workbook_id.strip(), name.strip(), int(grade), curriculum_file.strip(), prefix_tag.strip(), now),
+            )
+        return {
+            "id": workbook_id.strip(),
+            "name": name.strip(),
+            "grade": int(grade),
+            "curriculum_file": curriculum_file.strip(),
+            "prefix_tag": prefix_tag.strip(),
+        }
+
+    def delete_workbook(self, workbook_id: str) -> dict[str, Any]:
+        """Delete a workbook directory entry while preserving its answer-key pages as unassigned standalone pages."""
+        with self._conn() as conn:
+            total = int(conn.execute("SELECT COUNT(*) FROM workbooks").fetchone()[0])
+            if total <= 1:
+                raise ValueError("系统至少需要保留 1 册作业本")
+            in_use = conn.execute(
+                "SELECT 1 FROM classes WHERE workbook_id = ? LIMIT 1",
+                (workbook_id,),
+            ).fetchone()
+            if in_use:
+                raise ValueError("该作业本正被班级设为默认作业本，请先为班级切换其他默认作业本后再删除")
+
+            # Detach pages into UNASSIGNED_WORKBOOK_ID instead of deleting or orphaning them
+            rows = conn.execute(
+                "SELECT page, data_json FROM answer_keys WHERE workbook_id = ? ORDER BY page",
+                (workbook_id,),
+            ).fetchall()
+            detached = 0
+            now = _utc_now()
+            for r in rows:
+                pg = int(r["page"])
+                target_pg = pg
+                while conn.execute(
+                    "SELECT 1 FROM answer_keys WHERE workbook_id = ? AND page = ?",
+                    (UNASSIGNED_WORKBOOK_ID, target_pg),
+                ).fetchone():
+                    target_pg += 1000
+                ak = json.loads(r["data_json"])
+                ak["workbook_id"] = UNASSIGNED_WORKBOOK_ID
+                ak["page"] = target_pg
+                conn.execute(
+                    "UPDATE answer_keys SET workbook_id = ?, page = ?, data_json = ?, updated_at = ? "
+                    "WHERE workbook_id = ? AND page = ?",
+                    (UNASSIGNED_WORKBOOK_ID, target_pg, json.dumps(ak, ensure_ascii=False), now, workbook_id, pg),
+                )
+                detached += 1
+
+            cur = conn.execute("DELETE FROM workbooks WHERE id = ?", (workbook_id,))
+            return {"deleted": cur.rowcount == 1, "detached_pages": detached}
+
+    def get_class_workbooks(self, class_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT w.id, w.name, w.grade, w.curriculum_file, w.prefix_tag, cw.is_default "
+                "FROM class_workbooks cw JOIN workbooks w ON cw.workbook_id = w.id "
+                "WHERE cw.class_id = ? ORDER BY cw.is_default DESC, w.name",
+                (class_id,),
+            ).fetchall()
+            if rows:
+                return [dict(r) for r in rows]
+            # Fallback to classes.workbook_id for existing classes created before class_workbooks
+            cls = conn.execute("SELECT workbook_id FROM classes WHERE id = ?", (class_id,)).fetchone()
+            wb_id = str(cls["workbook_id"]) if cls else "WB-G2A-2025"
+            wb = conn.execute(
+                "SELECT id, name, grade, curriculum_file, prefix_tag FROM workbooks WHERE id = ?",
+                (wb_id,),
+            ).fetchone()
+            if wb:
+                d = dict(wb)
+                d["is_default"] = 1
+                return [d]
+        return []
+
+    def set_class_workbooks(
+        self,
+        class_id: str,
+        workbook_ids: list[str],
+        *,
+        default_workbook_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clean_ids = list(dict.fromkeys([w.strip() for w in workbook_ids if w.strip()]))
+        if not clean_ids:
+            clean_ids = ["WB-G2A-2025"]
+        default_id = default_workbook_id if default_workbook_id in clean_ids else clean_ids[0]
+        with self._conn() as conn:
+            conn.execute("DELETE FROM class_workbooks WHERE class_id = ?", (class_id,))
+            for wid in clean_ids:
+                conn.execute(
+                    "INSERT INTO class_workbooks(class_id, workbook_id, is_default) VALUES (?, ?, ?)",
+                    (class_id, wid, 1 if wid == default_id else 0),
+                )
+            conn.execute("UPDATE classes SET workbook_id = ? WHERE id = ?", (default_id, class_id))
+        return self.get_class_workbooks(class_id)
+
+    def resolve_workbook_for_class(self, class_id: str, detected_prefix: str | None) -> str:
+        """Resolve workbook by handwritten prefix tag (e.g. '经典'), defaulting to class default workbook."""
+        wbs = self.get_class_workbooks(class_id)
+        if not wbs:
+            return self.get_class_workbook_id(class_id)
+        if detected_prefix:
+            pref = detected_prefix.strip()
+            for wb in wbs:
+                tag = str(wb.get("prefix_tag") or "").strip()
+                if tag and (tag in pref or pref in tag):
+                    return str(wb["id"])
+        for wb in wbs:
+            if wb.get("is_default"):
+                return str(wb["id"])
+        return str(wbs[0]["id"])
+
+    # --- Admin: Teachers & Roster Management ---
+    def list_teachers(self) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT id, username, display_name, is_admin, enabled, created_at FROM teachers ORDER BY created_at"
+            ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "username": r["username"],
+                "display_name": r["display_name"],
+                "is_admin": bool(r["is_admin"]),
+                "enabled": bool(r["enabled"]),
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
+
+    def set_teacher_enabled(self, teacher_id: str, enabled: bool) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE teachers SET enabled = ? WHERE id = ?",
+                (1 if enabled else 0, teacher_id),
+            )
+            if not enabled:
+                conn.execute("DELETE FROM sessions WHERE teacher_id = ?", (teacher_id,))
+            return cur.rowcount == 1
+
+    def reset_teacher_password(self, teacher_id: str, new_password: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE teachers SET password_hash = ? WHERE id = ?",
+                (hash_password(new_password), teacher_id),
+            )
+            conn.execute("DELETE FROM sessions WHERE teacher_id = ?", (teacher_id,))
+            return cur.rowcount == 1
+
+    def list_students_for_class(self, class_id: str, *, include_inactive: bool = True) -> list[dict[str, Any]]:
+        q = "SELECT id, class_id, seat_no, name, active FROM students WHERE class_id = ?"
+        if not include_inactive:
+            q += " AND active = 1"
+        q += " ORDER BY active DESC, seat_no, id"
+        with self._conn() as conn:
+            rows = conn.execute(q, (class_id,)).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "class_id": r["class_id"],
+                "seat_no": r["seat_no"],
+                "name": r["name"],
+                "active": bool(r["active"]),
+            }
+            for r in rows
+        ]
+
+    def bulk_import_students(self, class_id: str, rows: list[tuple[str, str]]) -> dict[str, Any]:
+        """Import (seat_no, name) pairs preserving leading zeros; skip exact duplicates, reject seat conflicts."""
+        existing = self.list_students_for_class(class_id, include_inactive=True)
+        by_seat = {_normalize_seat_no(s["seat_no"]): s for s in existing}
+        conflicts: list[str] = []
+        to_insert: list[tuple[str, str]] = []
+        skipped = 0
+        seen_in_batch: set[str] = set()
+
+        for raw_seat, raw_name in rows:
+            seat = _normalize_seat_no(raw_seat)
+            name = str(raw_name).strip()
+            if not seat or not name:
+                continue
+            if seat in seen_in_batch:
+                conflicts.append(f"导入清单内学号重复：{seat}")
+                continue
+            seen_in_batch.add(seat)
+            if seat in by_seat:
+                cur = by_seat[seat]
+                if cur["name"].strip() == name and cur["active"]:
+                    skipped += 1
+                    continue
+                conflicts.append(f"学号 {seat} 冲突（已有：{cur['name']}，状态：{'在册' if cur['active'] else '已移出'}）")
+                continue
+            to_insert.append((seat, name))
+
+        if conflicts:
+            return {"added": 0, "skipped": skipped, "conflicts": conflicts}
+
+        with self._conn() as conn:
+            for seat, name in to_insert:
+                sid = f"stu-{secrets.token_hex(6)}"
+                conn.execute(
+                    "INSERT INTO students(id, class_id, seat_no, name, active) VALUES (?, ?, ?, ?, 1)",
+                    (sid, class_id, seat, name),
+                )
+        return {"added": len(to_insert), "skipped": skipped, "conflicts": []}
+
+    def update_student(
+        self, student_id: str, *, teacher_id: str, seat_no: str, name: str, is_admin: bool = False
+    ) -> dict[str, Any]:
+        seat = _normalize_seat_no(seat_no)
+        nm = name.strip()
+        if not seat or not nm:
+            raise ValueError("学号和姓名不能为空")
+        with self._conn() as conn:
+            if is_admin:
+                row = conn.execute(
+                    "SELECT id, class_id FROM students WHERE id = ?", (student_id,)
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT s.id, s.class_id FROM students s JOIN classes c ON s.class_id = c.id "
+                    "WHERE s.id = ? AND c.teacher_id = ?",
+                    (student_id, teacher_id),
+                ).fetchone()
+            if not row:
+                raise KeyError(student_id)
+            dup = conn.execute(
+                "SELECT id FROM students WHERE class_id = ? AND seat_no = ? AND id != ?",
+                (row["class_id"], seat, student_id),
+            ).fetchone()
+            if dup:
+                raise ValueError(f"同班已存在学号 {seat}")
+            conn.execute("UPDATE students SET seat_no = ?, name = ? WHERE id = ?", (seat, nm, student_id))
+        return {"id": student_id, "class_id": row["class_id"], "seat_no": seat, "name": nm}
+
+    def set_student_active(
+        self, student_id: str, *, teacher_id: str, active: bool, is_admin: bool = False
+    ) -> dict[str, Any]:
+        """Deactivate (or restore) student; never hard-delete if student has submission history."""
+        with self._conn() as conn:
+            if is_admin:
+                row = conn.execute(
+                    "SELECT id, class_id, seat_no, name FROM students WHERE id = ?", (student_id,)
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT s.id, s.class_id, s.seat_no, s.name FROM students s JOIN classes c ON s.class_id = c.id "
+                    "WHERE s.id = ? AND c.teacher_id = ?",
+                    (student_id, teacher_id),
+                ).fetchone()
+            if not row:
+                raise KeyError(student_id)
+            if not active:
+                has_sub = conn.execute(
+                    "SELECT 1 FROM submissions WHERE student_id = ? LIMIT 1", (student_id,)
+                ).fetchone()
+                if has_sub:
+                    conn.execute("UPDATE students SET active = 0 WHERE id = ?", (student_id,))
+                    return {"id": student_id, "action": "archived", "active": False}
+                conn.execute("DELETE FROM students WHERE id = ?", (student_id,))
+                return {"id": student_id, "action": "deleted", "active": False}
+            conn.execute("UPDATE students SET active = 1 WHERE id = ?", (student_id,))
+            return {"id": student_id, "action": "restored", "active": True}
+
+    # --- Devices (Multi-class & Heartbeat) ---
+    def list_devices_for_teacher(self, teacher_id: str, *, is_admin: bool = False) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            if is_admin:
+                rows = conn.execute(
+                    "SELECT device_id, class_id, allowed_class_ids_json, revoked, last_seen_at, upload_count, created_at "
+                    "FROM device_tokens ORDER BY revoked ASC, created_at DESC"
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT device_id, class_id, allowed_class_ids_json, revoked, last_seen_at, upload_count, created_at "
+                    "FROM device_tokens WHERE teacher_id = ? ORDER BY revoked ASC, created_at DESC",
+                    (teacher_id,),
+                ).fetchall()
+        out = []
+        for r in rows:
+            try:
+                allowed = json.loads(r["allowed_class_ids_json"] or "[]")
+            except Exception:
+                allowed = []
+            if r["class_id"] not in allowed:
+                allowed = [r["class_id"], *allowed]
+            out.append(
+                {
+                    "device_id": r["device_id"],
+                    "class_id": r["class_id"],
+                    "allowed_class_ids": allowed,
+                    "revoked": bool(r["revoked"]),
+                    "last_seen_at": r["last_seen_at"],
+                    "upload_count": int(r["upload_count"] or 0),
+                    "created_at": r["created_at"],
+                }
+            )
+        return out
+
+    def update_device_classes(
+        self,
+        device_id: str,
+        *,
+        teacher_id: str,
+        class_id: str,
+        allowed_class_ids: list[str],
+        is_admin: bool = False,
+    ) -> dict[str, Any]:
+        allowed = list(dict.fromkeys([class_id, *(allowed_class_ids or [])]))
+        with self._conn() as conn:
+            if is_admin:
+                cur = conn.execute(
+                    "UPDATE device_tokens SET class_id = ?, allowed_class_ids_json = ? "
+                    "WHERE device_id = ? AND revoked = 0",
+                    (class_id, json.dumps(allowed), device_id),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE device_tokens SET class_id = ?, allowed_class_ids_json = ? "
+                    "WHERE device_id = ? AND teacher_id = ? AND revoked = 0",
+                    (class_id, json.dumps(allowed), device_id, teacher_id),
+                )
+            if cur.rowcount == 0:
+                raise KeyError(device_id)
+        return {"device_id": device_id, "class_id": class_id, "allowed_class_ids": allowed}
+
+    def revoke_device(self, device_id: str, *, teacher_id: str, is_admin: bool = False) -> bool:
+        with self._conn() as conn:
+            if is_admin:
+                cur = conn.execute(
+                    "UPDATE device_tokens SET revoked = 1 WHERE device_id = ? AND revoked = 0",
+                    (device_id,),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE device_tokens SET revoked = 1 WHERE device_id = ? AND teacher_id = ? AND revoked = 0",
+                    (device_id, teacher_id),
+                )
+            return cur.rowcount > 0
+
+    def increment_device_upload(self, device_id: str, teacher_id: str) -> None:
+        now = _utc_now()
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE device_tokens SET upload_count = COALESCE(upload_count, 0) + 1, last_seen_at = ? "
+                "WHERE device_id = ? AND teacher_id = ? AND revoked = 0",
+                (now, device_id, teacher_id),
+            )
+
+    def get_device_allowed_classes(self, device_id: str, teacher_id: str, fallback_class_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT class_id, allowed_class_ids_json FROM device_tokens "
+                "WHERE device_id = ? AND teacher_id = ? AND revoked = 0 LIMIT 1",
+                (device_id, teacher_id),
+            ).fetchone()
+            allowed = [fallback_class_id]
+            if row:
+                try:
+                    parsed = json.loads(row["allowed_class_ids_json"] or "[]")
+                except Exception:
+                    parsed = []
+                allowed = list(dict.fromkeys([row["class_id"], *parsed]))
+            placeholders = ",".join("?" for _ in allowed)
+            cls_rows = conn.execute(
+                f"SELECT id, name, teacher_id, workbook_id FROM classes WHERE id IN ({placeholders})",
+                allowed,
+            ).fetchall()
+        return [dict(r) for r in cls_rows]
+
+    def match_class_label(self, allowed_classes: list[dict[str, Any]], detected_class: str | None) -> str | None:
+        """Match handwritten class_label (e.g. '205', '二(5)') strictly within device's allowed classes."""
+        if not allowed_classes:
+            return None
+        if not detected_class:
+            # Single-class device: directly use that class; multi-class device: never guess across classes
+            return str(allowed_classes[0]["id"]) if len(allowed_classes) == 1 else None
+        target = _normalize_class_digits(detected_class)
+        matches = [
+            str(c["id"])
+            for c in allowed_classes
+            if _normalize_class_digits(c["name"]) == target or str(c["name"]).strip() == detected_class.strip()
+        ]
+        return matches[0] if len(matches) == 1 else None
+
+    # --- Per-page Capture Inbox (capture_pages) ---
+    def upsert_capture_page(
+        self,
+        *,
+        page_id: str,
+        event_id: str,
+        position: int,
+        teacher_id: str,
+        class_id: str | None,
+        workbook_id: str | None,
+        page: int | None,
+        student_id: str | None,
+        photo_sha256: str,
+        status: str,
+        detected_class: str | None = None,
+        detected_student_no: str | None = None,
+        detected_prefix: str | None = None,
+        has_blue_star: bool = False,
+        force_unmarked: bool = False,
+        error_message: str = "",
+        submission_id: str | None = None,
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT INTO capture_pages(id, event_id, position, teacher_id, class_id, workbook_id, page, "
+                "student_id, photo_sha256, status, detected_class, detected_student_no, detected_prefix, "
+                "has_blue_star, force_unmarked, error_message, submission_id, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET class_id=excluded.class_id, workbook_id=excluded.workbook_id, "
+                "page=excluded.page, student_id=excluded.student_id, status=excluded.status, "
+                "detected_class=excluded.detected_class, detected_student_no=excluded.detected_student_no, "
+                "detected_prefix=excluded.detected_prefix, has_blue_star=excluded.has_blue_star, "
+                "force_unmarked=excluded.force_unmarked, error_message=excluded.error_message, "
+                "submission_id=excluded.submission_id, updated_at=excluded.updated_at",
+                (
+                    page_id,
+                    event_id,
+                    position,
+                    teacher_id,
+                    class_id,
+                    workbook_id,
+                    page,
+                    student_id,
+                    photo_sha256,
+                    status,
+                    detected_class,
+                    detected_student_no,
+                    detected_prefix,
+                    1 if has_blue_star else 0,
+                    1 if force_unmarked else 0,
+                    error_message,
+                    submission_id,
+                    now,
+                    now,
+                ),
+            )
+        return {"id": page_id, "status": status, "updated_at": now}
+
+    def list_capture_pages(
+        self,
+        teacher_id: str,
+        *,
+        status_filter: str = "actionable",
+    ) -> dict[str, Any]:
+        with self._conn() as conn:
+            counts_rows = conn.execute(
+                "SELECT status, COUNT(*) as cnt FROM capture_pages WHERE teacher_id = ? GROUP BY status",
+                (teacher_id,),
+            ).fetchall()
+            counts = {r["status"]: int(r["cnt"]) for r in counts_rows}
+            actionable_count = sum(counts.get(st, 0) for st in ACTIONABLE_CAPTURE_STATUSES)
+
+            if status_filter == "actionable":
+                placeholders = ",".join("?" for _ in ACTIONABLE_CAPTURE_STATUSES)
+                rows = conn.execute(
+                    f"SELECT * FROM capture_pages WHERE teacher_id = ? AND status IN ({placeholders}) "
+                    "ORDER BY updated_at DESC LIMIT 200",
+                    [teacher_id, *ACTIONABLE_CAPTURE_STATUSES],
+                ).fetchall()
+            elif status_filter == "all":
+                rows = conn.execute(
+                    "SELECT * FROM capture_pages WHERE teacher_id = ? ORDER BY updated_at DESC LIMIT 200",
+                    (teacher_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM capture_pages WHERE teacher_id = ? AND status = ? "
+                    "ORDER BY updated_at DESC LIMIT 200",
+                    (teacher_id, status_filter),
+                ).fetchall()
+        items = []
+        for r in rows:
+            d = dict(r)
+            d["has_blue_star"] = bool(d["has_blue_star"])
+            d["force_unmarked"] = bool(d["force_unmarked"])
+            items.append(d)
+        return {"actionable_count": actionable_count, "counts": counts, "items": items}
+
+    def get_capture_page(self, page_id: str, *, teacher_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM capture_pages WHERE id = ? AND teacher_id = ?",
+                (page_id, teacher_id),
+            ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["has_blue_star"] = bool(d["has_blue_star"])
+        d["force_unmarked"] = bool(d["force_unmarked"])
+        return d
+
+    def resolve_capture_page(
+        self,
+        page_id: str,
+        *,
+        teacher_id: str,
+        class_id: str | None = None,
+        student_id: str | None = None,
+        workbook_id: str | None = None,
+        page: int | None = None,
+        force_unmarked: bool | None = None,
+    ) -> dict[str, Any] | None:
+        cur = self.get_capture_page(page_id, teacher_id=teacher_id)
+        if not cur:
+            return None
+        new_cls = class_id if class_id is not None else cur["class_id"]
+        new_stu = student_id if student_id is not None else cur["student_id"]
+        new_wb = workbook_id if workbook_id is not None else cur["workbook_id"]
+        new_pg = page if page is not None else cur["page"]
+        new_force = force_unmarked if force_unmarked is not None else cur["force_unmarked"]
+        now = _utc_now()
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE capture_pages SET class_id=?, student_id=?, workbook_id=?, page=?, "
+                "force_unmarked=?, status='requeued', error_message='', updated_at=? "
+                "WHERE id=? AND teacher_id=?",
+                (new_cls, new_stu, new_wb, new_pg, 1 if new_force else 0, now, page_id, teacher_id),
+            )
+        return self.get_capture_page(page_id, teacher_id=teacher_id)
+
+    def discard_capture_page(self, page_id: str, *, teacher_id: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE capture_pages SET status='discarded', updated_at=? WHERE id=? AND teacher_id=?",
+                (_utc_now(), page_id, teacher_id),
+            )
+            return cur.rowcount == 1
+
+    def requeue_awaiting_answer_key(self, workbook_id: str, page: int, *, teacher_id: str) -> int:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE capture_pages SET status='requeued', error_message='', updated_at=? "
+                "WHERE teacher_id=? AND workbook_id=? AND page=? AND status='awaiting_answer_key'",
+                (_utc_now(), teacher_id, workbook_id, int(page)),
+            )
+            return cur.rowcount
+
+    def claim_next_requeued_capture_page(self) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM capture_pages WHERE status = 'requeued' ORDER BY updated_at ASC LIMIT 1"
+            ).fetchone()
+            if not row:
+                return None
+            cur = conn.execute(
+                "UPDATE capture_pages SET status = 'processing', updated_at = ? WHERE id = ? AND status = 'requeued'",
+                (_utc_now(), row["id"]),
+            )
+            if cur.rowcount != 1:
+                return None
+        d = dict(row)
+        d["has_blue_star"] = bool(d["has_blue_star"])
+        d["force_unmarked"] = bool(d["force_unmarked"])
+        return d

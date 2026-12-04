@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 from collections import Counter, defaultdict
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -16,7 +17,7 @@ from pydantic import BaseModel, Field
 from .answer_key import CurriculumCatalog, render_teacher_review_markdown, validate_answer_key
 from .drafter import draft_answer_key_from_blank_page, materialize_question_figures
 from .service import build_exception_list
-from .storage import PGJStore
+from .storage import PGJStore, UNASSIGNED_WORKBOOK_ID
 from .visual_audit import locate_question_and_exceptions, render_highlighted_question_crop
 from .vlm import VLMClient
 from .worker import GradingWorker
@@ -28,6 +29,11 @@ UI_HTML_PATH = Path(__file__).parent / "ui.html"
 class LoginBody(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=128)
+
+
+class ChangePasswordBody(BaseModel):
+    old_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=6, max_length=64)
 
 
 class CaptureEventBody(BaseModel):
@@ -57,6 +63,81 @@ class BatchOverrideBody(BaseModel):
 class AnswerKeyApproveBody(BaseModel):
     answer_key: dict[str, Any]
     approve: bool = False
+
+
+class ReassignAnswerKeyBody(BaseModel):
+    workbook_id: str = "WB-G2A-2025"
+    target_workbook_id: str = UNASSIGNED_WORKBOOK_ID
+    target_page: int | None = None
+
+
+class ResolveCapturePageBody(BaseModel):
+    class_id: str | None = None
+    student_id: str | None = None
+    workbook_id: str | None = None
+    page: int | None = None
+    force_unmarked: bool | None = None
+
+
+class RequeuePageBody(BaseModel):
+    workbook_id: str = "WB-G2A-2025"
+    page: int
+
+
+class WorkbookBody(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=120)
+    grade: int = Field(default=2, ge=1, le=9)
+    curriculum_file: str = "curriculum-g2a.json"
+    prefix_tag: str = Field(default="", max_length=32)
+
+
+class ClassWorkbooksBody(BaseModel):
+    workbook_ids: list[str]
+    default_workbook_id: str | None = None
+
+
+class StudentImportBody(BaseModel):
+    text: str = ""
+    rows: list[list[str]] = Field(default_factory=list)
+
+
+class StudentUpdateBody(BaseModel):
+    seat_no: str = Field(min_length=1, max_length=32)
+    name: str = Field(min_length=1, max_length=64)
+
+
+class DeviceCreateBody(BaseModel):
+    device_id: str = Field(min_length=1, max_length=64)
+    class_id: str = Field(min_length=1, max_length=64)
+    allowed_class_ids: list[str] = Field(default_factory=list)
+
+
+class DeviceUpdateClassesBody(BaseModel):
+    class_id: str = Field(min_length=1, max_length=64)
+    allowed_class_ids: list[str] = Field(default_factory=list)
+
+
+class AdminCreateTeacherBody(BaseModel):
+    username: str = Field(min_length=2, max_length=64)
+    display_name: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=6, max_length=64)
+    is_admin: bool = False
+
+
+class AdminResetPasswordBody(BaseModel):
+    password: str = Field(min_length=6, max_length=64)
+
+
+class AdminCreateClassBody(BaseModel):
+    teacher_id: str | None = None
+    name: str = Field(min_length=1, max_length=64)
+    workbook_id: str = "WB-G2A-2025"
+
+
+class RenameClassBody(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    teacher_id: str | None = None
 
 
 def _effective_runs_with_overrides(subs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -90,6 +171,57 @@ def create_app(
         if vlm_client_factory is not None:
             return vlm_client_factory()
         return VLMClient()
+
+    drafting_lock = threading.Lock()
+    drafting_jobs: dict[tuple[str, int], dict[str, Any]] = {}
+
+    def _run_background_draft(workbook_id: str, page: int, blank_sha: str, saved_path: Path) -> None:
+        from datetime import datetime, timezone as _tz
+
+        started_at = datetime.now(_tz.utc).isoformat()
+        with drafting_lock:
+            drafting_jobs[(workbook_id, page)] = {
+                "workbook_id": workbook_id,
+                "page": page,
+                "status": "drafting",
+                "started_at": started_at,
+                "error": "",
+            }
+        try:
+            wbs = {w["id"]: w for w in store.list_workbooks()}
+            wb_meta = wbs.get(workbook_id, {})
+            cur_file = str(wb_meta.get("curriculum_file") or "curriculum-g2a.json")
+            cat = CurriculumCatalog.load(cur_file)
+            drafter_vlm = vlm_client_factory() if vlm_client_factory else VLMClient.for_drafter()
+            ak, errors = draft_answer_key_from_blank_page(
+                drafter_vlm, saved_path, page=page, workbook_id=workbook_id, catalog=cat
+            )
+            if wb_meta.get("grade"):
+                ak["grade"] = int(wb_meta["grade"])
+            ak["blank_photo_sha256"] = str(blank_sha)
+            materialize_question_figures(saved_path, ak, store)
+            ak["status"] = "draft"
+            store.save_answer_key(ak, approved_by=None)
+            with drafting_lock:
+                drafting_jobs[(workbook_id, page)] = {
+                    "workbook_id": workbook_id,
+                    "page": page,
+                    "status": "done",
+                    "started_at": started_at,
+                    "finished_at": datetime.now(_tz.utc).isoformat(),
+                    "validation_errors": errors,
+                    "error": "",
+                }
+        except Exception as exc:
+            with drafting_lock:
+                drafting_jobs[(workbook_id, page)] = {
+                    "workbook_id": workbook_id,
+                    "page": page,
+                    "status": "failed",
+                    "started_at": started_at,
+                    "finished_at": datetime.now(_tz.utc).isoformat(),
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
 
     worker = GradingWorker(store, get_vlm)
 
@@ -157,6 +289,14 @@ def create_app(
     def me(request: Request) -> dict[str, Any]:
         return {"teacher": require_teacher(request)}
 
+    @app.post("/api/auth/change-password")
+    def change_password(body: ChangePasswordBody, request: Request) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        if not store.authenticate_teacher(teacher["username"], body.old_password):
+            raise HTTPException(status_code=400, detail="原密码不正确")
+        store.reset_teacher_password(teacher["id"], body.new_password)
+        return {"ok": True}
+
     # --- Legacy Collector Compatible Routes (/api/capture-device/*) ---
     @app.get("/api/capture-device/roster")
     def device_roster(request: Request) -> list[dict[str, Any]]:
@@ -182,6 +322,7 @@ def create_app(
             page_bytes_list=page_bytes,
         )
         if not res["duplicate"]:
+            store.increment_device_upload(grant["device_id"], grant["teacher_id"])
             worker.wake()
         return res
 
@@ -219,10 +360,40 @@ def create_app(
         return {"ok": True}
 
     # --- Teacher: Classes & Summary ---
+    def _visible_classes(teacher: dict[str, Any]) -> list[dict[str, Any]]:
+        if teacher.get("is_admin"):
+            return store.list_all_classes()
+        return store.list_classes_for_teacher(teacher["id"])
+
     @app.get("/api/classes")
     def list_classes(request: Request) -> dict[str, Any]:
         teacher = require_teacher(request)
-        return {"classes": store.list_classes_for_teacher(teacher["id"])}
+        return {"classes": _visible_classes(teacher)}
+
+    @app.patch("/api/classes/{class_id}")
+    def rename_class(class_id: str, body: RenameClassBody, request: Request) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        try:
+            cls = store.update_class(
+                class_id,
+                actor_teacher_id=teacher["id"],
+                is_admin=bool(teacher.get("is_admin")),
+                name=body.name,
+                owner_teacher_id=body.teacher_id,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="班级不存在或无权操作") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"class": cls}
+
+    @app.delete("/api/classes/{class_id}")
+    def delete_class(class_id: str, request: Request) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        ok = store.delete_class(class_id, teacher_id=teacher["id"], is_admin=bool(teacher.get("is_admin")))
+        if not ok:
+            raise HTTPException(status_code=404, detail="班级不存在或无权操作")
+        return {"ok": True, "id": class_id}
 
     @app.get("/api/classes/{class_id}/summary")
     def class_summary(class_id: str, request: Request, page: int | None = None) -> dict[str, Any]:
@@ -455,7 +626,20 @@ def create_app(
     @app.get("/api/answer-keys")
     def list_answer_keys(request: Request, workbook_id: str | None = None) -> dict[str, Any]:
         require_teacher(request)
-        return {"answer_keys": store.list_answer_keys(workbook_id=workbook_id)}
+        unassigned = store.list_answer_keys(workbook_id=UNASSIGNED_WORKBOOK_ID)
+        with drafting_lock:
+            active_jobs = [
+                dict(v)
+                for v in drafting_jobs.values()
+                if workbook_id is None or v["workbook_id"] == workbook_id
+            ]
+        return {
+            "answer_keys": store.list_answer_keys(workbook_id=workbook_id),
+            "workbooks": store.list_workbooks(),
+            "unassigned_workbook_id": UNASSIGNED_WORKBOOK_ID,
+            "unassigned_count": len(unassigned),
+            "drafting_jobs": active_jobs,
+        }
 
     @app.get("/api/answer-keys/{page}")
     def get_answer_key(page: int, request: Request, workbook_id: str = "WB-G2A-2025") -> dict[str, Any]:
@@ -501,6 +685,30 @@ def create_app(
             raise HTTPException(status_code=404, detail="原题配图不存在")
         return Response(p.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
+    @app.get("/api/queue/status")
+    def queue_status(request: Request) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        with drafting_lock:
+            d_jobs = sorted(
+                (dict(v) for v in drafting_jobs.values()),
+                key=lambda x: x.get("started_at", ""),
+                reverse=True,
+            )[:20]
+        cp_data = store.list_capture_pages(teacher["id"], status_filter="actionable")
+        counts = cp_data.get("counts", {})
+        return {
+            "drafting_jobs": d_jobs,
+            "drafting_running": sum(1 for j in d_jobs if j.get("status") == "drafting"),
+            "grading_queue": {
+                "requeued": counts.get("requeued", 0),
+                "processing": counts.get("processing", 0),
+                "graded": counts.get("graded", 0),
+                "actionable": cp_data.get("actionable_count", 0),
+                "archived_marked": counts.get("archived_marked", 0),
+                "skipped_blank": counts.get("skipped_blank", 0),
+            },
+        }
+
     @app.post("/api/answer-keys/draft")
     async def draft_answer_key(
         request: Request,
@@ -513,31 +721,53 @@ def create_app(
         if not raw:
             raise HTTPException(status_code=422, detail="上传文件为空")
         blank_sha, saved_path = store.store_photo_bytes(raw)
-        cat = CurriculumCatalog.load("curriculum-g2a.json")
-        drafter_vlm = vlm_client_factory() if vlm_client_factory else VLMClient.for_drafter()
-        ak, errors = draft_answer_key_from_blank_page(
-            drafter_vlm, saved_path, page=page, workbook_id=workbook_id, catalog=cat
+        # Ensure placeholder draft record exists with blank_photo_sha256 immediately
+        existing = store.get_answer_key(workbook_id, page)
+        if not existing:
+            from .answer_key import SCHEMA_VERSION as _AK_SCHEMA
+
+            store.save_answer_key(
+                {
+                    "schema": _AK_SCHEMA,
+                    "workbook_id": workbook_id,
+                    "page": int(page),
+                    "status": "draft",
+                    "blank_photo_sha256": blank_sha,
+                    "questions": [],
+                    "rules": [],
+                },
+                approved_by=None,
+            )
+        else:
+            existing["blank_photo_sha256"] = blank_sha
+            store.save_answer_key(existing, approved_by=None)
+
+        key = (workbook_id, int(page))
+        with drafting_lock:
+            cur = drafting_jobs.get(key)
+            if cur and cur.get("status") == "drafting":
+                return {"status": "drafting", "workbook_id": workbook_id, "page": int(page), "already_running": True}
+            drafting_jobs[key] = {"workbook_id": workbook_id, "page": int(page), "status": "drafting"}
+        t = threading.Thread(
+            target=_run_background_draft,
+            args=(workbook_id, int(page), str(blank_sha), saved_path),
+            daemon=True,
         )
-        ak["blank_photo_sha256"] = blank_sha
-        materialize_question_figures(saved_path, ak, store)
-        # Always saved as draft; teacher must explicitly review and approve
-        ak["status"] = "draft"
-        store.save_answer_key(ak, approved_by=None)
-        return {
-            "answer_key": ak,
-            "validation_errors": errors,
-            "review_markdown": render_teacher_review_markdown(ak, catalog=cat),
-        }
+        t.start()
+        return {"status": "drafting", "workbook_id": workbook_id, "page": int(page)}
 
     @app.put("/api/answer-keys/{page}")
     def update_or_approve_answer_key(
         page: int,
         body: AnswerKeyApproveBody,
         request: Request,
+        workbook_id: str | None = None,
     ) -> dict[str, Any]:
         teacher = require_teacher(request)
         ak = dict(body.answer_key)
         ak["page"] = page
+        if workbook_id:
+            ak["workbook_id"] = workbook_id
         ak["status"] = "teacher_approved" if body.approve else "draft"
         cat = CurriculumCatalog.load("curriculum-g2a.json")
         errors = validate_answer_key(ak, catalog=cat)
@@ -545,6 +775,68 @@ def create_app(
             raise HTTPException(status_code=422, detail={"validation_errors": errors})
         store.save_answer_key(ak, approved_by=teacher["username"] if body.approve else None)
         return {"answer_key": ak, "status": ak["status"]}
+
+    @app.delete("/api/answer-keys/{page}")
+    def delete_answer_key(
+        page: int,
+        request: Request,
+        workbook_id: str = "WB-G2A-2025",
+    ) -> dict[str, Any]:
+        require_teacher(request)
+        ok = store.delete_answer_key(workbook_id, page)
+        if not ok:
+            raise HTTPException(status_code=404, detail="该作业页不存在")
+        return {"ok": True, "workbook_id": workbook_id, "page": page}
+
+    @app.post("/api/answer-keys/{page}/draft-from-blank")
+    def draft_answer_key_from_existing_blank(
+        page: int,
+        request: Request,
+        workbook_id: str = "WB-G2A-2025",
+    ) -> dict[str, Any]:
+        require_teacher(request)
+        existing = store.get_answer_key(workbook_id, page)
+        if not existing:
+            raise HTTPException(status_code=404, detail="该作业页不存在")
+        blank_sha = existing.get("blank_photo_sha256") or existing.get("draft_meta", {}).get("source_sha256")
+        if not blank_sha:
+            raise HTTPException(status_code=422, detail="该作业页未关联空白原页图")
+        saved_path = store.photo_path(str(blank_sha))
+        if not saved_path.is_file():
+            raise HTTPException(status_code=404, detail="空白原页图文件缺失")
+        key = (workbook_id, int(page))
+        with drafting_lock:
+            cur = drafting_jobs.get(key)
+            if cur and cur.get("status") == "drafting":
+                return {"status": "drafting", "workbook_id": workbook_id, "page": page, "already_running": True}
+            drafting_jobs[key] = {"workbook_id": workbook_id, "page": int(page), "status": "drafting"}
+        t = threading.Thread(
+            target=_run_background_draft,
+            args=(workbook_id, int(page), str(blank_sha), saved_path),
+            daemon=True,
+        )
+        t.start()
+        return {"status": "drafting", "workbook_id": workbook_id, "page": int(page)}
+
+    @app.post("/api/answer-keys/{page}/reassign")
+    def reassign_answer_key(
+        page: int,
+        body: ReassignAnswerKeyBody,
+        request: Request,
+    ) -> dict[str, Any]:
+        require_teacher(request)
+        try:
+            ak = store.reassign_answer_key(
+                old_workbook_id=body.workbook_id,
+                page=page,
+                target_workbook_id=body.target_workbook_id,
+                target_page=body.target_page,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="原作业页不存在") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"answer_key": ak}
 
     # --- Teacher: Centralized Exception Review (Grouped by page -> question -> field order) ---
     @app.get("/api/review/exceptions")
@@ -812,5 +1104,319 @@ def create_app(
             teacher_note=body.note,
             reviewed_by=teacher["username"],
         )
+
+    # --- Teacher: Capture Exception Inbox (Unrecognized / Awaiting Answer Key / Archived) ---
+    @app.get("/api/capture-pages")
+    def list_capture_pages(request: Request, status: str = "actionable") -> dict[str, Any]:
+        teacher = require_teacher(request)
+        data = store.list_capture_pages(teacher["id"], status_filter=status)
+        classes = store.list_classes_for_teacher(teacher["id"])
+        students_by_class = {
+            c["id"]: store.list_students_for_class(c["id"], include_inactive=False) for c in classes
+        }
+        workbooks = store.list_workbooks()
+        for it in data["items"]:
+            it["photo_url"] = f"/api/capture-pages/{it['id']}/photo"
+        return {
+            **data,
+            "classes": classes,
+            "students_by_class": students_by_class,
+            "workbooks": workbooks,
+        }
+
+    @app.get("/api/capture-pages/{page_id}/photo")
+    def capture_page_photo(page_id: str, request: Request) -> Response:
+        teacher = require_teacher(request)
+        cp = store.get_capture_page(page_id, teacher_id=teacher["id"])
+        if not cp:
+            raise HTTPException(status_code=404, detail="采集记录不存在")
+        p = store.photo_path(cp["photo_sha256"])
+        if not p.is_file():
+            raise HTTPException(status_code=404, detail="原图文件缺失")
+        return Response(p.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.post("/api/capture-pages/{page_id}/resolve")
+    def resolve_capture_page(
+        page_id: str,
+        body: ResolveCapturePageBody,
+        request: Request,
+    ) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        if body.class_id is not None:
+            allowed_cls = {c["id"] for c in store.list_classes_for_teacher(teacher["id"])}
+            if body.class_id not in allowed_cls:
+                raise HTTPException(status_code=403, detail="无权指定该班级")
+        updated = store.resolve_capture_page(
+            page_id,
+            teacher_id=teacher["id"],
+            class_id=body.class_id,
+            student_id=body.student_id,
+            workbook_id=body.workbook_id,
+            page=body.page,
+            force_unmarked=body.force_unmarked,
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="采集记录不存在")
+        worker.wake()
+        return {"item": updated}
+
+    @app.post("/api/capture-pages/{page_id}/discard")
+    def discard_capture_page(page_id: str, request: Request) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        ok = store.discard_capture_page(page_id, teacher_id=teacher["id"])
+        if not ok:
+            raise HTTPException(status_code=404, detail="采集记录不存在")
+        return {"ok": True}
+
+    @app.post("/api/capture-pages/requeue-page")
+    def requeue_awaiting_page(body: RequeuePageBody, request: Request) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        cnt = store.requeue_awaiting_answer_key(body.workbook_id, body.page, teacher_id=teacher["id"])
+        if cnt > 0:
+            worker.wake()
+        return {"requeued": cnt}
+
+    # --- Management: Workbooks, Roster, Devices, Admin Accounts ---
+    def require_admin(request: Request) -> dict[str, Any]:
+        t = require_teacher(request)
+        if not t.get("is_admin"):
+            raise HTTPException(status_code=403, detail="仅管理员可操作")
+        return t
+
+    @app.get("/api/workbooks")
+    def list_workbooks(request: Request) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        classes = _visible_classes(teacher)
+        class_bindings = {c["id"]: store.get_class_workbooks(c["id"]) for c in classes}
+        return {"workbooks": store.list_workbooks(), "classes": classes, "class_bindings": class_bindings}
+
+    @app.post("/api/workbooks")
+    def upsert_workbook(body: WorkbookBody, request: Request) -> dict[str, Any]:
+        require_admin(request)
+        wb = store.upsert_workbook(
+            workbook_id=body.id,
+            name=body.name,
+            grade=body.grade,
+            curriculum_file=body.curriculum_file,
+            prefix_tag=body.prefix_tag,
+        )
+        return {"workbook": wb}
+
+    @app.delete("/api/workbooks/{workbook_id}")
+    def delete_workbook(workbook_id: str, request: Request) -> dict[str, Any]:
+        require_admin(request)
+        try:
+            res = store.delete_workbook(workbook_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if not res["deleted"]:
+            raise HTTPException(status_code=404, detail="作业本不存在")
+        return {"ok": True, "id": workbook_id, "detached_pages": res["detached_pages"]}
+
+    @app.put("/api/classes/{class_id}/workbooks")
+    def set_class_workbooks(class_id: str, body: ClassWorkbooksBody, request: Request) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        allowed = {c["id"] for c in _visible_classes(teacher)}
+        if class_id not in allowed:
+            raise HTTPException(status_code=403, detail="无权管理该班级")
+        bindings = store.set_class_workbooks(
+            class_id, body.workbook_ids, default_workbook_id=body.default_workbook_id
+        )
+        return {"class_id": class_id, "workbooks": bindings}
+
+    @app.get("/api/classes/{class_id}/students")
+    def list_class_students(class_id: str, request: Request) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        allowed = {c["id"] for c in _visible_classes(teacher)}
+        if class_id not in allowed:
+            raise HTTPException(status_code=403, detail="无权查看该班级名单")
+        return {"class_id": class_id, "students": store.list_students_for_class(class_id, include_inactive=True)}
+
+    @app.post("/api/classes/{class_id}/students/import")
+    def import_class_students(class_id: str, body: StudentImportBody, request: Request) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        allowed = {c["id"] for c in _visible_classes(teacher)}
+        if class_id not in allowed:
+            raise HTTPException(status_code=403, detail="无权导入该班级名单")
+        parsed_rows: list[tuple[str, str]] = []
+        if body.rows:
+            for r in body.rows:
+                if len(r) >= 2:
+                    parsed_rows.append((str(r[0]), str(r[1])))
+        elif body.text.strip():
+            for line in body.text.strip().splitlines():
+                s = line.strip()
+                if not s:
+                    continue
+                if "\t" in s:
+                    parts = [p.strip() for p in s.split("\t") if p.strip()]
+                elif "," in s:
+                    parts = [p.strip() for p in s.split(",") if p.strip()]
+                elif "，" in s:
+                    parts = [p.strip() for p in s.split("，") if p.strip()]
+                else:
+                    parts = s.split()
+                if len(parts) < 2:
+                    continue
+                if parts[0] in ("学号", "座号", "编号") and parts[1] in ("姓名", "名字"):
+                    continue
+                parsed_rows.append((parts[0], parts[1]))
+        result = store.bulk_import_students(class_id, parsed_rows)
+        if result["conflicts"]:
+            raise HTTPException(status_code=409, detail={"conflicts": result["conflicts"]})
+        return result
+
+    @app.patch("/api/students/{student_id}")
+    def update_student(student_id: str, body: StudentUpdateBody, request: Request) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        try:
+            return store.update_student(
+                student_id,
+                teacher_id=teacher["id"],
+                seat_no=body.seat_no,
+                name=body.name,
+                is_admin=bool(teacher.get("is_admin")),
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="学生不存在") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/students/{student_id}/archive")
+    def archive_student(student_id: str, request: Request) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        try:
+            return store.set_student_active(
+                student_id, teacher_id=teacher["id"], active=False, is_admin=bool(teacher.get("is_admin"))
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="学生不存在") from exc
+
+    @app.post("/api/students/{student_id}/restore")
+    def restore_student(student_id: str, request: Request) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        try:
+            return store.set_student_active(
+                student_id, teacher_id=teacher["id"], active=True, is_admin=bool(teacher.get("is_admin"))
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="学生不存在") from exc
+
+    @app.get("/api/devices")
+    def list_devices(request: Request) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        return {
+            "devices": store.list_devices_for_teacher(teacher["id"], is_admin=bool(teacher.get("is_admin"))),
+            "classes": _visible_classes(teacher),
+        }
+
+    @app.post("/api/devices")
+    def create_device_token(body: DeviceCreateBody, request: Request) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        allowed_own = {c["id"] for c in _visible_classes(teacher)}
+        if body.class_id not in allowed_own:
+            raise HTTPException(status_code=403, detail="无权为该班级签发设备")
+        extra = [cid for cid in body.allowed_class_ids if cid in allowed_own]
+        raw_token = store.issue_device_token(
+            device_id=body.device_id.strip(),
+            teacher_id=teacher["id"],
+            class_id=body.class_id,
+            allowed_class_ids=extra,
+        )
+        return {
+            "device_id": body.device_id.strip(),
+            "class_id": body.class_id,
+            "allowed_class_ids": list(dict.fromkeys([body.class_id, *extra])),
+            "token": raw_token,
+        }
+
+    @app.patch("/api/devices/{device_id}/classes")
+    def update_device_classes(device_id: str, body: DeviceUpdateClassesBody, request: Request) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        allowed_own = {c["id"] for c in _visible_classes(teacher)}
+        if body.class_id not in allowed_own:
+            raise HTTPException(status_code=403, detail="无权绑定该班级")
+        extra = [cid for cid in body.allowed_class_ids if cid in allowed_own]
+        try:
+            return store.update_device_classes(
+                device_id,
+                teacher_id=teacher["id"],
+                class_id=body.class_id,
+                allowed_class_ids=extra,
+                is_admin=bool(teacher.get("is_admin")),
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="设备不存在或已吊销") from exc
+
+    @app.post("/api/devices/{device_id}/revoke")
+    def revoke_device(device_id: str, request: Request) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        ok = store.revoke_device(device_id, teacher_id=teacher["id"], is_admin=bool(teacher.get("is_admin")))
+        if not ok:
+            raise HTTPException(status_code=404, detail="设备不存在或已吊销")
+        return {"ok": True}
+
+    @app.get("/api/admin/teachers")
+    def admin_list_teachers(request: Request) -> dict[str, Any]:
+        require_admin(request)
+        return {"teachers": store.list_teachers()}
+
+    @app.post("/api/admin/teachers")
+    def admin_create_teacher(body: AdminCreateTeacherBody, request: Request) -> dict[str, Any]:
+        require_admin(request)
+        import secrets as _sec
+
+        tid = f"t-{_sec.token_hex(6)}"
+        try:
+            t = store.create_teacher(
+                teacher_id=tid,
+                username=body.username.strip(),
+                display_name=body.display_name.strip(),
+                password=body.password,
+                is_admin=body.is_admin,
+            )
+            return {"teacher": t}
+        except Exception as exc:
+            raise HTTPException(status_code=409, detail=f"创建失败（账号可能已存在）：{exc}") from exc
+
+    @app.post("/api/admin/teachers/{teacher_id}/toggle")
+    def admin_toggle_teacher(teacher_id: str, request: Request) -> dict[str, Any]:
+        admin = require_admin(request)
+        if teacher_id == admin["id"]:
+            raise HTTPException(status_code=400, detail="不能停用当前登录的管理员账号")
+        teachers = {t["id"]: t for t in store.list_teachers()}
+        if teacher_id not in teachers:
+            raise HTTPException(status_code=404, detail="教师不存在")
+        new_state = not teachers[teacher_id]["enabled"]
+        store.set_teacher_enabled(teacher_id, new_state)
+        return {"teacher_id": teacher_id, "enabled": new_state}
+
+    @app.post("/api/admin/teachers/{teacher_id}/reset-password")
+    def admin_reset_password(
+        teacher_id: str,
+        body: AdminResetPasswordBody,
+        request: Request,
+    ) -> dict[str, Any]:
+        require_admin(request)
+        ok = store.reset_teacher_password(teacher_id, body.password)
+        if not ok:
+            raise HTTPException(status_code=404, detail="教师不存在")
+        return {"ok": True}
+
+    @app.post("/api/admin/classes")
+    def admin_create_class(body: AdminCreateClassBody, request: Request) -> dict[str, Any]:
+        admin = require_admin(request)
+        import secrets as _sec
+
+        cid = f"cls-{_sec.token_hex(5)}"
+        owner_id = (body.teacher_id or "").strip() or admin["id"]
+        cls = store.create_class(
+            class_id=cid,
+            teacher_id=owner_id,
+            name=body.name.strip(),
+            workbook_id=body.workbook_id,
+        )
+        store.set_class_workbooks(cid, [body.workbook_id], default_workbook_id=body.workbook_id)
+        return {"class": cls}
 
     return app

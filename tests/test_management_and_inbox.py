@@ -1,0 +1,309 @@
+"""Unit tests for capture exception inbox (silent D39/blue-star/blank, multi-class, prefix routing) and management APIs."""
+
+from __future__ import annotations
+
+import base64
+import io
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from pgj.answer_key import SCHEMA_VERSION
+from pgj.vlm import CallUsage, VLMResponse
+from pgj.web import create_app
+
+
+def _jpeg_bytes(color: tuple[int, int, int] = (245, 245, 240)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (200, 260), color).save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+class _ScriptedVLM:
+    def __init__(self, responses: list[dict[str, Any]]) -> None:
+        self._responses = list(responses)
+
+    def call_json(self, **kwargs: Any) -> VLMResponse:
+        payload = self._responses.pop(0)
+        return VLMResponse(
+            parsed_json=payload,
+            raw_text="{}",
+            usage=CallUsage(100, 30, 130, 50, 0.0001),
+            model="glm-5.3-flash",
+            input_sha256="a" * 64,
+        )
+
+
+def _approved_ak(workbook_id: str, page: int) -> dict[str, Any]:
+    return {
+        "schema": SCHEMA_VERSION,
+        "workbook_id": workbook_id,
+        "page": page,
+        "status": "teacher_approved",
+        "questions": [
+            {
+                "question_id": "q1",
+                "title": "1. 算一算",
+                "fields": [{"field_id": "q1_f1", "prompt_label": "9×4=", "slot_kind": "integer"}],
+            }
+        ],
+        "rules": [
+            {
+                "rule_id": "r1",
+                "field_ids": ["q1_f1"],
+                "kind": "integer",
+                "expected": 36,
+                "basis": "9×4=36",
+                "knowledge_ids": ["KP-U05-02"],
+                "competency_ids": ["COMP-04"],
+            }
+        ],
+    }
+
+
+class ManagementAndInboxTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.vlm = _ScriptedVLM([])
+        self.app = create_app(
+            data_dir=Path(self._tmp.name),
+            vlm_client_factory=lambda: self.vlm,
+        )
+        self.store = self.app.state.store
+        self.worker = self.app.state.worker
+        self.store.create_teacher(
+            teacher_id="admin1", username="admin", display_name="管理员", password="pw-admin", is_admin=True
+        )
+        self.store.create_class(class_id="c205", teacher_id="admin1", name="205班")
+        self.store.create_class(class_id="c206", teacher_id="admin1", name="206班")
+        self.store.add_student(student_id="s205-01", class_id="c205", seat_no="01", name="张一")
+        self.store.add_student(student_id="s206-05", class_id="c206", seat_no="05", name="李五")
+        self.client = TestClient(self.app)
+        self.client.post("/api/auth/login", json={"username": "admin", "password": "pw-admin"})
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_silent_d39_blue_star_and_blank_plus_sibling_inheritance_and_prefix(self) -> None:
+        # Add second workbook 《经典练习》 with prefix_tag='经典' and bind both to 206班
+        r_wb = self.client.post(
+            "/api/workbooks",
+            json={
+                "id": "WB-G2A-JD",
+                "name": "经典练习二上",
+                "grade": 2,
+                "curriculum_file": "curriculum-g2a.json",
+                "prefix_tag": "经典",
+            },
+        )
+        self.assertEqual(r_wb.status_code, 200)
+        self.client.put(
+            "/api/classes/c206/workbooks",
+            json={"workbook_ids": ["WB-G2A-2025", "WB-G2A-JD"], "default_workbook_id": "WB-G2A-2025"},
+        )
+        self.store.save_answer_key(_approved_ak("WB-G2A-JD", 50), approved_by="admin")
+
+        # Issue multi-class device token authorized for both 205 and 206
+        dev = self.client.post(
+            "/api/devices",
+            json={"device_id": "n150-multi", "class_id": "c205", "allowed_class_ids": ["c206"]},
+        ).json()
+        headers = {"Authorization": f"Bearer {dev['token']}"}
+
+        # Spread 1: Left page = D39 already marked with blue star (writes class=206, seat=05),
+        #           Right page = new homework with handwritten prefix '经典' on P50 (no class/seat written -> inherits!)
+        self.vlm._responses = [
+            {
+                "page": 49,
+                "workbook_prefix": None,
+                "class_label": "206",
+                "student_number": "05",
+                "is_blank_unwritten": False,
+                "already_teacher_marked": True,
+                "has_blue_star": True,
+            },
+            {
+                "page": 50,
+                "workbook_prefix": "经典",
+                "class_label": None,
+                "student_number": None,
+                "is_blank_unwritten": False,
+                "already_teacher_marked": False,
+                "has_blue_star": False,
+            },
+            # Whole-page transcription for right page
+            {"fields": {"q1_f1": {"status": "written", "literal": "36"}}},
+        ]
+        p1 = base64.b64encode(_jpeg_bytes((240, 240, 240))).decode("ascii")
+        p2 = base64.b64encode(_jpeg_bytes((250, 250, 245))).decode("ascii")
+        up = self.client.post(
+            "/api/capture-device/events",
+            headers=headers,
+            json={"event_id": "evt-spread-1", "captured_at": "2026-12-04T09:00:00Z", "original": p1, "pages": [p1, p2]},
+        )
+        self.assertEqual(up.status_code, 200)
+        self.assertTrue(self.worker.process_one())
+
+        # Left page archived silently with blue_star=True; right page graded under WB-G2A-JD for s206-05!
+        inbox = self.client.get("/api/capture-pages?status=actionable").json()
+        self.assertEqual(inbox["actionable_count"], 0)
+        archived = self.client.get("/api/capture-pages?status=archived_marked").json()
+        self.assertEqual(len(archived["items"]), 1)
+        self.assertTrue(archived["items"][0]["has_blue_star"])
+        self.assertEqual(archived["items"][0]["student_id"], "s206-05")
+
+        sub = self.store.get_submission("evt-spread-1-p2", teacher_id="admin1")
+        self.assertIsNotNone(sub)
+        self.assertEqual(sub["class_id"], "c206")
+        self.assertEqual(sub["student_id"], "s206-05")
+        self.assertEqual(sub["workbook_id"], "WB-G2A-JD")
+        self.assertEqual(sub["run"]["records"]["q1_f1"]["verdict"], "correct")
+
+        # Spread 2: Blank unwritten page -> skipped_blank silently, never enters actionable inbox
+        self.vlm._responses = [
+            {
+                "page": 51,
+                "workbook_prefix": None,
+                "class_label": "206",
+                "student_number": "05",
+                "is_blank_unwritten": True,
+                "already_teacher_marked": False,
+                "has_blue_star": False,
+            }
+        ]
+        self.client.post(
+            "/api/capture-device/events",
+            headers=headers,
+            json={"event_id": "evt-blank-1", "captured_at": "2026-12-04T09:01:00Z", "original": p1, "pages": [p1]},
+        )
+        self.assertTrue(self.worker.process_one())
+        inbox2 = self.client.get("/api/capture-pages?status=actionable").json()
+        self.assertEqual(inbox2["actionable_count"], 0)
+        self.assertEqual(inbox2["counts"].get("skipped_blank"), 1)
+
+    def test_inbox_manual_resolve_and_management_apis(self) -> None:
+        # Multi-class device uploads page without class_label -> must NOT guess across classes -> unknown_class
+        dev = self.client.post(
+            "/api/devices",
+            json={"device_id": "n150-m2", "class_id": "c205", "allowed_class_ids": ["c206"]},
+        ).json()
+        headers = {"Authorization": f"Bearer {dev['token']}"}
+        self.store.save_answer_key(_approved_ak("WB-G2A-2025", 46), approved_by="admin")
+
+        self.vlm._responses = [
+            {
+                "page": 46,
+                "workbook_prefix": None,
+                "class_label": None,
+                "student_number": "01",
+                "is_blank_unwritten": False,
+                "already_teacher_marked": False,
+                "has_blue_star": False,
+            },
+            # After teacher resolves class + student, worker grades directly
+            {"fields": {"q1_f1": {"status": "written", "literal": "36"}}},
+        ]
+        p1 = base64.b64encode(_jpeg_bytes()).decode("ascii")
+        self.client.post(
+            "/api/capture-device/events",
+            headers=headers,
+            json={"event_id": "evt-unk-1", "captured_at": "2026-12-04T09:05:00Z", "original": p1, "pages": [p1]},
+        )
+        self.assertTrue(self.worker.process_one())
+
+        inbox = self.client.get("/api/capture-pages?status=actionable").json()
+        self.assertEqual(inbox["actionable_count"], 1)
+        self.assertEqual(inbox["items"][0]["status"], "unknown_class")
+        pid = inbox["items"][0]["id"]
+
+        # Teacher resolves in 1 click -> requeued -> worker grades
+        res = self.client.post(
+            f"/api/capture-pages/{pid}/resolve",
+            json={"class_id": "c205", "student_id": "s205-01", "workbook_id": "WB-G2A-2025", "page": 46},
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(self.worker.process_one())
+        inbox_after = self.client.get("/api/capture-pages?status=actionable").json()
+        self.assertEqual(inbox_after["actionable_count"], 0)
+        self.assertIsNotNone(self.store.get_submission(pid, teacher_id="admin1"))
+
+        # Roster bulk import, edit, archive & restore
+        imp = self.client.post(
+            "/api/classes/c205/students/import",
+            json={"text": "学号\t姓名\n02\t王二\n03\t赵三\n"},
+        )
+        self.assertEqual(imp.status_code, 200)
+        self.assertEqual(imp.json()["added"], 2)
+
+        # Conflict on duplicate seat with different name must return 409
+        bad_imp = self.client.post("/api/classes/c205/students/import", json={"text": "02\t重名冲突\n"})
+        self.assertEqual(bad_imp.status_code, 409)
+
+        # Admin create teacher, toggle disable, reset password, and device revoke
+        t_res = self.client.post(
+            "/api/admin/teachers",
+            json={"username": "t_new", "display_name": "新教师", "password": "secret123", "is_admin": False},
+        )
+        self.assertEqual(t_res.status_code, 200)
+        tid = t_res.json()["teacher"]["id"]
+        tog = self.client.post(f"/api/admin/teachers/{tid}/toggle")
+        self.assertFalse(tog.json()["enabled"])
+        self.assertIsNone(self.store.authenticate_teacher("t_new", "secret123"))
+
+        rev = self.client.post("/api/devices/n150-m2/revoke")
+        self.assertEqual(rev.status_code, 200)
+        self.assertEqual(self.client.get("/api/capture-device/roster", headers=headers).status_code, 401)
+
+        # Delete answer key page by workbook_id & page
+        del_res = self.client.delete("/api/answer-keys/46?workbook_id=WB-G2A-2025")
+        self.assertEqual(del_res.status_code, 200)
+        self.assertEqual(self.client.get("/api/answer-keys/46?workbook_id=WB-G2A-2025").status_code, 404)
+
+        # Create a non-default workbook with a page, delete workbook -> page becomes unassigned standalone, then reassign!
+        wb_add = self.client.post(
+            "/api/workbooks",
+            json={"id": "WB-TMP", "name": "临时练习", "grade": 3, "curriculum_file": "curriculum-g3.json", "prefix_tag": "临"},
+        )
+        self.assertEqual(wb_add.status_code, 200)
+        self.store.save_answer_key(_approved_ak("WB-TMP", 12), approved_by="admin")
+        wb_del = self.client.delete("/api/workbooks/WB-TMP")
+        self.assertEqual(wb_del.status_code, 200)
+        self.assertEqual(wb_del.json()["detached_pages"], 1)
+
+        # Detached page must still exist under __UNASSIGNED__ and can be reassigned to WB-G2A-2025
+        unassigned_list = self.client.get("/api/answer-keys?workbook_id=__UNASSIGNED__").json()
+        self.assertEqual(unassigned_list["unassigned_count"], 1)
+        self.assertEqual(unassigned_list["answer_keys"][0]["page"], 12)
+
+        re_res = self.client.post(
+            "/api/answer-keys/12/reassign",
+            json={"workbook_id": "__UNASSIGNED__", "target_workbook_id": "WB-G2A-2025", "target_page": 12},
+        )
+        self.assertEqual(re_res.status_code, 200)
+        self.assertEqual(re_res.json()["answer_key"]["workbook_id"], "WB-G2A-2025")
+        self.assertEqual(self.client.get("/api/answer-keys?workbook_id=__UNASSIGNED__").json()["unassigned_count"], 0)
+
+        # Default workbook in use by class must be protected from deletion
+        self.assertEqual(self.client.delete("/api/workbooks/WB-G2A-2025").status_code, 409)
+
+        # Change own password: wrong old password -> 400, valid old password -> 200 and new login works
+        bad_pw = self.client.post(
+            "/api/auth/change-password",
+            json={"old_password": "wrong-password", "new_password": "newpass123"},
+        )
+        self.assertEqual(bad_pw.status_code, 400)
+        ok_pw = self.client.post(
+            "/api/auth/change-password",
+            json={"old_password": "pw-admin", "new_password": "newpass123"},
+        )
+        self.assertEqual(ok_pw.status_code, 200)
+        self.assertIsNone(self.store.authenticate_teacher("admin", "pw-admin"))
+        self.assertIsNotNone(self.store.authenticate_teacher("admin", "newpass123"))
+
+
+if __name__ == "__main__":
+    unittest.main()

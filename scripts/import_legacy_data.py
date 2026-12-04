@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sqlite3
 from pathlib import Path
 
-from pgj.storage import PGJStore, _utc_now
+from pgj.storage import PGJStore, _normalize_seat_no, _utc_now
 
 
-def import_legacy_sqlite(legacy_db: Path, target_data_dir: Path) -> dict[str, int]:
+def import_legacy_sqlite(
+    legacy_db: Path,
+    target_data_dir: Path,
+    *,
+    default_workbook_id: str = "WB-G2A-2025",
+) -> dict[str, int]:
     """Read-only import from CAT_pgj_v2 SQLite into PGJ V3 store.
 
     Preserves teacher password hashes (pbkdf2-sha256), class/student IDs,
@@ -51,8 +57,8 @@ def import_legacy_sqlite(legacy_db: Path, target_data_dir: Path) -> dict[str, in
                 ).fetchall():
                     dst.execute(
                         "INSERT OR IGNORE INTO classes(id, teacher_id, name, workbook_id, created_at) "
-                        "VALUES (?, ?, ?, 'WB-G2A-2025', ?)",
-                        (c["id"], c["owner_id"], c["name"], now),
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (c["id"], c["owner_id"], c["name"], default_workbook_id, now),
                     )
                     counts["classes"] += 1
 
@@ -61,7 +67,7 @@ def import_legacy_sqlite(legacy_db: Path, target_data_dir: Path) -> dict[str, in
                     dst.execute(
                         "INSERT OR IGNORE INTO students(id, class_id, seat_no, name, active) "
                         "VALUES (?, ?, ?, ?, 1)",
-                        (s["id"], s["class_id"], s["number"], s["name"]),
+                        (s["id"], s["class_id"], _normalize_seat_no(str(s["number"])), s["name"]),
                     )
                     counts["students"] += 1
 
@@ -69,10 +75,12 @@ def import_legacy_sqlite(legacy_db: Path, target_data_dir: Path) -> dict[str, in
                 for d in src.execute(
                     "SELECT id, owner_id, class_id, token_hash FROM capture_devices WHERE revoked = 0"
                 ).fetchall():
+                    allowed_json = json.dumps([d["class_id"]])
                     dst.execute(
-                        "INSERT OR IGNORE INTO device_tokens(token_hash, device_id, teacher_id, class_id, revoked, created_at) "
-                        "VALUES (?, ?, ?, ?, 0, ?)",
-                        (d["token_hash"], d["id"], d["owner_id"], d["class_id"], now),
+                        "INSERT OR IGNORE INTO device_tokens"
+                        "(token_hash, device_id, teacher_id, class_id, allowed_class_ids_json, revoked, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, 0, ?)",
+                        (d["token_hash"], d["id"], d["owner_id"], d["class_id"], allowed_json, now),
                     )
                     counts["devices"] += 1
     finally:
@@ -85,9 +93,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Read-only import from legacy CAT_pgj_v2 SQLite to PGJ V3.")
     parser.add_argument("--legacy-db", required=True, type=Path, help="Path to legacy SQLite file (opened read-only)")
     parser.add_argument("--data-dir", default=Path("data/runtime"), type=Path, help="Target PGJ V3 data directory")
+    parser.add_argument("--default-workbook-id", default="WB-G2A-2025", help="Default workbook ID for imported classes")
     args = parser.parse_args()
 
-    counts = import_legacy_sqlite(args.legacy_db, args.data_dir)
+    counts = import_legacy_sqlite(args.legacy_db, args.data_dir, default_workbook_id=args.default_workbook_id)
     print(
         f"Imported (read-only): teachers={counts['teachers']}, classes={counts['classes']}, "
         f"students={counts['students']}, devices={counts['devices']}"

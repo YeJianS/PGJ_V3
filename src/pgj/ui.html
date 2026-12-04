@@ -52,7 +52,7 @@
     .btn.err:hover { opacity: 0.92; }
     .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
     .muted { color: var(--muted); font-size: 13px; }
-    .hidden { display: none; }
+    .hidden { display: none !important; }
 
     /* Workbook-style Answer Key Editor (Side-by-side original page + editable tags) */
     .wb-split { display: grid; grid-template-columns: minmax(340px, 46%) 1fr; gap: 16px; align-items: start; }
@@ -131,15 +131,35 @@
     .img-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--border); padding-bottom: 6px; font-size: 13px; }
     .img-modal-body { overflow: auto; display: flex; align-items: center; justify-content: center; }
     .img-modal-body img { max-width: 88vw; max-height: 82vh; width: auto; height: auto; object-fit: contain; display: block; border-radius: 6px; }
+
+    /* Inbox & Management */
+    .nav-badge { display: inline-block; min-width: 18px; padding: 0 5px; font-size: 11px; line-height: 18px; border-radius: 99px; background: var(--red); color: #fff; margin-left: 5px; font-weight: 700; text-align: center; }
+    .inbox-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 12px; }
+    .inbox-card { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .inbox-card img { width: 100%; max-height: 220px; object-fit: contain; background: #fafafa; border: 1px solid #e5e7eb; border-radius: 6px; cursor: zoom-in; }
+    .inbox-form { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-size: 12px; }
+    .inbox-form select, .inbox-form input { width: 100%; padding: 5px 6px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
+    .mgmt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 16px; }
+    @media (max-width: 600px) { .mgmt-grid { grid-template-columns: 1fr; } }
+    table.mgmt-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+    table.mgmt-table th, table.mgmt-table td { border-bottom: 1px solid var(--border); padding: 7px 6px; text-align: left; }
+    table.mgmt-table th { background: #f6f8fa; color: var(--muted); font-weight: 600; }
+    .form-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+    .form-inline input, .form-inline select { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
+    .star-badge { display: inline-block; padding: 2px 7px; border-radius: 99px; font-size: 11px; font-weight: 700; background: #ddf4ff; color: #0969da; }
   </style>
 </head>
 <body>
   <header>
     <h1>PGJ V3 教师工作台</h1>
     <nav id="nav" class="hidden">
-      <button data-tab="exceptions" class="active">集中例外审核</button>
-      <button data-tab="answer-keys">答案表核对</button>
+      <button data-tab="exceptions" class="active">批改审核</button>
+      <button data-tab="inbox">待处理照片<span id="inbox-badge" class="nav-badge hidden">0</span></button>
+      <button data-tab="answer-keys">作业底页</button>
       <button data-tab="summary">班级统计与报告</button>
+      <button data-tab="manage">管理</button>
+      <button type="button" id="queue-btn" onclick="openQueueModal()">处理队列<span id="queue-badge" class="nav-badge hidden" style="background:var(--accent);">0</span></button>
+      <button type="button" id="pwd-btn" onclick="openPwdModal()">改密码</button>
       <button id="logout-btn">退出</button>
     </nav>
   </header>
@@ -167,20 +187,32 @@
       <div id="exception-groups"></div>
     </section>
 
+    <!-- Tab 1b: Capture Exception Inbox (Only actionable unrecognized / awaiting pages by default) -->
+    <section id="tab-inbox" class="hidden">
+      <div class="toolbar">
+        <div class="pills" id="inbox-filter-pills"></div>
+        <button class="btn" onclick="loadInbox()">刷新队列</button>
+      </div>
+      <div id="inbox-list"></div>
+    </section>
+
     <!-- Tab 2: Workbook-style Answer Key Editor -->
     <section id="tab-answer-keys" class="hidden">
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
           <div>
-            <strong>选择已有页码核对</strong>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong>当前作业本</strong>
+              <select id="ak-workbook" onchange="onAkWorkbookChange()" style="padding:5px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;"></select>
+            </div>
             <div id="ak-list" style="margin-top:8px;"></div>
           </div>
           <div style="border-left:1px solid var(--border);padding-left:16px;">
-            <div class="muted" style="margin-bottom:6px;">或上传空白作业本页，AI 自动起草：</div>
+            <div class="muted" style="margin-bottom:6px;">手动增加新作业页（上传空白页 AI 起草）：</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
               <input id="ak-page" type="number" placeholder="页码" style="width:86px;padding:6px;border:1px solid var(--border);border-radius:6px;" />
               <input id="ak-file" type="file" accept="image/*" />
-              <button class="btn primary" id="ak-draft-btn">AI 起草</button>
+              <button class="btn primary" id="ak-draft-btn">增加并 AI 起草</button>
             </div>
           </div>
         </div>
@@ -201,6 +233,15 @@
             <div style="margin-top:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
               <button class="btn" id="ak-save-draft">保存草稿</button>
               <button class="btn ok" id="ak-approve">教师核对无误，确认发布</button>
+              <button class="btn" id="ak-toggle-edit-text" onclick="toggleEditStemMode()">编辑题面</button>
+              <button class="btn" id="ak-redraft-btn" onclick="redraftCurrentAk()">重新 AI 起草</button>
+              <button class="btn err" id="ak-delete-page">删除本页</button>
+              <div style="display:inline-flex;align-items:center;gap:6px;padding-left:10px;border-left:1px solid var(--border);">
+                <span class="muted" style="font-size:12px;">调整归属：</span>
+                <select id="ak-reassign-wb" style="padding:5px 6px;border:1px solid var(--border);border-radius:6px;font-size:12px;"></select>
+                <input id="ak-reassign-page" type="number" style="width:68px;padding:5px 6px;border:1px solid var(--border);border-radius:6px;font-size:12px;" title="目标页码" />
+                <button class="btn" id="ak-reassign-btn" style="padding:5px 10px;font-size:12px;">移动</button>
+              </div>
               <button class="btn" id="toggle-raw-json" style="margin-left:auto;">高级：原始 JSON</button>
             </div>
             <div id="raw-json-wrap" class="hidden">
@@ -219,7 +260,10 @@
             <h2 id="dash-title">班级作业学情数据大屏</h2>
             <div style="font-size:12px;color:#94a3b8;margin-top:4px;">基于原样转写与课标知识点实时统计 · 支持教室大屏讲评</div>
           </div>
-          <button class="btn-dark" id="dash-fullscreen-btn">全屏大屏讲评</button>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <select id="dash-class-select" onchange="loadSummary(this.value)" style="padding:7px 10px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#f8fafc;font-size:13px;"></select>
+            <button class="btn-dark" id="dash-fullscreen-btn">全屏大屏讲评</button>
+          </div>
         </div>
 
         <div id="summary-metrics" class="dash-kpis"></div>
@@ -258,6 +302,117 @@
         </div>
       </div>
     </section>
+
+    <!-- Tab 4: Lightweight System & Class Management -->
+    <section id="tab-manage" class="hidden">
+      <div class="mgmt-grid">
+        <div class="card">
+          <h3 style="margin-top:0;">作业本与班级绑定</h3>
+          <div class="muted">默认走《课堂作业本》；如有冲突册（如《经典练习》），可配置手写前缀（如“经典”），学生在页码前写前缀即可自动分流。</div>
+          <div id="mgmt-workbooks"></div>
+          <div id="mgmt-wb-admin-form" class="hidden" style="margin-top:12px;border-top:1px dashed var(--border);padding-top:10px;">
+            <strong id="wb-form-title" style="font-size:13px;">新增作业本（管理员）</strong>
+            <div class="form-inline">
+              <input id="wb-new-id" placeholder="ID 如 WB-G2A-JD" style="width:130px;" />
+              <input id="wb-new-name" placeholder="名称 如 经典练习二上" style="width:160px;" />
+              <select id="wb-new-grade" title="年级">
+                <option value="1">一年级</option>
+                <option value="2" selected>二年级</option>
+                <option value="3">三年级</option>
+                <option value="4">四年级</option>
+                <option value="5">五年级</option>
+                <option value="6">六年级</option>
+              </select>
+              <input id="wb-new-prefix" placeholder="手写前缀 如 经典" style="width:110px;" />
+              <select id="wb-new-cur">
+                <option value="curriculum-g2a.json">二上数学课标</option>
+                <option value="curriculum-g3.json">三年级数学课标</option>
+              </select>
+              <button class="btn primary" onclick="saveWorkbook()">保存作业本</button>
+              <button id="wb-cancel-edit" class="btn hidden" onclick="cancelEditWorkbook()">取消编辑</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0;">采集端设备（N150）</h3>
+          <div class="muted">支持单班默认或一机多班授权；签发后的 Token 仅显示一次，复制到采集机 <code>classroom.json</code> 即可。</div>
+          <div id="mgmt-devices"></div>
+          <div id="dev-edit-bar" class="hidden" style="margin-top:8px;padding:8px 10px;background:#f8fafc;border:1px solid var(--border);border-radius:6px;font-size:13px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong>修改设备授权班级：<code id="dev-edit-id"></code></strong>
+              <select id="dev-edit-main" style="padding:4px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;"></select>
+              <button class="btn primary" style="padding:4px 10px;font-size:12px;" onclick="saveDeviceClasses()">保存授权</button>
+              <button class="btn" style="padding:4px 10px;font-size:12px;" onclick="$('dev-edit-bar').classList.add('hidden')">取消</button>
+            </div>
+            <div id="dev-edit-multi" class="form-inline muted" style="font-size:12px;margin-top:6px;"></div>
+          </div>
+          <div style="margin-top:12px;border-top:1px dashed var(--border);padding-top:10px;">
+            <strong style="font-size:13px;">签发新设备 Token</strong>
+            <div class="form-inline">
+              <input id="dev-new-id" placeholder="设备标识 如 n150-206" style="width:150px;" />
+              <select id="dev-new-cls"></select>
+              <button class="btn primary" onclick="issueDevice()">签发 Token</button>
+            </div>
+            <div id="dev-multi-cls" class="form-inline muted" style="font-size:12px;"></div>
+            <div id="dev-issued-box" class="hidden" style="margin-top:8px;padding:8px 10px;background:#fff8c5;border:1px solid #d4a72c;border-radius:6px;font-size:12px;word-break:break-all;"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h3 style="margin:0;">班级与学生名单</h3>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <select id="mgmt-stu-class" onchange="onManageClassChange()" style="padding:5px 8px;border:1px solid var(--border);border-radius:6px;"></select>
+              <button class="btn" style="padding:4px 9px;font-size:12px;" onclick="toggleEditClassBar()">编辑</button>
+            </div>
+          </div>
+          <div id="mgmt-cls-edit-bar" class="hidden" style="margin-top:8px;padding:8px 10px;background:#f8fafc;border:1px solid var(--border);border-radius:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="muted" style="font-size:12px;">班级名称：</span>
+            <input id="mgmt-cls-edit-name" style="padding:4px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;width:120px;" />
+            <span id="mgmt-cls-edit-owner-wrap" class="hidden" style="display:inline-flex;align-items:center;gap:4px;">
+              <span class="muted" style="font-size:12px;">归属教师：</span>
+              <select id="mgmt-cls-edit-owner" style="padding:4px 6px;border:1px solid var(--border);border-radius:6px;font-size:12px;"></select>
+            </span>
+            <button class="btn primary" style="padding:4px 10px;font-size:12px;" onclick="saveClassEdit()">保存修改</button>
+            <button class="btn err" style="padding:4px 10px;font-size:12px;margin-left:auto;" onclick="deleteCurrentClass()">删除整个班级</button>
+          </div>
+          <div style="margin-top:10px;">
+            <div class="muted" style="margin-bottom:4px;">批量导入（可直接从 Excel 复制「学号、姓名」两列粘贴，保留前导零）：</div>
+            <textarea id="stu-import-text" style="width:100%;min-height:66px;padding:6px;border:1px solid var(--border);border-radius:6px;font-size:12px;" placeholder="01&#9;张三&#10;02&#9;李四"></textarea>
+            <div style="margin-top:6px;display:flex;align-items:center;gap:10px;">
+              <button class="btn primary" onclick="importStudents()">批量导入名单</button>
+              <span id="stu-import-msg" class="muted"></span>
+            </div>
+          </div>
+          <div id="mgmt-students-table" style="max-height:360px;overflow:auto;margin-top:8px;"></div>
+        </div>
+
+        <div id="mgmt-admin-card" class="card hidden">
+          <h3 style="margin-top:0;">账号与班级管理（管理员）</h3>
+          <div id="mgmt-teachers-table"></div>
+          <div style="margin-top:12px;border-top:1px dashed var(--border);padding-top:10px;">
+            <strong style="font-size:13px;">新增教师账号</strong>
+            <div class="form-inline">
+              <input id="adm-u" placeholder="登录名" style="width:100px;" />
+              <input id="adm-dn" placeholder="显示姓名" style="width:100px;" />
+              <input id="adm-pw" type="password" placeholder="初始密码(≥6位)" style="width:120px;" />
+              <label style="font-size:12px;"><input id="adm-is-admin" type="checkbox" /> 管理员</label>
+              <button class="btn primary" onclick="adminCreateTeacher()">创建教师</button>
+            </div>
+          </div>
+          <div style="margin-top:12px;border-top:1px dashed var(--border);padding-top:10px;">
+            <strong style="font-size:13px;">新建班级</strong>
+            <div class="form-inline">
+              <input id="adm-cls-name" placeholder="班级名称 如 206班" style="width:140px;" />
+              <label style="font-size:12px;color:var(--muted);">默认作业本：</label>
+              <select id="adm-cls-wb"></select>
+              <button class="btn primary" onclick="adminCreateClass()">创建班级</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
 
   <!-- Unified preview modal (click backdrop outside dialog or press Esc to close) -->
@@ -277,6 +432,50 @@
     </div>
   </div>
 
+  <!-- Background Processing Queue Modal (click backdrop outside dialog or press Esc to close) -->
+  <div id="queue-modal" class="img-modal-backdrop hidden" onclick="if (event.target === this) closeQueueModal();">
+    <div class="img-modal-dialog" style="width:min(680px,92vw);max-height:86vh;" onclick="event.stopPropagation();">
+      <div class="img-modal-head">
+        <strong>后台处理队列与实时进度</strong>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button type="button" class="btn" style="padding:3px 9px;font-size:12px;" onclick="refreshQueueStatus(true)">刷新</button>
+          <span class="muted" style="font-size:12px;">点击空白处关闭</span>
+          <button type="button" class="btn" style="padding:3px 9px;font-size:12px;" onclick="closeQueueModal()">✕</button>
+        </div>
+      </div>
+      <div id="queue-modal-body" style="overflow:auto;padding:6px 2px;font-size:13px;">加载中...</div>
+    </div>
+  </div>
+
+  <!-- Change Password Modal (click backdrop outside dialog or press Esc to close) -->
+  <div id="pwd-modal" class="img-modal-backdrop hidden" onclick="if (event.target === this) closePwdModal();">
+    <div class="img-modal-dialog" style="width:min(380px,92vw);" onclick="event.stopPropagation();">
+      <div class="img-modal-head">
+        <strong>修改登录密码</strong>
+        <button type="button" class="btn" style="padding:3px 9px;font-size:12px;" onclick="closePwdModal()">✕</button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:10px;padding:6px 2px;">
+        <div>
+          <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:4px;">原密码</label>
+          <input id="pwd-old" type="password" autocomplete="current-password" style="width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:6px;" />
+        </div>
+        <div>
+          <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:4px;">新密码（至少 6 位）</label>
+          <input id="pwd-new" type="password" autocomplete="new-password" style="width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:6px;" />
+        </div>
+        <div>
+          <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:4px;">确认新密码</label>
+          <input id="pwd-confirm" type="password" autocomplete="new-password" style="width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:6px;" />
+        </div>
+        <div id="pwd-msg" class="muted" style="font-size:12px;min-height:16px;"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="btn" onclick="closePwdModal()">取消</button>
+          <button type="button" class="btn primary" onclick="submitChangePassword()">确认修改</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script>
     const $ = (id) => document.getElementById(id);
     const esc = (s) => String(s ?? "").replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[m]));
@@ -292,9 +491,106 @@
       $("img-preview-modal").classList.add("hidden");
       $("img-modal-pic").src = "";
     };
+    window.openQueueModal = async () => {
+      $("queue-modal").classList.remove("hidden");
+      await refreshQueueStatus(true);
+    };
+    window.closeQueueModal = () => {
+      $("queue-modal").classList.add("hidden");
+    };
+    window.openPwdModal = () => {
+      $("pwd-old").value = "";
+      $("pwd-new").value = "";
+      $("pwd-confirm").value = "";
+      $("pwd-msg").textContent = "";
+      $("pwd-msg").style.color = "var(--muted)";
+      $("pwd-modal").classList.remove("hidden");
+      setTimeout(() => $("pwd-old").focus(), 30);
+    };
+    window.closePwdModal = () => {
+      $("pwd-modal").classList.add("hidden");
+    };
+    window.submitChangePassword = async () => {
+      const old_password = $("pwd-old").value;
+      const new_password = $("pwd-new").value;
+      const confirm_password = $("pwd-confirm").value;
+      const msgEl = $("pwd-msg");
+      if (!old_password || !new_password) {
+        msgEl.style.color = "var(--red)";
+        msgEl.textContent = "请填写原密码和新密码";
+        return;
+      }
+      if (new_password.length < 6) {
+        msgEl.style.color = "var(--red)";
+        msgEl.textContent = "新密码长度不能少于 6 位";
+        return;
+      }
+      if (new_password !== confirm_password) {
+        msgEl.style.color = "var(--red)";
+        msgEl.textContent = "两次输入的新密码不一致";
+        return;
+      }
+      try {
+        await api("/api/auth/change-password", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ old_password, new_password }),
+        });
+        msgEl.style.color = "var(--green)";
+        msgEl.textContent = "密码已修改成功！";
+        setTimeout(() => closePwdModal(), 900);
+      } catch (e) {
+        msgEl.style.color = "var(--red)";
+        msgEl.textContent = e.message && e.message.includes("原密码") ? "原密码不正确" : ("修改失败：" + (e.message || ""));
+      }
+    };
+    window.refreshQueueStatus = async (renderModal = false) => {
+      try {
+        const q = await api("/api/queue/status");
+        const running = (q.drafting_running || 0) + (q.grading_queue?.processing || 0) + (q.grading_queue?.requeued || 0);
+        const qb = $("queue-badge");
+        if (qb) {
+          if (running > 0) { qb.textContent = String(running); qb.classList.remove("hidden"); }
+          else { qb.classList.add("hidden"); }
+        }
+        if (renderModal || !$("queue-modal").classList.contains("hidden")) {
+          const g = q.grading_queue || {};
+          const dJobs = q.drafting_jobs || [];
+          const dHtml = dJobs.length ? `
+            <table class="mgmt-table">
+              <thead><tr><th>作业本</th><th>页码</th><th>状态</th><th>说明</th></tr></thead>
+              <tbody>
+                ${dJobs.map(j => {
+                  const stText = j.status === "drafting" ? "AI 起草中..." : (j.status === "done" ? "已完成" : "失败");
+                  const cls = j.status === "done" ? "correct" : (j.status === "drafting" ? "uncertain" : "incorrect");
+                  return `<tr><td><code>${esc(j.workbook_id)}</code></td><td>第 ${j.page} 页</td><td><span class="badge ${cls}">${stText}</span></td><td class="muted">${esc(j.error || (j.status === "done" ? "已写入草稿，可打开核对" : "后台并发运行中，切页不中断"))}</td></tr>`;
+                }).join("")}
+              </tbody>
+            </table>
+          ` : `<div class="muted" style="padding:8px 0;">本次启动后暂无 AI 起草任务记录。</div>`;
+          $("queue-modal-body").innerHTML = `
+            <div style="margin-bottom:14px;">
+              <strong>1. AI 作业底页起草队列</strong>
+              ${dHtml}
+            </div>
+            <div>
+              <strong>2. 学生作业自动批改队列</strong>
+              <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px;">
+                <div class="metric" style="padding:8px 10px;"><div class="muted">排队/处理中</div><div class="num" style="font-size:18px;">${(g.requeued || 0) + (g.processing || 0)}</div></div>
+                <div class="metric" style="padding:8px 10px;"><div class="muted">待人工处理</div><div class="num" style="font-size:18px;color:var(--red);">${g.actionable || 0}</div></div>
+                <div class="metric" style="padding:8px 10px;"><div class="muted">已自动批改</div><div class="num" style="font-size:18px;color:var(--green);">${g.graded || 0}</div></div>
+              </div>
+              <div class="muted" style="margin-top:6px;font-size:12px;">静默分流统计：已批落库 ${g.archived_marked || 0} 页 · 空白跳过 ${g.skipped_blank || 0} 页</div>
+            </div>
+          `;
+        }
+      } catch (_) {}
+    };
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !$("img-preview-modal").classList.contains("hidden")) {
-        closePreviewModal();
+      if (e.key === "Escape") {
+        if (!$("img-preview-modal").classList.contains("hidden")) closePreviewModal();
+        if (!$("queue-modal").classList.contains("hidden")) closeQueueModal();
+        if (!$("pwd-modal").classList.contains("hidden")) closePwdModal();
       }
     });
 
@@ -302,6 +598,11 @@
     let selectedPageFilter = "all";
     let currentAk = null;
     let currentCatalog = { knowledge: {}, competencies: {} };
+    let currentUser = null;
+    let inboxFilter = "actionable";
+    let inboxData = null;
+
+    const ALL_TABS = ["exceptions", "inbox", "answer-keys", "summary", "manage"];
 
     async function api(url, opts = {}) {
       const r = await fetch(url, opts);
@@ -313,17 +614,34 @@
     function showLogin() {
       $("login-box").classList.remove("hidden");
       $("nav").classList.add("hidden");
-      ["exceptions", "answer-keys", "summary"].forEach(t => $(`tab-${t}`).classList.add("hidden"));
+      ALL_TABS.forEach(t => $(`tab-${t}`).classList.add("hidden"));
+    }
+
+    async function refreshInboxBadge() {
+      try {
+        const d = await api("/api/capture-pages?status=actionable");
+        const b = $("inbox-badge");
+        if (d.actionable_count > 0) {
+          b.textContent = String(d.actionable_count);
+          b.classList.remove("hidden");
+        } else {
+          b.classList.add("hidden");
+        }
+      } catch (_) {}
     }
 
     function showTab(name) {
       $("login-box").classList.add("hidden");
       $("nav").classList.remove("hidden");
       document.querySelectorAll("#nav button[data-tab]").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
-      ["exceptions", "answer-keys", "summary"].forEach(t => $(`tab-${t}`).classList.toggle("hidden", t !== name));
+      ALL_TABS.forEach(t => $(`tab-${t}`).classList.toggle("hidden", t !== name));
       if (name === "exceptions") loadExceptions();
+      if (name === "inbox") loadInbox();
       if (name === "answer-keys") loadAnswerKeys();
       if (name === "summary") loadSummary();
+      if (name === "manage") loadManage();
+      refreshInboxBadge();
+      refreshQueueStatus(false);
     }
 
     /* ================= Tab 1: Grouped Exception Review ================= */
@@ -446,21 +764,110 @@
     $("only-unreviewed").onchange = renderExceptionGroups;
 
     /* ================= Tab 2: Workbook-style Answer Key Editor ================= */
+    let selectedAkWorkbook = "";
+    let unassignedWorkbookId = "__UNASSIGNED__";
+    let akWorkbooksCache = [];
+    let editStemMode = false;
+    let draftPollTimer = null;
+    let draftingJobsMap = {};
+
+    window.toggleEditStemMode = () => {
+      if (currentAk) currentAk = collectWorkbookEdits();
+      editStemMode = !editStemMode;
+      const btn = $("ak-toggle-edit-text");
+      if (btn) {
+        btn.classList.toggle("primary", editStemMode);
+        btn.textContent = editStemMode ? "退出题面编辑" : "编辑题面";
+      }
+      if (currentAk) renderWorkbookSheet();
+    };
+
+    function _syncDraftPolling(jobs) {
+      draftingJobsMap = {};
+      let hasRunning = false;
+      for (const j of (jobs || [])) {
+        draftingJobsMap[`${j.workbook_id}:${j.page}`] = j;
+        if (j.status === "drafting") hasRunning = true;
+      }
+      refreshQueueStatus(false);
+      if (hasRunning && !draftPollTimer) {
+        draftPollTimer = setInterval(async () => {
+          try {
+            const d = await api(`/api/answer-keys?workbook_id=${encodeURIComponent(selectedAkWorkbook)}`);
+            const prevRunning = Object.values(draftingJobsMap).some(x => x.status === "drafting");
+            const curJobs = d.drafting_jobs || [];
+            const stillRunning = curJobs.some(x => x.status === "drafting");
+            const curKey = currentAk ? `${currentAk.workbook_id}:${currentAk.page}` : null;
+            const prevCurStatus = curKey ? draftingJobsMap[curKey]?.status : null;
+            _syncDraftPolling(curJobs);
+            if (!$("tab-answer-keys").classList.contains("hidden")) {
+              await loadAnswerKeys();
+              if (curKey && prevCurStatus === "drafting" && draftingJobsMap[curKey]?.status === "done") {
+                await openAk(currentAk.page);
+                $("ak-status").textContent = `第 ${currentAk.page} 页后台 AI 起草完成，请核对后发布。`;
+              }
+            }
+            if (!stillRunning && prevRunning && draftPollTimer) {
+              clearInterval(draftPollTimer);
+              draftPollTimer = null;
+            }
+          } catch (_) {}
+        }, 3500);
+      } else if (!hasRunning && draftPollTimer) {
+        clearInterval(draftPollTimer);
+        draftPollTimer = null;
+      }
+    }
+
+    window.onAkWorkbookChange = () => {
+      selectedAkWorkbook = $("ak-workbook").value || "";
+      currentAk = null;
+      $("wb-editor-wrap").classList.add("hidden");
+      $("ak-status").textContent = "";
+      loadAnswerKeys();
+    };
+
     async function loadAnswerKeys() {
-      const data = await api("/api/answer-keys");
+      let query = selectedAkWorkbook ? `?workbook_id=${encodeURIComponent(selectedAkWorkbook)}` : "";
+      let data = await api(`/api/answer-keys${query}`);
+      unassignedWorkbookId = data.unassigned_workbook_id || "__UNASSIGNED__";
+      const wbs = data.workbooks || [];
+      akWorkbooksCache = wbs;
+      const validIds = new Set([...wbs.map(w => w.id), unassignedWorkbookId]);
+      // Fix: if selectedAkWorkbook was empty or deleted (e.g. WB-G2A-2025 removed), switch to first workbook and re-fetch immediately!
+      if (wbs.length && (!selectedAkWorkbook || !validIds.has(selectedAkWorkbook))) {
+        selectedAkWorkbook = wbs[0].id;
+        data = await api(`/api/answer-keys?workbook_id=${encodeURIComponent(selectedAkWorkbook)}`);
+      }
+      _syncDraftPolling(data.drafting_jobs || []);
+      const unCnt = data.unassigned_count || 0;
+      const wbOptsHtml = [
+        ...wbs.map(w =>
+          `<option value="${esc(w.id)}" ${w.id === selectedAkWorkbook ? "selected" : ""}>${esc(w.name)}${w.prefix_tag ? "（" + esc(w.prefix_tag) + "）" : ""}</option>`
+        ),
+        `<option value="${esc(unassignedWorkbookId)}" ${selectedAkWorkbook === unassignedWorkbookId ? "selected" : ""}>未归属（独立作业页${unCnt ? " · " + unCnt + "页" : ""}）</option>`,
+      ].join("");
+      $("ak-workbook").innerHTML = wbOptsHtml;
+      $("ak-reassign-wb").innerHTML = wbOptsHtml;
+
       $("ak-list").innerHTML = data.answer_keys.map(k => {
-        const badge = k.status === "teacher_approved" ? "已发布" : "草稿";
-        return `<button class="btn ${currentAk && currentAk.page === k.page ? "primary" : ""}" style="margin:0 6px 6px 0;" onclick="openAk(${k.page})">第 ${k.page} 页（${badge}）</button>`;
-      }).join("") || `<span class="muted">暂无答案表，请上传空白页起草。</span>`;
+        const j = draftingJobsMap[`${selectedAkWorkbook}:${k.page}`];
+        const badge = j && j.status === "drafting"
+          ? "AI起草中..."
+          : (j && j.status === "failed" ? "起草失败" : (k.status === "teacher_approved" ? "已发布" : "草稿"));
+        return `<button class="btn ${currentAk && currentAk.page === k.page && currentAk.workbook_id === selectedAkWorkbook ? "primary" : ""}" style="margin:0 6px 6px 0;" onclick="openAk(${k.page})">第 ${k.page} 页（${badge}）</button>`;
+      }).join("") || `<span class="muted">本分类暂无作业页，可在右侧上传空白页增加。</span>`;
       if (!currentAk && data.answer_keys.length) {
         openAk(data.answer_keys[0].page);
+      } else if (!data.answer_keys.length) {
+        $("wb-editor-wrap").classList.add("hidden");
       }
     }
 
     let currentBlankImageUrl = null;
 
     window.openAk = async (page) => {
-      const data = await api(`/api/answer-keys/${page}`);
+      const data = await api(`/api/answer-keys/${page}?workbook_id=${encodeURIComponent(selectedAkWorkbook)}`);
       currentAk = data.answer_key;
       currentCatalog = data.catalog || { knowledge: {}, competencies: {} };
       currentBlankImageUrl = data.blank_image_url || null;
@@ -472,6 +879,8 @@
         $("wb-orig-link").classList.add("hidden");
         $("wb-orig-img-box").textContent = "该页尚未上传空白原页扫描图。";
       }
+      $("ak-reassign-wb").value = currentAk.workbook_id || selectedAkWorkbook;
+      $("ak-reassign-page").value = String(currentAk.page);
       renderWorkbookSheet();
       $("wb-editor-wrap").classList.remove("hidden");
       $("ak-status").textContent = `当前正在核对：第 ${page} 页（状态：${currentAk.status === "teacher_approved" ? "教师已发布" : "草稿待审核"}）`;
@@ -572,25 +981,41 @@
         }
 
         let body = "";
-        if (q.stem) {
+        if (editStemMode) {
+          body += `<div style="margin:4px 0 8px 14px;"><input data-q-stem="${esc(q.question_id)}" value="${esc(q.stem || "")}" placeholder="大题公共题干（可选）" style="width:100%;padding:5px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;" /></div>`;
+        } else if (q.stem) {
           body += `<div class="wb-stem">${esc(q.stem)}</div>`;
         }
         if (q.figure_url) {
           body += `<div class="wb-figure-wrap"><img class="wb-figure" src="${esc(q.figure_url)}" alt="原题配图" onclick="openPreviewModal('${esc(q.figure_url)}','原题配图放大')" title="点击放大查看原题配图（点空白处关闭）" /></div>`;
         }
         if (shortFields.length) {
-          const cols = Number(q.layout_cols) > 0 ? Number(q.layout_cols) : 3;
+          const cols = editStemMode ? 1 : (Number(q.layout_cols) > 0 ? Number(q.layout_cols) : 3);
           body += `<div class="wb-grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr));">` + shortFields.map(({ f, r }) => {
             const val = r.kind === "integer" ? (r.expected ?? "") : (r.accepted || []).join(" / ");
             const isWide = r.kind === "choice" || String(val).length >= 3;
             const inputHtml = `<input class="wb-inline-input ${isWide ? "wide" : ""}" data-rule-id="${esc(r.rule_id)}" data-kind="${esc(r.kind)}" value="${esc(val)}" />`;
             const tpl = (f.display_template || "").trim();
+            const lbl = (f.prompt_label || "").trim();
+            if (editStemMode) {
+              return `<div class="wb-slot" style="gap:8px;">
+                <input data-f-lbl="${esc(f.field_id)}" value="${esc(lbl)}" placeholder="空位说明（如 三角形斜边长）" style="width:150px;padding:4px 7px;border:1px solid var(--border);border-radius:4px;font-size:12px;font-family:inherit;" />
+                <input data-f-tpl="${esc(f.field_id)}" value="${esc(tpl || (lbl + "{{slot}}"))}" placeholder="题面模板（用 {{slot}} 标记填空位）" style="flex:1;padding:4px 7px;border:1px solid var(--border);border-radius:4px;font-size:13px;font-family:inherit;" />
+                <span class="muted" style="font-size:12px;">答案:</span>${inputHtml}
+              </div>`;
+            }
             let inner = "";
             if (tpl && tpl.includes("{{slot}}")) {
-              const parts = tpl.split("{{slot}}");
-              inner = `<span class="expr-part">${esc(parts[0])}</span>${inputHtml}<span class="expr-part">${esc(parts.slice(1).join(""))}</span>`;
+              const idx = tpl.indexOf("{{slot}}");
+              const before = tpl.slice(0, idx);
+              const after = tpl.slice(idx + "{{slot}}".length).replace(/\{\{slot\}\}/g, "( )");
+              const norm = (s) => s.replace(/[\s()（）\[\]【】:,：，.。、_]/g, "").toLowerCase();
+              const tplNorm = norm(tpl.replace(/\{\{slot\}\}/g, ""));
+              const lblNorm = norm(lbl);
+              const showLbl = lbl && lblNorm && !tplNorm.includes(lblNorm);
+              const lblHtml = showLbl ? `<span class="muted" style="font-size:12px;margin-right:4px;">${esc(lbl)}：</span>` : "";
+              inner = `${lblHtml}<span class="expr-part">${esc(before)}</span>${inputHtml}<span class="expr-part">${esc(after)}</span>`;
             } else {
-              const lbl = (f.prompt_label || "").trim();
               inner = `<span class="expr-part">${esc(lbl)}</span>${inputHtml}`;
             }
             const tip = r.basis ? `判分说明：${r.basis}` : "";
@@ -632,9 +1057,12 @@
 
         const rawTitle = (q.title || "").trim();
         const titleText = /^[\*＊]?\d+[\.．、]/.test(rawTitle) ? rawTitle : `${qi + 1}. ${rawTitle || ("第 " + (qi + 1) + " 题")}`;
+        const titleHtml = editStemMode
+          ? `<input data-q-title="${esc(q.question_id)}" value="${esc(rawTitle)}" style="width:100%;padding:5px 8px;font-size:15px;font-weight:700;border:1px solid var(--accent);border-radius:6px;margin-bottom:6px;" />`
+          : `<div class="wb-q-title">${esc(titleText)}</div>`;
         return `
           <div class="wb-question">
-            <div class="wb-q-title">${esc(titleText)}</div>
+            ${titleHtml}
             ${_renderTagBar(qRuleIds, qKps, qComps)}
             ${body}
           </div>
@@ -644,15 +1072,42 @@
       $("wb-sheet").innerHTML = `
         <div class="wb-header">
           <h2>数学课堂作业本 · 第 ${ak.page} 页</h2>
-          <span class="badge ${ak.status === "teacher_approved" ? "correct" : "uncertain"}">${ak.status === "teacher_approved" ? "已审核发布" : "AI 草稿 · 待教师核对"}</span>
+          <span class="badge ${ak.status === "teacher_approved" ? "correct" : "uncertain"}">${ak.status === "teacher_approved" ? "已审核发布" : "草稿 · 待教师核对"}</span>
         </div>
-        ${qHtml}
+        ${qHtml || `<div style="padding:20px 10px;text-align:center;">
+          <p class="muted" style="margin-bottom:12px;">该作业页已导入空白原页图，尚未生成结构化题目与答案草稿。</p>
+          <button class="btn primary" onclick="draftFromExistingBlank()">基于左侧空白原页，一键 AI 起草</button>
+        </div>`}
       `;
       $("ak-json").value = JSON.stringify(ak, null, 2);
     }
 
     function collectWorkbookEdits() {
       const ak = structuredClone(currentAk);
+      const qMap = Object.fromEntries((ak.questions || []).map(q => [q.question_id, q]));
+      const fMap = {};
+      for (const q of (ak.questions || [])) {
+        for (const f of (q.fields || [])) fMap[f.field_id] = f;
+      }
+      document.querySelectorAll("#wb-sheet input[data-q-title]").forEach(inp => {
+        const q = qMap[inp.dataset.qTitle];
+        if (q) q.title = inp.value.trim();
+      });
+      document.querySelectorAll("#wb-sheet input[data-q-stem]").forEach(inp => {
+        const q = qMap[inp.dataset.qStem];
+        if (q) q.stem = inp.value.trim();
+      });
+      document.querySelectorAll("#wb-sheet input[data-f-lbl]").forEach(inp => {
+        const f = fMap[inp.dataset.fLbl];
+        if (f) f.prompt_label = inp.value.trim();
+      });
+      document.querySelectorAll("#wb-sheet input[data-f-tpl]").forEach(inp => {
+        const f = fMap[inp.dataset.fTpl];
+        if (f) {
+          f.display_template = inp.value.trim();
+          if (!f.prompt_label) f.prompt_label = f.display_template.replace(/\{\{slot\}\}/g, "( )");
+        }
+      });
       const ruleMap = Object.fromEntries(ak.rules.map(r => [r.rule_id, r]));
       document.querySelectorAll("#wb-sheet input[data-rule-id]").forEach(inp => {
         const r = ruleMap[inp.dataset.ruleId];
@@ -676,11 +1131,33 @@
       return ak;
     }
 
+    window.redraftCurrentAk = async () => {
+      if (!currentAk) return;
+      if (!currentBlankImageUrl) return alert("该页未关联空白原页图，无法重新 AI 起草");
+      if (!confirm(`确认保留左侧空白原页图，重新 AI 起草第 ${currentAk.page} 页并覆盖当前草稿内容？`)) return;
+      await draftFromExistingBlank();
+    };
+
+    window.draftFromExistingBlank = async () => {
+      if (!currentAk) return;
+      const pg = currentAk.page;
+      const wb = currentAk.workbook_id || selectedAkWorkbook;
+      $("ak-status").textContent = `已提交第 ${pg} 页后台 AI 起草任务（可点右上角「处理队列」查看实时进度，切页不中断）...`;
+      try {
+        await api(`/api/answer-keys/${pg}/draft-from-blank?workbook_id=${encodeURIComponent(wb)}`, { method: "POST" });
+        await loadAnswerKeys();
+        refreshQueueStatus(false);
+      } catch (e) {
+        $("ak-status").textContent = `提交起草失败：${e.message}`;
+      }
+    };
+
     async function saveAk(approve) {
       if (!currentAk) return alert("请先选择或起草一页答案表");
       const rawOpen = !$("raw-json-wrap").classList.contains("hidden");
       const ak = rawOpen ? JSON.parse($("ak-json").value) : collectWorkbookEdits();
-      const res = await api(`/api/answer-keys/${currentAk.page}`, {
+      ak.workbook_id = selectedAkWorkbook;
+      const res = await api(`/api/answer-keys/${currentAk.page}?workbook_id=${encodeURIComponent(selectedAkWorkbook)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ answer_key: ak, approve }),
@@ -689,6 +1166,42 @@
       renderWorkbookSheet();
       $("ak-status").textContent = `第 ${currentAk.page} 页已保存（状态：${res.status === "teacher_approved" ? "已审核发布" : "草稿"}）`;
       loadAnswerKeys();
+    }
+
+    async function deleteCurrentAk() {
+      if (!currentAk) return;
+      const pg = currentAk.page;
+      if (!confirm(`确认删除当前作业本的第 ${pg} 页答案表？\n（已批改的学生历史记录不会被删除）`)) return;
+      await api(`/api/answer-keys/${pg}?workbook_id=${encodeURIComponent(selectedAkWorkbook)}`, { method: "DELETE" });
+      currentAk = null;
+      $("wb-editor-wrap").classList.add("hidden");
+      $("ak-status").textContent = `已删除第 ${pg} 页答案表。`;
+      await loadAnswerKeys();
+    }
+
+    async function reassignCurrentAk() {
+      if (!currentAk) return;
+      const target_workbook_id = $("ak-reassign-wb").value;
+      const rawPg = $("ak-reassign-page").value.trim();
+      const target_page = rawPg ? Number(rawPg) : currentAk.page;
+      try {
+        const res = await api(`/api/answer-keys/${currentAk.page}/reassign`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            workbook_id: currentAk.workbook_id || selectedAkWorkbook,
+            target_workbook_id,
+            target_page,
+          }),
+        });
+        selectedAkWorkbook = res.answer_key.workbook_id;
+        currentAk = res.answer_key;
+        await loadAnswerKeys();
+        await openAk(currentAk.page);
+        $("ak-status").textContent = `已将本页调整归属至所选作业本的第 ${currentAk.page} 页。`;
+      } catch (e) {
+        alert(`调整归属失败：${e.message}`);
+      }
     }
 
     $("toggle-raw-json").onclick = () => {
@@ -713,14 +1226,26 @@
       `;
     }
 
-    async function loadSummary() {
+    async function loadSummary(forcedClassId = null) {
       const { classes } = await api("/api/classes");
-      if (!classes.length) { $("error-bar-chart").textContent = "暂无班级数据。"; return; }
-      const s = await api(`/api/classes/${classes[0].id}/summary`);
+      const sel = $("dash-class-select");
+      if (!classes.length) {
+        if (sel) sel.innerHTML = "";
+        $("error-bar-chart").textContent = "暂无班级数据。";
+        return;
+      }
+      const chosenId = (forcedClassId && classes.some(c => c.id === forcedClassId))
+        ? forcedClassId
+        : (sel && sel.value && classes.some(c => c.id === sel.value) ? sel.value : classes[0].id);
+      if (sel) {
+        sel.innerHTML = classes.map(c => `<option value="${esc(c.id)}" ${c.id === chosenId ? "selected" : ""}>${esc(c.name)}</option>`).join("");
+      }
+      const curClass = classes.find(c => c.id === chosenId) || classes[0];
+      const s = await api(`/api/classes/${encodeURIComponent(curClass.id)}/summary`);
       const m = s.teacher_burden_metrics;
       const cleanPct = m.total_submissions ? Math.round(m.clean_submissions / m.total_submissions * 100) : 0;
 
-      $("dash-title").textContent = `${classes[0].name} · 作业学情数据大屏`;
+      $("dash-title").textContent = `${curClass.name} · 作业学情数据大屏`;
       $("summary-metrics").innerHTML = `
         <div class="dash-kpi"><div><div class="k-lbl">已批作业份数</div><div class="k-val">${m.total_submissions}</div></div></div>
         <div class="dash-kpi"><div><div class="k-lbl">全对免看率（${m.clean_submissions}/${m.total_submissions}）</div><div class="k-val green">${cleanPct}%</div></div>${renderDonutSvg(cleanPct)}</div>
@@ -887,32 +1412,556 @@
       else document.exitFullscreen?.();
     };
 
-    $("login-btn").onclick = async () => {
+    /* ================= Tab 1b: Capture Exception Inbox ================= */
+    const INBOX_STATUS_LABELS = {
+      unknown_class: "未识别班级",
+      unknown_student: "未识别学号",
+      unknown_page: "未识别页号",
+      awaiting_answer_key: "缺少答案表",
+      failed: "处理失败",
+      archived_marked: "已批落库",
+      skipped_blank: "空白跳过",
+      requeued: "待重批",
+      graded: "已批改",
+      discarded: "已丢弃",
+    };
+
+    window.setInboxFilter = (st) => {
+      inboxFilter = st;
+      loadInbox();
+    };
+
+    async function loadInbox() {
+      inboxData = await api(`/api/capture-pages?status=${encodeURIComponent(inboxFilter)}`);
+      const c = inboxData.counts || {};
+      const filters = [
+        ["actionable", `待人工处理 (${inboxData.actionable_count || 0})`],
+        ["awaiting_answer_key", `缺答案表 (${c.awaiting_answer_key || 0})`],
+        ["archived_marked", `已批落库 (${c.archived_marked || 0})`],
+        ["skipped_blank", `空白跳过 (${c.skipped_blank || 0})`],
+        ["all", "全部"],
+      ];
+      $("inbox-filter-pills").innerHTML = filters.map(([val, lbl]) =>
+        `<button class="pill ${inboxFilter === val ? "active" : ""}" onclick="setInboxFilter('${val}')">${esc(lbl)}</button>`
+      ).join("");
+
+      const items = inboxData.items || [];
+      const classes = inboxData.classes || [];
+      const stuByCls = inboxData.students_by_class || {};
+      const wbs = inboxData.workbooks || [];
+
+      if (!items.length) {
+        $("inbox-list").innerHTML = `<div class="card">当前分类下没有照片记录。</div>`;
+        return;
+      }
+
+      $("inbox-list").innerHTML = `<div class="inbox-grid">` + items.map(it => {
+        const stLbl = INBOX_STATUS_LABELS[it.status] || it.status;
+        const selCls = it.class_id || (classes[0]?.id || "");
+        const stuList = stuByCls[selCls] || [];
+        const clsOpts = [`<option value="">-- 选班级 --</option>`, ...classes.map(cl =>
+          `<option value="${esc(cl.id)}" ${cl.id === it.class_id ? "selected" : ""}>${esc(cl.name)}</option>`
+        )].join("");
+        const stuOpts = [`<option value="">-- 选学生 --</option>`, ...stuList.map(st =>
+          `<option value="${esc(st.id)}" ${st.id === it.student_id ? "selected" : ""}>${esc(st.seat_no)}号 ${esc(st.name)}</option>`
+        )].join("");
+        const wbOpts = wbs.map(wb =>
+          `<option value="${esc(wb.id)}" ${wb.id === (it.workbook_id || "WB-G2A-2025") ? "selected" : ""}>${esc(wb.name)}${wb.prefix_tag ? "（" + esc(wb.prefix_tag) + "）" : ""}</option>`
+        ).join("");
+        const detectedHint = [
+          it.detected_class ? `班:${it.detected_class}` : "",
+          it.detected_student_no ? `号:${it.detected_student_no}` : "",
+          it.detected_prefix ? `册:${it.detected_prefix}` : "",
+        ].filter(Boolean).join(" · ");
+
+        return `
+          <div class="inbox-card" data-cp-id="${esc(it.id)}">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <div>
+                <span class="badge ${it.status === "graded" ? "correct" : (it.status === "archived_marked" || it.status === "skipped_blank" ? "uncertain" : "incorrect")}">${esc(stLbl)}</span>
+                ${it.has_blue_star ? `<span class="star-badge" style="margin-left:4px;">★ 蓝星满分</span>` : ""}
+              </div>
+              <span class="muted" style="font-size:11px;">${esc(detectedHint || it.error_message || "")}</span>
+            </div>
+            <img src="${esc(it.photo_url)}" alt="采集照片" loading="lazy" onclick="openPreviewModal('${esc(it.photo_url)}','待处理照片 · ${esc(stLbl)}')" title="点击放大查看（点空白处关闭）" />
+            <div class="inbox-form">
+              <select class="cp-cls" onchange="syncInboxStudents(this)">${clsOpts}</select>
+              <select class="cp-stu">${stuOpts}</select>
+              <select class="cp-wb">${wbOpts}</select>
+              <input class="cp-page" type="number" placeholder="页码" value="${it.page ?? ""}" />
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn primary" style="flex:1;" onclick="resolveInboxPage('${esc(it.id)}', ${it.status === "archived_marked" ? "true" : "false"})">${it.status === "archived_marked" ? "非已批，强制重批" : "保存并重批"}</button>
+              ${it.status === "awaiting_answer_key" && it.page ? `<button class="btn" onclick="requeuePageBacklog('${esc(it.workbook_id || "WB-G2A-2025")}', ${it.page})">重批本页积压</button>` : ""}
+              ${it.status !== "discarded" ? `<button class="btn" style="color:var(--red);" onclick="discardInboxPage('${esc(it.id)}')">丢弃</button>` : ""}
+            </div>
+          </div>
+        `;
+      }).join("") + `</div>`;
+    }
+
+    window.syncInboxStudents = (clsSel) => {
+      const card = clsSel.closest(".inbox-card");
+      const stuSel = card ? card.querySelector(".cp-stu") : null;
+      if (!stuSel || !inboxData) return;
+      const list = (inboxData.students_by_class || {})[clsSel.value] || [];
+      stuSel.innerHTML = [`<option value="">-- 选学生 --</option>`, ...list.map(st =>
+        `<option value="${esc(st.id)}">${esc(st.seat_no)}号 ${esc(st.name)}</option>`
+      )].join("");
+    };
+
+    window.resolveInboxPage = async (pageId, forceUnmarked) => {
+      const card = document.querySelector(`.inbox-card[data-cp-id="${pageId}"]`);
+      if (!card) return;
+      const class_id = card.querySelector(".cp-cls").value || null;
+      const student_id = card.querySelector(".cp-stu").value || null;
+      const workbook_id = card.querySelector(".cp-wb").value || null;
+      const rawPg = card.querySelector(".cp-page").value.trim();
+      const page = rawPg ? Number(rawPg) : null;
+      await api(`/api/capture-pages/${encodeURIComponent(pageId)}/resolve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ class_id, student_id, workbook_id, page, force_unmarked: forceUnmarked }),
+      });
+      await loadInbox();
+      refreshInboxBadge();
+    };
+
+    window.discardInboxPage = async (pageId) => {
+      await api(`/api/capture-pages/${encodeURIComponent(pageId)}/discard`, { method: "POST" });
+      await loadInbox();
+      refreshInboxBadge();
+    };
+
+    window.requeuePageBacklog = async (workbookId, page) => {
+      const res = await api("/api/capture-pages/requeue-page", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workbook_id: workbookId, page }),
+      });
+      alert(`已将第 ${page} 页 ${res.requeued} 份积压照片重新入队批改。`);
+      await loadInbox();
+      refreshInboxBadge();
+    };
+
+    /* ================= Tab 4: Lightweight System & Class Management ================= */
+    let mgmtCache = { workbooks: [], classes: [] };
+
+    async function loadManage() {
+      const [wbData, devData] = await Promise.all([api("/api/workbooks"), api("/api/devices")]);
+      mgmtCache.workbooks = wbData.workbooks || [];
+      mgmtCache.classes = wbData.classes || [];
+
+      $("mgmt-wb-admin-form").classList.toggle("hidden", !currentUser?.is_admin);
+      const wbTable = `
+        <table class="mgmt-table">
+          <thead><tr><th>ID</th><th>名称</th><th>年级</th><th>手写前缀</th>${currentUser?.is_admin ? "<th>操作</th>" : ""}</tr></thead>
+          <tbody>
+            ${mgmtCache.workbooks.map(w => `
+              <tr>
+                <td><code>${esc(w.id)}</code></td>
+                <td>${esc(w.name)}</td>
+                <td>${w.grade}年级</td>
+                <td>${esc(w.prefix_tag || "默认（无前缀）")}</td>
+                ${currentUser?.is_admin ? `
+                  <td style="white-space:nowrap;">
+                    <button class="btn" style="padding:2px 7px;font-size:12px;" onclick="editWorkbook('${esc(w.id)}')">编辑</button>
+                    <button class="btn" style="padding:2px 7px;font-size:12px;color:var(--red);" onclick="deleteWorkbook('${esc(w.id)}','${esc(w.name)}')">删除</button>
+                  </td>
+                ` : ""}
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      `;
+      const clsBindingsHtml = mgmtCache.classes.map(c => {
+        const bound = (wbData.class_bindings || {})[c.id] || [];
+        const boundIds = new Set(bound.map(b => b.id));
+        const defId = (bound.find(b => b.is_default) || {}).id || c.workbook_id;
+        return `
+          <div style="margin-top:8px;padding:8px;background:#f8fafc;border:1px solid var(--border);border-radius:6px;font-size:13px;" data-bind-cls="${esc(c.id)}">
+            <strong>${esc(c.name)}</strong> 选用作业本：
+            ${mgmtCache.workbooks.map(w => `
+              <label style="margin-right:10px;"><input type="checkbox" class="cls-wb-cb" value="${esc(w.id)}" ${boundIds.has(w.id) ? "checked" : ""} /> ${esc(w.name)}</label>
+            `).join("")}
+            <select class="cls-wb-def" style="margin-left:4px;padding:2px 6px;">
+              ${mgmtCache.workbooks.map(w => `<option value="${esc(w.id)}" ${w.id === defId ? "selected" : ""}>默认：${esc(w.name)}</option>`).join("")}
+            </select>
+            <button class="btn" style="padding:3px 8px;margin-left:6px;" onclick="saveClassWorkbooks('${esc(c.id)}')">保存绑定</button>
+          </div>
+        `;
+      }).join("");
+      $("mgmt-workbooks").innerHTML = wbTable + clsBindingsHtml;
+
+      const clsNameMap = Object.fromEntries(mgmtCache.classes.map(c => [c.id, c.name]));
+      mgmtCache.devices = devData.devices || [];
+      $("mgmt-devices").innerHTML = mgmtCache.devices.length ? `
+        <table class="mgmt-table">
+          <thead><tr><th>设备</th><th>授权班级</th><th>累计上传</th><th>最后心跳</th><th>操作</th></tr></thead>
+          <tbody>
+            ${mgmtCache.devices.map(d => `
+              <tr>
+                <td><code>${esc(d.device_id)}</code> ${d.revoked ? `<span class="badge incorrect">已吊销</span>` : `<span class="badge correct">有效</span>`}</td>
+                <td>${(d.allowed_class_ids || [d.class_id]).map(cid => esc(clsNameMap[cid] || cid)).join("、")}</td>
+                <td>${d.upload_count || 0}</td>
+                <td class="muted">${d.last_seen_at ? esc(d.last_seen_at.slice(0, 19).replace("T", " ")) : "从未连接"}</td>
+                <td style="white-space:nowrap;">${d.revoked ? "-" : `<button class="btn" style="padding:3px 8px;margin-right:4px;" onclick="editDeviceClasses('${esc(d.device_id)}')">改班级</button><button class="btn" style="padding:3px 8px;color:var(--red);" onclick="revokeDevice('${esc(d.device_id)}')">吊销</button>`}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      ` : `<div class="muted" style="margin-top:8px;">暂无已签发设备。</div>`;
+
+      $("dev-new-cls").innerHTML = mgmtCache.classes.map(c => `<option value="${esc(c.id)}">默认班：${esc(c.name)}</option>`).join("");
+      $("dev-multi-cls").innerHTML = mgmtCache.classes.length > 1
+        ? `额外授权多班（可一机多班）：` + mgmtCache.classes.map(c => `<label><input type="checkbox" class="dev-extra-cls" value="${esc(c.id)}" /> ${esc(c.name)}</label>`).join("")
+        : "";
+
+      const curCls = $("mgmt-stu-class").value;
+      $("mgmt-stu-class").innerHTML = mgmtCache.classes.map(c => `<option value="${esc(c.id)}" ${c.id === curCls ? "selected" : ""}>${esc(c.name)}</option>`).join("");
+      if (mgmtCache.classes.length) await loadClassStudents();
+
+      $("mgmt-admin-card").classList.toggle("hidden", !currentUser?.is_admin);
+      if (currentUser?.is_admin) {
+        const tData = await api("/api/admin/teachers");
+        const teachers = tData.teachers || [];
+        $("mgmt-teachers-table").innerHTML = `
+          <table class="mgmt-table">
+            <thead><tr><th>账号</th><th>姓名</th><th>角色</th><th>状态</th><th>操作</th></tr></thead>
+            <tbody>
+              ${teachers.map(t => `
+                <tr>
+                  <td><code>${esc(t.username)}</code></td>
+                  <td>${esc(t.display_name)}</td>
+                  <td>${t.is_admin ? "管理员" : "教师"}</td>
+                  <td><span class="badge ${t.enabled ? "correct" : "incorrect"}">${t.enabled ? "正常" : "已停用"}</span></td>
+                  <td>
+                    <button class="btn" style="padding:2px 7px;font-size:12px;" onclick="adminToggleTeacher('${esc(t.id)}')">${t.enabled ? "停用" : "启用"}</button>
+                    <button class="btn" style="padding:2px 7px;font-size:12px;" onclick="adminResetPwd('${esc(t.id)}','${esc(t.username)}')">重置密码</button>
+                  </td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        `;
+        $("mgmt-cls-edit-owner").innerHTML = teachers.map(t => `<option value="${esc(t.id)}">${esc(t.display_name)}（${esc(t.username)}）</option>`).join("");
+        $("adm-cls-wb").innerHTML = mgmtCache.workbooks.map(w => `<option value="${esc(w.id)}">${esc(w.name)}</option>`).join("");
+      }
+    }
+
+    window.editWorkbook = (wbId) => {
+      const w = (mgmtCache.workbooks || []).find(x => x.id === wbId);
+      if (!w) return;
+      $("wb-form-title").textContent = `正在编辑作业本（ID 锁定：${w.id}）`;
+      $("wb-new-id").value = w.id;
+      $("wb-new-id").readOnly = true;
+      $("wb-new-id").style.background = "#f3f4f6";
+      $("wb-new-name").value = w.name;
+      $("wb-new-grade").value = String(w.grade || 2);
+      $("wb-new-prefix").value = w.prefix_tag || "";
+      $("wb-new-cur").value = w.curriculum_file || "curriculum-g2a.json";
+      $("wb-cancel-edit").classList.remove("hidden");
+      $("wb-new-name").focus();
+    };
+
+    window.cancelEditWorkbook = () => {
+      $("wb-form-title").textContent = "新增作业本（管理员）";
+      $("wb-new-id").value = "";
+      $("wb-new-id").readOnly = false;
+      $("wb-new-id").style.background = "";
+      $("wb-new-name").value = "";
+      $("wb-new-grade").value = "2";
+      $("wb-new-prefix").value = "";
+      $("wb-cancel-edit").classList.add("hidden");
+    };
+
+    window.deleteWorkbook = async (wbId, wbName) => {
+      if (!confirm(`确认删除作业本「${wbName}」（${wbId}）？\n（若正被班级设为默认作业本，请先为班级切换其他默认册）`)) return;
       try {
-        await api("/api/auth/login", {
+        await api(`/api/workbooks/${encodeURIComponent(wbId)}`, { method: "DELETE" });
+        if ($("wb-new-id").value === wbId) cancelEditWorkbook();
+        await loadManage();
+      } catch (e) {
+        alert(`删除失败：${e.message}`);
+      }
+    };
+
+    window.saveWorkbook = async () => {
+      await api("/api/workbooks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: $("wb-new-id").value.trim(),
+          name: $("wb-new-name").value.trim(),
+          grade: Number($("wb-new-grade").value || 2),
+          prefix_tag: $("wb-new-prefix").value.trim(),
+          curriculum_file: $("wb-new-cur").value,
+        }),
+      });
+      cancelEditWorkbook();
+      await loadManage();
+    };
+
+    window.saveClassWorkbooks = async (classId) => {
+      const box = document.querySelector(`[data-bind-cls="${classId}"]`);
+      const workbook_ids = [...box.querySelectorAll(".cls-wb-cb:checked")].map(x => x.value);
+      const default_workbook_id = box.querySelector(".cls-wb-def").value;
+      await api(`/api/classes/${encodeURIComponent(classId)}/workbooks`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workbook_ids, default_workbook_id }),
+      });
+      await loadManage();
+    };
+
+    window.issueDevice = async () => {
+      const device_id = $("dev-new-id").value.trim();
+      const class_id = $("dev-new-cls").value;
+      if (!device_id || !class_id) return alert("请填写设备标识并选择默认班级");
+      const allowed_class_ids = [...document.querySelectorAll(".dev-extra-cls:checked")].map(x => x.value);
+      const res = await api("/api/devices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ device_id, class_id, allowed_class_ids }),
+      });
+      $("dev-issued-box").innerHTML = `<strong>设备 ${esc(res.device_id)} 新 Token（仅此一次显示，请立即复制）：</strong><br><code>${esc(res.token)}</code>`;
+      $("dev-issued-box").classList.remove("hidden");
+      $("dev-new-id").value = "";
+      await loadManage();
+    };
+
+    window.editDeviceClasses = (deviceId) => {
+      const dev = (mgmtCache.devices || []).find(d => d.device_id === deviceId && !d.revoked);
+      if (!dev) return;
+      const curSet = new Set(dev.allowed_class_ids || [dev.class_id]);
+      $("dev-edit-id").textContent = deviceId;
+      $("dev-edit-main").innerHTML = mgmtCache.classes.map(c => `<option value="${esc(c.id)}" ${c.id === dev.class_id ? "selected" : ""}>主班：${esc(c.name)}</option>`).join("");
+      $("dev-edit-multi").innerHTML = `可采集班级（勾选全部要共用此设备的班）：` + mgmtCache.classes.map(c => `<label><input type="checkbox" class="dev-edit-cb" value="${esc(c.id)}" ${curSet.has(c.id) ? "checked" : ""} /> ${esc(c.name)}</label>`).join("");
+      $("dev-edit-bar").classList.remove("hidden");
+    };
+
+    window.saveDeviceClasses = async () => {
+      const deviceId = $("dev-edit-id").textContent.trim();
+      const class_id = $("dev-edit-main").value;
+      const allowed_class_ids = [...document.querySelectorAll(".dev-edit-cb:checked")].map(x => x.value);
+      if (!deviceId || !class_id) return;
+      await api(`/api/devices/${encodeURIComponent(deviceId)}/classes`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ class_id, allowed_class_ids }),
+      });
+      $("dev-edit-bar").classList.add("hidden");
+      await loadManage();
+    };
+
+    window.revokeDevice = async (deviceId) => {
+      if (!confirm(`确认吊销设备 ${deviceId}？吊销后该采集机将无法继续上传。`)) return;
+      await api(`/api/devices/${encodeURIComponent(deviceId)}/revoke`, { method: "POST" });
+      await loadManage();
+    };
+
+    window.onManageClassChange = () => {
+      $("mgmt-cls-edit-bar").classList.add("hidden");
+      loadClassStudents();
+    };
+
+    window.toggleEditClassBar = () => {
+      const sel = $("mgmt-stu-class");
+      if (!sel.value) return;
+      const bar = $("mgmt-cls-edit-bar");
+      const willShow = bar.classList.contains("hidden");
+      bar.classList.toggle("hidden", !willShow);
+      if (willShow) {
+        const clsObj = (mgmtCache.classes || []).find(c => c.id === sel.value);
+        $("mgmt-cls-edit-name").value = clsObj ? clsObj.name : (sel.options[sel.selectedIndex]?.textContent || "");
+        const isAdm = !!currentUser?.is_admin;
+        $("mgmt-cls-edit-owner-wrap").classList.toggle("hidden", !isAdm);
+        if (isAdm && currentUser?.id) {
+          $("mgmt-cls-edit-owner").value = clsObj?.teacher_id || currentUser.id;
+        }
+        $("mgmt-cls-edit-name").focus();
+      }
+    };
+
+    window.saveClassEdit = async () => {
+      const sel = $("mgmt-stu-class");
+      const cid = sel.value;
+      const name = $("mgmt-cls-edit-name").value.trim();
+      if (!cid || !name) return alert("班级名称不能为空");
+      const payload = { name };
+      if (currentUser?.is_admin && $("mgmt-cls-edit-owner").value) {
+        payload.teacher_id = $("mgmt-cls-edit-owner").value;
+      }
+      try {
+        await api(`/api/classes/${encodeURIComponent(cid)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        $("mgmt-cls-edit-bar").classList.add("hidden");
+        await loadManage();
+      } catch (e) {
+        alert(`保存失败：${e.message}`);
+      }
+    };
+
+    window.deleteCurrentClass = async () => {
+      const sel = $("mgmt-stu-class");
+      const cid = sel.value;
+      const cname = sel.options[sel.selectedIndex]?.textContent || cid;
+      if (!cid) return;
+      if (!confirm(`确认删除整个班级「${cname}」？\n（该班名册和采集设备绑定将被清除，历史批改记录不受影响）`)) return;
+      try {
+        await api(`/api/classes/${encodeURIComponent(cid)}`, { method: "DELETE" });
+        $("mgmt-cls-edit-bar").classList.add("hidden");
+        await loadManage();
+      } catch (e) {
+        alert(`删除失败：${e.message}`);
+      }
+    };
+
+    window.loadClassStudents = async () => {
+      const cid = $("mgmt-stu-class").value;
+      if (!cid) return;
+      const data = await api(`/api/classes/${encodeURIComponent(cid)}/students`);
+      const rows = data.students || [];
+      $("mgmt-students-table").innerHTML = rows.length ? `
+        <table class="mgmt-table">
+          <thead><tr><th>学号</th><th>姓名</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody>
+            ${rows.map(s => `
+              <tr style="${s.active ? "" : "opacity:0.55;"}">
+                <td>${esc(s.seat_no)}</td>
+                <td>${esc(s.name)}</td>
+                <td>${s.active ? "在册" : "已移出"}</td>
+                <td>
+                  <button class="btn" style="padding:2px 7px;font-size:12px;" onclick="editStudent('${esc(s.id)}','${esc(s.seat_no)}','${esc(s.name)}')">编辑</button>
+                  ${s.active
+                    ? `<button class="btn" style="padding:2px 7px;font-size:12px;color:var(--red);" onclick="toggleStudent('${esc(s.id)}',false)">移出</button>`
+                    : `<button class="btn ok" style="padding:2px 7px;font-size:12px;" onclick="toggleStudent('${esc(s.id)}',true)">恢复</button>`}
+                </td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      ` : `<div class="muted">暂无学生，请在上方粘贴导入。</div>`;
+    };
+
+    window.importStudents = async () => {
+      const cid = $("mgmt-stu-class").value;
+      const text = $("stu-import-text").value;
+      if (!cid || !text.trim()) return;
+      try {
+        const res = await api(`/api/classes/${encodeURIComponent(cid)}/students/import`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+        });
+        $("stu-import-msg").textContent = `导入成功：新增 ${res.added} 人，跳过重复 ${res.skipped} 人`;
+        $("stu-import-text").value = "";
+        await loadClassStudents();
+      } catch (e) {
+        $("stu-import-msg").textContent = `导入失败：${e.message}`;
+      }
+    };
+
+    window.editStudent = async (sid, oldSeat, oldName) => {
+      const seat_no = prompt("修改学号：", oldSeat);
+      if (seat_no === null) return;
+      const name = prompt("修改姓名：", oldName);
+      if (name === null) return;
+      await api(`/api/students/${encodeURIComponent(sid)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ seat_no, name }),
+      });
+      await loadClassStudents();
+    };
+
+    window.toggleStudent = async (sid, active) => {
+      await api(`/api/students/${encodeURIComponent(sid)}/${active ? "restore" : "archive"}`, { method: "POST" });
+      await loadClassStudents();
+    };
+
+    window.adminCreateTeacher = async () => {
+      await api("/api/admin/teachers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: $("adm-u").value.trim(),
+          display_name: $("adm-dn").value.trim(),
+          password: $("adm-pw").value,
+          is_admin: $("adm-is-admin").checked,
+        }),
+      });
+      $("adm-u").value = ""; $("adm-dn").value = ""; $("adm-pw").value = "";
+      await loadManage();
+    };
+
+    window.adminToggleTeacher = async (tid) => {
+      await api(`/api/admin/teachers/${encodeURIComponent(tid)}/toggle`, { method: "POST" });
+      await loadManage();
+    };
+
+    window.adminResetPwd = async (tid, uname) => {
+      const password = prompt(`为账号 ${uname} 设置新密码（至少 6 位）：`);
+      if (!password || password.length < 6) return;
+      await api(`/api/admin/teachers/${encodeURIComponent(tid)}/reset-password`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      alert("密码已重置，该账号原有登录会话已失效。");
+    };
+
+    window.adminCreateClass = async () => {
+      const name = $("adm-cls-name").value.trim();
+      if (!name) return alert("请填写班级名称");
+      await api("/api/admin/classes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          workbook_id: $("adm-cls-wb").value,
+        }),
+      });
+      $("adm-cls-name").value = "";
+      await loadManage();
+    };
+
+    $("login-btn").onclick = async () => {
+      $("login-err").textContent = "";
+      try {
+        const res = await api("/api/auth/login", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ username: $("u").value, password: $("p").value }),
         });
+        currentUser = res.teacher || null;
         showTab("exceptions");
       } catch (e) { $("login-err").textContent = "登录失败，请检查账号密码"; }
     };
-    $("logout-btn").onclick = async () => { await api("/api/auth/logout", { method: "POST" }); showLogin(); };
+    $("logout-btn").onclick = async () => { await api("/api/auth/logout", { method: "POST" }); currentUser = null; showLogin(); };
     document.querySelectorAll("#nav button[data-tab]").forEach(b => b.onclick = () => showTab(b.dataset.tab));
     $("ak-draft-btn").onclick = async () => {
       const page = $("ak-page").value, f = $("ak-file").files[0];
       if (!page || !f) return alert("请填写页码并选择空白页图片");
-      $("ak-status").textContent = "AI 起草中（约 20–60 秒）...";
-      const fd = new FormData(); fd.append("page", page); fd.append("file", f);
-      const res = await api("/api/answer-keys/draft", { method: "POST", body: fd });
+      $("ak-status").textContent = `已提交第 ${page} 页后台 AI 起草（可点右上角「处理队列」看进度，切页不中断）...`;
+      const fd = new FormData();
+      fd.append("page", page);
+      fd.append("workbook_id", selectedAkWorkbook);
+      fd.append("file", f);
+      await api("/api/answer-keys/draft", { method: "POST", body: fd });
+      await loadAnswerKeys();
       await openAk(Number(page));
-      $("ak-status").textContent = `第 ${page} 页起草完成（校验错误 ${res.validation_errors.length} 条），请在下方仿作业本页面核对并发布。`;
-      loadAnswerKeys();
+      refreshQueueStatus(false);
     };
     $("ak-save-draft").onclick = () => saveAk(false);
     $("ak-approve").onclick = () => saveAk(true);
+    $("ak-delete-page").onclick = () => deleteCurrentAk();
+    $("ak-reassign-btn").onclick = () => reassignCurrentAk();
 
-    api("/api/auth/me").then(() => showTab("exceptions")).catch(() => showLogin());
+    api("/api/auth/me").then(me => { currentUser = me.teacher || null; showTab("exceptions"); }).catch(() => showLogin());
   </script>
 </body>
 </html>

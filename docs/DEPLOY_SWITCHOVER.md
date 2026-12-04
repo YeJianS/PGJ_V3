@@ -1,94 +1,120 @@
-# PGJ V3 服务器替换上线与回滚清单
+# PGJ V3 生产部署、Git 同步更新与回滚手册
 
-适用前提：用户确认替换窗口后执行。**绝不修改旧服务器 `/srv/cat`、`cat@` 服务、Caddy 端口配置，也绝不修改旧业务数据 `/srv/pgj/app/data`。**
+> 生产主机：`ubuntu@101.43.57.107`  
+> 生产域名：`https://pgj.cycat.xyz`（Caddy 反代至 `127.0.0.1:8766`，不改动 `/etc/caddy/pgj.caddy` 及同机其他 `cat@*` 服务）  
+> Git 仓库：`https://gitee.com/ye-jiansheng-cy/pgj_v3.git`（`main` 分支）
 
-## 1. 目录与隔离原则
+## 1. 服务器目录规划
 
-| 项目 | 位置 | 说明 |
+| 路径 | 用途 | 维护策略 |
 | --- | --- | --- |
-| 旧版程序与数据（只读保留） | `/srv/pgj/app`、`/srv/pgj/app/data` | 仅用于只读迁移账号/班级/名单/设备口令，作为 10 秒回滚基线 |
-| V3 程序目录 | `/srv/pgj/v3/app` | 独立运行目录与 `.venv` |
-| V3 数据目录 | `/srv/pgj/v3/data` | 独立 SQLite、照片、配图与回放记录 |
-| 反代与端口 | `https://pgj.cycat.xyz` → `127.0.0.1:8766` | 沿用现有 `/etc/caddy/pgj.caddy`，不对外暴露 8766 |
-| systemd 服务 | `/etc/systemd/system/pgj-backend.service` | 备份旧文件后再切换，支持一键回滚 |
+| `/srv/pgj/app` | 旧版 V2 程序与数据（4.2G） | 停服后只读保留，作为应急回滚基线 |
+| `/srv/pgj/backups/before-question-tags-b4a0d78-20261203` | 旧版最后一个备份 + `pgj-backend.service.v2.bak` | 仅保留此最新备份，历史多余备份已清理 |
+| `/srv/pgj/v3/app` | PGJ V3 Git 工作区与 `.venv`、`.env` | 通过 `git pull --ff-only origin main` 同步更新 |
+| `/srv/pgj/v3/data` | PGJ V3 独立运行数据（SQLite、原图、配图、高亮缓存） | 独立于 Git 仓库，升级代码不影响数据 |
 
-## 2. 上线前核查（切换前完成）
+## 2. 首次部署步骤（Git 同步方式）
 
-1. 本地 `uv run python -m unittest discover -s tests -v` 全部通过，工作区干净并已推送至远端 `pgj_v3`。
-2. 确认教室采集机（N150）处于空闲状态，无正在上传的作业队列。
-3. 准备好按量计费的 DashScope API Key（不把个人 Token Plan 用于自动批量后端）。
-
-## 3. 切换步骤（需用户授权后在服务器执行）
-
-### 3.1 准备 V3 程序与依赖（不影响正在运行的旧服务）
+### 2.1 拉取代码并创建虚拟环境
 
 ```bash
-sudo -u pgj mkdir -p /srv/pgj/v3/app /srv/pgj/v3/data
-# 传输或克隆已发布提交到 /srv/pgj/v3/app
-cd /srv/pgj/v3/app
-sudo -u pgj uv sync --frozen
+sudo mkdir -p /srv/pgj/v3/data
+sudo chown -R pgj:pgj /srv/pgj/v3
+sudo -u pgj git clone https://gitee.com/ye-jiansheng-cy/pgj_v3.git /srv/pgj/v3/app
+sudo -u pgj python3 -m venv /srv/pgj/v3/app/.venv
+sudo -u pgj /srv/pgj/v3/app/.venv/bin/pip install --upgrade pip
+sudo -u pgj /srv/pgj/v3/app/.venv/bin/pip install -e /srv/pgj/v3/app
 ```
 
-在 `/srv/pgj/v3/app/.env` 写入生产按量计费密钥（权限 `600`，属主 `pgj`）：
+### 2.2 配置生产 `.env`（权限 `600`，属主 `pgj:pgj`，严禁入 Git）
 
-```bash
-DASHSCOPE_API_KEY=<按量计费密钥>
-PGJ_VLM_MODEL=qwen3-vl-plus
-```
-
-### 3.2 只读导入旧库基础数据（教师账号、班级、名单、N150 设备口令哈希）
-
-```bash
-cd /srv/pgj/v3/app
-sudo -u pgj .venv/bin/python scripts/import_legacy_data.py \
-  --legacy-db /srv/pgj/app/data/<旧库文件名>.sqlite3 \
-  --data-dir /srv/pgj/v3/data
-```
-
-说明：脚本以 SQLite `mode=ro` 只读打开旧库，保留原密码哈希与设备 `token_hash`，教师与教室 N150 采集机无需重设密码或重新配对。
-
-### 3.3 备份并切换 `pgj-backend.service`
-
-```bash
-sudo cp /etc/systemd/system/pgj-backend.service /srv/pgj/backups/pgj-backend.service.v2.bak
-```
-
-将 `/etc/systemd/system/pgj-backend.service` 中的工作目录与启动命令切换为：
+在 `/srv/pgj/v3/app/.env` 中写入生产按量计费模型配置（主线模型 `glm-5.3-flash`）：
 
 ```ini
+PGJ_VLM_ENDPOINT=https://open.bigmodel.cn/api/paas/v4/chat/completions
+PGJ_VLM_API_KEY=<智谱按量计费 Key>
+PGJ_VLM_MODEL=glm-5.3-flash
+PGJ_GLM_API_KEY=<智谱按量计费 Key>
+PGJ_DRAFTER_MODEL=glm-5.3-flash
+```
+
+```bash
+sudo chown pgj:pgj /srv/pgj/v3/app/.env
+sudo chmod 600 /srv/pgj/v3/app/.env
+```
+
+### 2.3 停旧服并只读迁移旧库基础数据（保留原采集端联系）
+
+```bash
+sudo cp /etc/systemd/system/pgj-backend.service /srv/pgj/backups/before-question-tags-b4a0d78-20261203/pgj-backend.service.v2.bak
+sudo systemctl stop pgj-backend
+
+sudo -u pgj /srv/pgj/v3/app/.venv/bin/python /srv/pgj/v3/app/scripts/import_legacy_data.py \
+  --legacy-db /srv/pgj/app/data/backend/cat.sqlite3 \
+  --data-dir /srv/pgj/v3/data \
+  --default-workbook-id 3S-SX-KTZYB
+```
+
+**采集端无缝衔接说明**：
+- 脚本以 SQLite `mode=ro` 只读打开旧库，完整保留原教师密码哈希、班级/学生 ID 以及所有有效采集设备的 `token_hash`。
+- V3 完整兼容旧采集端协议（`/api/capture-device/roster`、`/api/capture-device/events`），教室采集机 `classroom.json` **无需任何改动**即可继续上传。
+- **一机多班共用**（如同一台采集端同时采 `205`、`206`、`301` 及后续新增的 `302`）：直接在网页端 **「管理 → 采集设备」** 点该设备旁的 **「改班级」** 勾选所有需要共用的班级并保存即可，后台按页眉手写班级自动把各班作业路由到对应任课教师工作台，无需改采集端或换 Token。
+
+### 2.4 切换 systemd 服务并验收
+
+将 `/etc/systemd/system/pgj-backend.service` 更新为：
+
+```ini
+[Unit]
+Description=PGJ V3 Homework Capture & Grading Backend
+After=network.target
+
+[Service]
+Type=simple
+User=pgj
+Group=pgj
 WorkingDirectory=/srv/pgj/v3/app
 EnvironmentFile=/srv/pgj/v3/app/.env
 ExecStart=/srv/pgj/v3/app/.venv/bin/python -m pgj --host 127.0.0.1 --port 8766 --data-dir /srv/pgj/v3/data --proxy-headers
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
 ```
 
-重载并重启服务：
+重载启动并执行烟雾检查：
 
 ```bash
 sudo systemctl daemon-reload
+sudo systemctl start pgj-backend
+sudo systemctl status pgj-backend --no-pager
+/srv/pgj/v3/app/.venv/bin/python /srv/pgj/v3/app/scripts/smoke_check.py --base-url http://127.0.0.1:8766
+curl -sS https://pgj.cycat.xyz/api/health
+```
+
+## 3. 日常 Git 同步更新步骤
+
+本地测试通过并推送到 Gitee `main` 后，在服务器上执行：
+
+```bash
+sudo -u pgj git -C /srv/pgj/v3/app pull --ff-only origin main
+# 仅当 pyproject.toml 依赖有变化时执行：
+# sudo -u pgj /srv/pgj/v3/app/.venv/bin/pip install -e /srv/pgj/v3/app
 sudo systemctl restart pgj-backend
 sudo systemctl status pgj-backend --no-pager
+/srv/pgj/v3/app/.venv/bin/python /srv/pgj/v3/app/scripts/smoke_check.py --base-url http://127.0.0.1:8766
 ```
 
-### 3.4 切换后烟雾验收
+## 4. 10 秒应急回滚预案
+
+因旧版 `/srv/pgj/app` 与数据库全程只读未改动，如遇阻断问题可立即切回旧版：
 
 ```bash
-cd /srv/pgj/v3/app
-.venv/bin/python scripts/smoke_check.py --base-url http://127.0.0.1:8766
-```
-
-预期全部 `[OK]`：`health -> 200`、`roster -> 401`、`classes -> 401`。随后执行：
-1. 浏览器打开 `https://pgj.cycat.xyz`，用原教师账号登录，核对班级与名单；
-2. 教室 N150 实拍 1 张测试页，确认上传成功并进入异步队列；
-3. 上传空白作业本页起草并发布答案表，确认自动批改、小题特写审核与大屏统计闭环通过；
-4. 实采补齐 8 张封存验收样本（凑满 ≥30 张）并补记阶段 1 完整封存验收报告。
-
-## 4. 10 秒快速回滚预案
-
-如切换后发现任何阻断问题，立即恢复旧服务（旧数据全程未被改动）：
-
-```bash
-sudo cp /srv/pgj/backups/pgj-backend.service.v2.bak /etc/systemd/system/pgj-backend.service
+sudo cp /srv/pgj/backups/before-question-tags-b4a0d78-20261203/pgj-backend.service.v2.bak /etc/systemd/system/pgj-backend.service
 sudo systemctl daemon-reload
 sudo systemctl restart pgj-backend
-curl -s -o /dev/null -w 'health:%{http_code}\n' http://127.0.0.1:8766/api/health
+curl -sS http://127.0.0.1:8766/api/health
 ```
