@@ -56,6 +56,28 @@ class CanonicalAndGraderTests(unittest.TestCase):
         self.assertEqual(judgments["q1-f9"].verdict, "correct")
         self.assertEqual(judgments["q1-f1"].verdict, "correct")
 
+    def test_grade_deterministic_integer_range(self) -> None:
+        answer_key = {
+            "rules": [
+                {"rule_id": "r1", "kind": "integer", "field_ids": ["q1_f1"], "expected_min": 15, "expected_max": 20},
+                {"rule_id": "r2", "kind": "integer", "field_ids": ["q1_f2"], "expected_min": 15, "expected_max": 20},
+                {"rule_id": "r3", "kind": "integer", "field_ids": ["q1_f3"], "expected_min": 15, "expected_max": 20},
+                {"rule_id": "r4", "kind": "integer", "field_ids": ["q1_f4"], "expected_min": 15, "expected_max": 20},
+            ]
+        }
+        transcriptions = {
+            "q1_f1": {"status": "written", "literal": "15"},
+            "q1_f2": {"status": "written", "literal": "20"},
+            "q1_f3": {"status": "written", "literal": "14"},
+            "q1_f4": {"status": "written", "literal": "21"},
+        }
+        judgments, pending = grade_deterministic(answer_key, transcriptions)
+        self.assertEqual(pending, [])
+        self.assertEqual(judgments["q1_f1"].verdict, "correct")
+        self.assertEqual(judgments["q1_f2"].verdict, "correct")
+        self.assertEqual(judgments["q1_f3"].verdict, "incorrect")
+        self.assertEqual(judgments["q1_f4"].verdict, "incorrect")
+
     def test_evaluator_metrics_and_guards(self) -> None:
         rows = [
             evaluate_field(

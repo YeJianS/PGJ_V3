@@ -70,6 +70,22 @@ class CurriculumCatalog:
         )
 
 
+def _is_strict_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def format_integer_expected(rule: dict[str, Any]) -> str:
+    """Format an integer rule's expected value or inclusive [expected_min, expected_max] range."""
+    emin = rule.get("expected_min")
+    emax = rule.get("expected_max")
+    if _is_strict_int(emin) and _is_strict_int(emax):
+        return str(emin) if emin == emax else f"{emin}-{emax}"
+    exp = rule.get("expected")
+    if _is_strict_int(exp):
+        return str(exp)
+    return ""
+
+
 def validate_answer_key(
     ak: dict[str, Any],
     *,
@@ -126,8 +142,16 @@ def validate_answer_key(
         covered_fids.extend(fids)
 
         if kind == "integer":
-            if len(fids) != 1 or not isinstance(r.get("expected"), int):
-                errors.append(f"integer rule {rid} must have 1 field_id and int expected")
+            has_single = _is_strict_int(r.get("expected"))
+            has_range = (
+                _is_strict_int(r.get("expected_min"))
+                and _is_strict_int(r.get("expected_max"))
+                and int(r["expected_min"]) <= int(r["expected_max"])
+            )
+            if len(fids) != 1 or not (has_single or has_range):
+                errors.append(
+                    f"integer rule {rid} must have 1 field_id and int expected or valid [expected_min, expected_max] range"
+                )
         elif kind == "choice":
             if len(fids) != 1 or not isinstance(r.get("accepted"), list):
                 errors.append(f"choice rule {rid} must have 1 field_id and accepted list (empty list allowed for expected-blank checkboxes)")
@@ -247,7 +271,7 @@ def render_teacher_review_markdown(
             r = rule_by_fid.get(fid, {})
             kind = r.get("kind", "")
             if kind == "integer":
-                ans = f"`{r.get('expected')}`（{r.get('basis', '')}）"
+                ans = f"`{format_integer_expected(r)}`（{r.get('basis', '')}）"
             elif kind == "choice":
                 ans = f"`{' / '.join(str(x) for x in r.get('accepted', []))}`（{r.get('basis', '')}）"
             else:

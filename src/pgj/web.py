@@ -14,7 +14,12 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, Response, Uploa
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from .answer_key import CurriculumCatalog, render_teacher_review_markdown, validate_answer_key
+from .answer_key import (
+    CurriculumCatalog,
+    format_integer_expected,
+    render_teacher_review_markdown,
+    validate_answer_key,
+)
 from .drafter import draft_answer_key_from_blank_page, materialize_question_figures
 from .service import build_exception_list
 from .storage import PGJStore, UNASSIGNED_WORKBOOK_ID
@@ -196,6 +201,8 @@ def create_app(
             ak, errors = draft_answer_key_from_blank_page(
                 drafter_vlm, saved_path, page=page, workbook_id=workbook_id, catalog=cat
             )
+            if not ak.get("questions"):
+                raise RuntimeError(f"AI 起草未返回有效题目（validation_errors={errors}）")
             if wb_meta.get("grade"):
                 ak["grade"] = int(wb_meta["grade"])
             ak["blank_photo_sha256"] = str(blank_sha)
@@ -441,7 +448,7 @@ def create_app(
                                 "question_title": q_display,
                                 "prompt_label": plabel,
                                 "question_text": qtext,
-                                "expected": str(r.get("expected", "")) if r.get("kind") == "integer" else (
+                                "expected": format_integer_expected(r) if r.get("kind") == "integer" else (
                                     "/".join(str(x) for x in r.get("accepted", [])) if r.get("kind") == "choice" else ""
                                 ),
                                 "knowledge_ids": list(r.get("knowledge_ids", [])),
@@ -641,13 +648,18 @@ def create_app(
             "drafting_jobs": active_jobs,
         }
 
+    def _catalog_for_workbook(workbook_id: str) -> CurriculumCatalog:
+        wbs = {w["id"]: w for w in store.list_workbooks()}
+        cur_file = str(wbs.get(workbook_id, {}).get("curriculum_file") or "curriculum-g2a.json")
+        return CurriculumCatalog.load(cur_file)
+
     @app.get("/api/answer-keys/{page}")
     def get_answer_key(page: int, request: Request, workbook_id: str = "WB-G2A-2025") -> dict[str, Any]:
         require_teacher(request)
         ak = store.get_answer_key(workbook_id, page)
         if not ak:
             raise HTTPException(status_code=404, detail="答案表不存在")
-        cat = CurriculumCatalog.load("curriculum-g2a.json")
+        cat = _catalog_for_workbook(workbook_id)
         blank_sha = ak.get("blank_photo_sha256") or ak.get("draft_meta", {}).get("source_sha256")
         has_blank = bool(blank_sha and store.photo_path(str(blank_sha)).is_file())
         return {
@@ -769,7 +781,7 @@ def create_app(
         if workbook_id:
             ak["workbook_id"] = workbook_id
         ak["status"] = "teacher_approved" if body.approve else "draft"
-        cat = CurriculumCatalog.load("curriculum-g2a.json")
+        cat = _catalog_for_workbook(str(ak.get("workbook_id") or workbook_id or "WB-G2A-2025"))
         errors = validate_answer_key(ak, catalog=cat)
         if errors:
             raise HTTPException(status_code=422, detail={"validation_errors": errors})
@@ -872,7 +884,7 @@ def create_app(
                         fid = f["field_id"]
                         r = rule_by_fid.get(fid, {})
                         expected_text = (
-                            f"{r.get('expected')}（{r.get('basis', '')}）"
+                            f"{format_integer_expected(r)}（{r.get('basis', '')}）"
                             if r.get("kind") == "integer"
                             else (
                                 f"{' / '.join(str(x) for x in r.get('accepted', []))}（{r.get('basis', '')}）"

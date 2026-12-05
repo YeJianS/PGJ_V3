@@ -106,6 +106,7 @@ class Phase1ServiceTests(unittest.TestCase):
     def test_extract_json_object_handles_fences_and_trailing_text(self) -> None:
         self.assertEqual(extract_json_object('```json\n{"a": 1}\n```\nextra'), {"a": 1})
         self.assertEqual(extract_json_object('prefix {"x": {"y": 2}} trailing {"z": 3}'), {"x": {"y": 2}})
+        self.assertEqual(extract_json_object('<think>let me check {not json}</think>\n{"ok": true}'), {"ok": True})
 
     def test_curriculum_catalog_and_validation(self) -> None:
         cat = CurriculumCatalog.load("curriculum-g2a.json")
@@ -126,6 +127,15 @@ class Phase1ServiceTests(unittest.TestCase):
         bad2["rules"][0]["knowledge_ids"] = ["KP-NONEXISTENT"]
         errs2 = validate_answer_key(bad2, catalog=cat)
         self.assertTrue(any("KP-NONEXISTENT" in e for e in errs2))
+
+        # Accept valid integer range and reject inverted range
+        ranged = _sample_answer_key()
+        ranged["rules"][0].pop("expected")
+        ranged["rules"][0]["expected_min"] = 15
+        ranged["rules"][0]["expected_max"] = 20
+        self.assertEqual(validate_answer_key(ranged, catalog=cat), [])
+        ranged["rules"][0]["expected_min"] = 25
+        self.assertTrue(validate_answer_key(ranged, catalog=cat))
 
     def test_teacher_review_markdown_and_checklist(self) -> None:
         cat = CurriculumCatalog.load("curriculum-g2a.json")

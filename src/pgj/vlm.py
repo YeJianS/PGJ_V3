@@ -24,6 +24,7 @@ MODEL_PRICING_CNY_PER_1M: dict[str, tuple[float, float]] = {
     "qwen-vl-max": (1.6, 4.0),
     "qwen4-max": (10.0, 30.0),
     "glm-5.3-flash": (0.1, 0.1),
+    "MiniMax-M4": (5.0, 20.0),
 }
 
 
@@ -51,8 +52,8 @@ def estimate_cost_cny(model: str, prompt_tokens: int, completion_tokens: int) ->
 
 
 def extract_json_object(text: str) -> dict[str, Any]:
-    """Extract the first valid JSON object from model text (handles fences and trailing text)."""
-    cleaned = text.strip()
+    """Extract the first valid JSON object from model text (handles <think> blocks, fences, and trailing text)."""
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
     fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.DOTALL)
     if fence:
         cleaned = fence.group(1)
@@ -117,16 +118,32 @@ class VLMClient:
 
     @classmethod
     def for_drafter(cls) -> "VLMClient":
-        """Create a VLMClient for blank-page answer-key drafting (prefers GLM-5.3-Flash when configured)."""
+        """Create a VLMClient for blank-page answer-key drafting (supports MiniMax-M4, GLM-5.3-Flash, or fallback VLM)."""
         load_dotenv()
+        drafter_model = os.environ.get("PGJ_DRAFTER_MODEL", "").strip()
         if os.environ.get("PGJ_DRAFTER_API_KEY"):
             return cls(
                 endpoint=os.environ.get(
                     "PGJ_DRAFTER_ENDPOINT",
-                    "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+                    "https://api.minimaxi.com/v1/chat/completions"
+                    if drafter_model.lower().startswith("minimax")
+                    else "https://open.bigmodel.cn/api/paas/v4/chat/completions",
                 ),
                 api_key=os.environ["PGJ_DRAFTER_API_KEY"],
-                model=os.environ.get("PGJ_DRAFTER_MODEL", "glm-5.3-flash"),
+                model=drafter_model or "MiniMax-M4",
+            )
+        minimax_key = os.environ.get("PGJ_MINIMAX_KEY") or os.environ.get("PGJ_MINIMAX_API_KEY")
+        if minimax_key and (not drafter_model or drafter_model.lower().startswith("minimax")):
+            return cls(
+                endpoint=os.environ.get(
+                    "PGJ_MINIMAX_ENDPOINT",
+                    "https://api.minimaxi.com/v1/chat/completions",
+                ),
+                api_key=minimax_key.strip(),
+                model=drafter_model or "MiniMax-M4",
+                timeout_seconds=max(
+                    360.0, float(os.environ.get("PGJ_VLM_TIMEOUT_SECONDS", "180"))
+                ),
             )
         if os.environ.get("PGJ_GLM_API_KEY"):
             return cls(
@@ -135,7 +152,7 @@ class VLMClient:
                     "https://open.bigmodel.cn/api/paas/v4/chat/completions",
                 ),
                 api_key=os.environ["PGJ_GLM_API_KEY"],
-                model=os.environ.get("PGJ_DRAFTER_MODEL", "glm-5.3-flash"),
+                model=drafter_model or "glm-5.3-flash",
             )
         return cls()
 
@@ -162,18 +179,28 @@ class VLMClient:
         else:
             user_content = user_text
 
+        is_minimax = (
+            "minimaxi.com" in self.endpoint
+            or "minimax.io" in self.endpoint
+            or self.model.lower().startswith("minimax")
+        )
         payload: dict[str, Any] = {
             "model": self.model,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "response_format": {"type": "json_object"},
+            "temperature": max(0.01, float(temperature)) if is_minimax else temperature,
+            "max_tokens": max(max_tokens, 32768) if is_minimax else max_tokens,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_content},
             ],
         }
+        if not is_minimax:
+            payload["response_format"] = {"type": "json_object"}
+        # MiniMax-M4 always thinks (defaults to max effort); set explicit effort and split reasoning
+        if is_minimax:
+            payload["reasoning_effort"] = reasoning_effort or ("medium" if enable_thinking else "low")
+            payload["reasoning_split"] = True
         # DashScope Qwen3/Qwen3-VL supports enable_thinking flag in request body
-        if "dashscope" in self.endpoint or self.model.startswith("qwen3"):
+        elif "dashscope" in self.endpoint or self.model.startswith("qwen3"):
             payload["enable_thinking"] = enable_thinking
         # Zhipu GLM-4.5V / GLM-5.3-Flash supports thinking={"type": "enabled"|"disabled"}
         elif "bigmodel.cn" in self.endpoint or self.model.startswith("glm-"):
@@ -204,13 +231,34 @@ class VLMClient:
             resp.raise_for_status()
             data = resp.json()
         latency_ms = int((time.perf_counter() - t0) * 1000)
+        if data.get("base_resp", {}).get("status_code", 0) not in (0, None):
+            raise RuntimeError(f"VLM API error: {data.get('base_resp')}")
 
-        raw_text = data["choices"][0]["message"]["content"]
+        choice0 = data["choices"][0]
+        finish_reason = choice0.get("finish_reason")
+        raw_text = choice0["message"].get("content") or ""
         if isinstance(raw_text, list):
             raw_text = "".join(
                 part.get("text", "") for part in raw_text if isinstance(part, dict)
             )
-        parsed = extract_json_object(raw_text)
+        if finish_reason == "length":
+            cleaned_chk = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL).strip()
+            fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned_chk, flags=re.DOTALL)
+            if fence:
+                cleaned_chk = fence.group(1)
+            first_brace = cleaned_chk.find("{")
+            if first_brace == -1:
+                raise RuntimeError(f"VLM output truncated before JSON (finish_reason=length, max_tokens={payload['max_tokens']})")
+            try:
+                parsed, _ = json.JSONDecoder().raw_decode(cleaned_chk, first_brace)
+                if not isinstance(parsed, dict):
+                    raise ValueError("top-level JSON is not a dict")
+            except Exception as exc:
+                raise RuntimeError(
+                    f"VLM JSON output truncated (finish_reason=length, max_tokens={payload['max_tokens']})"
+                ) from exc
+        else:
+            parsed = extract_json_object(raw_text)
 
         u = data.get("usage", {})
         pt = int(u.get("prompt_tokens", 0))

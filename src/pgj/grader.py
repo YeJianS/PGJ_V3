@@ -63,14 +63,31 @@ def grade_deterministic(
                     source="blank_or_unclear",
                 )
             elif parsed.state == "integer":
-                expected = int(rule["expected"])
-                ok = parsed.value == expected
+                emin = rule.get("expected_min")
+                emax = rule.get("expected_max")
+                if (
+                    isinstance(emin, int)
+                    and not isinstance(emin, bool)
+                    and isinstance(emax, int)
+                    and not isinstance(emax, bool)
+                    and emin <= emax
+                ):
+                    ok = emin <= int(parsed.value) <= emax
+                    reason = (
+                        f"integer_in_range_{emin}_{emax}"
+                        if ok
+                        else f"expected_{emin}_{emax}_got_{parsed.value}"
+                    )
+                else:
+                    expected = int(rule["expected"])
+                    ok = parsed.value == expected
+                    reason = "exact_integer_match" if ok else f"expected_{expected}_got_{parsed.value}"
                 judgments[fid] = FieldJudgment(
                     field_id=fid,
                     rule_id=rule_id,
                     kind=kind,
                     verdict="correct" if ok else "incorrect",
-                    reason="exact_integer_match" if ok else f"expected_{expected}_got_{parsed.value}",
+                    reason=reason,
                     source="deterministic",
                     canonical_value=parsed.normalized_text,
                 )

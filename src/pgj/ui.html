@@ -84,8 +84,11 @@
     .wb-slot input.wb-inline-input.wide { width: 82px; }
     .wb-open { background: #fff; border: 1px solid #e6dec8; border-radius: 8px; padding: 10px 12px; margin: 0 0 10px 14px; }
     .wb-subq-stem { font-size: 15px; font-weight: 600; color: #1f2328; line-height: 1.6; margin-bottom: 6px; font-family: "KaiTi", "STKaiti", "Songti SC", serif; }
-    .wb-open .basis-lbl { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .wb-open .basis-lbl { font-size: 12px; color: var(--muted); margin-bottom: 4px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
     .wb-open textarea { width: 100%; min-height: 58px; margin-top: 2px; padding: 7px 9px; font-size: 13px; border: 1px solid var(--border); border-radius: 6px; font-family: inherit; color: #0550ae; background: #fafdff; }
+    .wb-mode-btn { padding: 1px 6px; font-size: 11px; border: 1px solid #d0d7de; border-radius: 4px; background: #f6f8fa; color: #57606a; cursor: pointer; margin-left: 6px; flex-shrink: 0; }
+    .wb-mode-btn:hover { border-color: var(--accent); color: var(--accent); background: #eef6ff; }
+    .wb-tip-bar { font-size: 12px; color: #57606a; background: #f6f8fa; border: 1px solid #e6dec8; border-radius: 6px; padding: 6px 10px; margin-bottom: 12px; }
 
     /* Charts & Tables -> Classroom Data Dashboard (Dark Big-Screen Style) */
     .dashboard-shell { background: radial-gradient(circle at top right, #1a2947, #0b1220 70%); color: #e6edf3; border-radius: 14px; padding: 20px 22px; box-shadow: 0 10px 30px rgba(8,15,30,0.28); }
@@ -947,6 +950,51 @@
       renderWorkbookSheet();
     };
 
+    function _formatIntegerRuleVal(r) {
+      if (typeof r.expected_min === "number" && typeof r.expected_max === "number") {
+        return r.expected_min === r.expected_max ? String(r.expected_min) : `${r.expected_min}-${r.expected_max}`;
+      }
+      return r.expected ?? "";
+    }
+
+    window.toggleRuleKind = (ruleId, targetKind) => {
+      if (!currentAk) return;
+      currentAk = collectWorkbookEdits();
+      const r = (currentAk.rules || []).find(x => x.rule_id === ruleId);
+      if (!r) return;
+      const fMap = {};
+      for (const q of (currentAk.questions || [])) {
+        for (const f of (q.fields || [])) fMap[f.field_id] = f;
+      }
+      if (targetKind === "open_question") {
+        r.kind = "open_question";
+        delete r.expected;
+        delete r.expected_min;
+        delete r.expected_max;
+        delete r.accepted;
+        if (!String(r.basis || "").trim()) r.basis = "按实际作答情况判定，符合题意即可。";
+        r.requires_solution = false;
+        r.ordered_factors = false;
+      } else if (targetKind === "integer") {
+        r.kind = "integer";
+        delete r.requires_solution;
+        delete r.ordered_factors;
+        delete r.accepted;
+        const m = String(r.basis || "").match(/(\d+)\s*[-~～至到]\s*(\d+)/);
+        if (m && Number(m[1]) <= Number(m[2])) {
+          r.expected_min = Number(m[1]);
+          r.expected_max = Number(m[2]);
+          delete r.expected;
+        } else {
+          r.expected = typeof r.expected === "number" ? r.expected : 0;
+        }
+      }
+      for (const fid of (r.field_ids || [])) {
+        if (fMap[fid]) fMap[fid].slot_kind = r.kind;
+      }
+      renderWorkbookSheet();
+    };
+
     function renderWorkbookSheet() {
       const ak = currentAk;
       const ruleByFid = {};
@@ -992,16 +1040,20 @@
         if (shortFields.length) {
           const cols = editStemMode ? 1 : (Number(q.layout_cols) > 0 ? Number(q.layout_cols) : 3);
           body += `<div class="wb-grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr));">` + shortFields.map(({ f, r }) => {
-            const val = r.kind === "integer" ? (r.expected ?? "") : (r.accepted || []).join(" / ");
+            const val = r.kind === "integer" ? _formatIntegerRuleVal(r) : (r.accepted || []).join(" / ");
             const isWide = r.kind === "choice" || String(val).length >= 3;
-            const inputHtml = `<input class="wb-inline-input ${isWide ? "wide" : ""}" data-rule-id="${esc(r.rule_id)}" data-kind="${esc(r.kind)}" value="${esc(val)}" />`;
+            const ph = r.kind === "integer" ? "整数或区间如15-20" : "多项用/分隔";
+            const inputHtml = `<input class="wb-inline-input ${isWide ? "wide" : ""}" data-rule-id="${esc(r.rule_id)}" data-kind="${esc(r.kind)}" value="${esc(val)}" placeholder="${ph}" />`;
+            const toOpenBtn = `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','open_question')" title="当前按固定答案/区间精确判分（悬停说明不发给模型）；点击切换为「开放判分」并编辑模型判分提示语">转开放</button>`;
             const tpl = (f.display_template || "").trim();
             const lbl = (f.prompt_label || "").trim();
             if (editStemMode) {
-              return `<div class="wb-slot" style="gap:8px;">
-                <input data-f-lbl="${esc(f.field_id)}" value="${esc(lbl)}" placeholder="空位说明（如 三角形斜边长）" style="width:150px;padding:4px 7px;border:1px solid var(--border);border-radius:4px;font-size:12px;font-family:inherit;" />
-                <input data-f-tpl="${esc(f.field_id)}" value="${esc(tpl || (lbl + "{{slot}}"))}" placeholder="题面模板（用 {{slot}} 标记填空位）" style="flex:1;padding:4px 7px;border:1px solid var(--border);border-radius:4px;font-size:13px;font-family:inherit;" />
+              return `<div class="wb-slot" style="gap:8px;flex-wrap:wrap;">
+                <input data-f-lbl="${esc(f.field_id)}" value="${esc(lbl)}" placeholder="空位说明（如 三角形斜边长）" style="width:140px;padding:4px 7px;border:1px solid var(--border);border-radius:4px;font-size:12px;font-family:inherit;" />
+                <input data-f-tpl="${esc(f.field_id)}" value="${esc(tpl || (lbl + "{{slot}}"))}" placeholder="题面模板（用 {{slot}} 标记填空位）" style="flex:1;min-width:160px;padding:4px 7px;border:1px solid var(--border);border-radius:4px;font-size:13px;font-family:inherit;" />
                 <span class="muted" style="font-size:12px;">答案:</span>${inputHtml}
+                <input data-short-basis="${esc(r.rule_id)}" value="${esc(r.basis || "")}" placeholder="备注说明（仅展示，不发模型）" style="width:180px;padding:4px 7px;border:1px solid var(--border);border-radius:4px;font-size:12px;font-family:inherit;color:#57606a;" />
+                ${toOpenBtn}
               </div>`;
             }
             let inner = "";
@@ -1018,8 +1070,8 @@
             } else {
               inner = `<span class="expr-part">${esc(lbl)}</span>${inputHtml}`;
             }
-            const tip = r.basis ? `判分说明：${r.basis}` : "";
-            return `<div class="wb-slot" title="${esc(tip)}">${inner}</div>`;
+            const tip = r.basis ? `备注说明（固定判分不发模型）：${r.basis}` : "固定答案/区间精确判分（数字支持 15-20 区间）";
+            return `<div class="wb-slot" title="${esc(tip)}">${inner}${toOpenBtn}</div>`;
           }).join("") + `</div>`;
         }
         if (jointOpenRules.length) {
@@ -1040,11 +1092,15 @@
             const subStem = (f.question_text || "").trim();
             const fallbackLbl = (f.prompt_label || "").trim();
             const ordChecked = typeof r.ordered_factors === "boolean" ? r.ordered_factors : (isGrade2 && !!r.requires_solution);
+            const canToInt = (r.field_ids || []).length === 1;
+            const toIntBtn = canToInt
+              ? `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','integer')" title="切换为固定数字或数字区间（如 15-20）快速精确判分">转数字/区间</button>`
+              : "";
             return `
               <div class="wb-open">
                 ${subStem ? `<div class="wb-subq-stem">${esc(subStem)}</div>` : (fallbackLbl ? `<div class="wb-subq-stem">${esc(fallbackLbl)}</div>` : "")}
                 ${_renderTagBar([r.rule_id], r.knowledge_ids || [], r.competency_ids || [])}
-                <div class="basis-lbl">参考解答 / 判分要点（后台判分依据）：</div>
+                <div class="basis-lbl"><span>参考解答 / 判分要点（将发给模型判定）：</span>${toIntBtn}</div>
                 <textarea data-open-rule-id="${esc(r.rule_id)}">${esc(r.basis || "")}</textarea>
                 <div style="margin-top:6px;display:flex;gap:14px;font-size:12px;">
                   <label><input type="checkbox" data-req-sol="${esc(r.rule_id)}" ${r.requires_solution ? "checked" : ""} /> 须写出算式</label>
@@ -1074,6 +1130,7 @@
           <h2>数学课堂作业本 · 第 ${ak.page} 页</h2>
           <span class="badge ${ak.status === "teacher_approved" ? "correct" : "uncertain"}">${ak.status === "teacher_approved" ? "已审核发布" : "草稿 · 待教师核对"}</span>
         </div>
+        ${qHtml ? `<div class="wb-tip-bar">💡 数字空支持填单个整数或范围区间（如 <code>15-20</code>），按数值精确判分；如需模型按文字标准判分，点右侧「转开放」即可直接编辑模型判分提示语。</div>` : ""}
         ${qHtml || `<div style="padding:20px 10px;text-align:center;">
           <p class="muted" style="margin-bottom:12px;">该作业页已导入空白原页图，尚未生成结构化题目与答案草稿。</p>
           <button class="btn primary" onclick="draftFromExistingBlank()">基于左侧空白原页，一键 AI 起草</button>
@@ -1113,8 +1170,24 @@
         const r = ruleMap[inp.dataset.ruleId];
         if (!r) return;
         const v = inp.value.trim();
-        if (r.kind === "integer") r.expected = v === "" ? null : Number(v);
-        else if (r.kind === "choice") r.accepted = v.split(/[\/／,，]/).map(s => s.trim()).filter(Boolean);
+        if (r.kind === "integer") {
+          const rm = v.match(/^(-?\d+)\s*[-~～至到]\s*(-?\d+)$/);
+          if (rm) {
+            r.expected_min = Number(rm[1]);
+            r.expected_max = Number(rm[2]);
+            delete r.expected;
+          } else {
+            r.expected = v === "" ? null : Number(v);
+            delete r.expected_min;
+            delete r.expected_max;
+          }
+        } else if (r.kind === "choice") {
+          r.accepted = v.split(/[\/／,，]/).map(s => s.trim()).filter(Boolean);
+        }
+      });
+      document.querySelectorAll("#wb-sheet input[data-short-basis]").forEach(inp => {
+        const r = ruleMap[inp.dataset.shortBasis];
+        if (r) r.basis = inp.value.trim();
       });
       document.querySelectorAll("#wb-sheet textarea[data-open-rule-id]").forEach(ta => {
         const r = ruleMap[ta.dataset.openRuleId];

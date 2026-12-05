@@ -38,14 +38,15 @@ STRUCTURE_SYSTEM_PROMPT = (
     "   - 若某道大题带有插图、示意图、情景图或配图表格，仅在大题级可选提供 figure_box: [xmin, ymin, xmax, ymax]（0..1000 归一化坐标），"
     "用于系统裁剪原题配图（不参与判分）。无插图则省略。\n"
     "   - 为每个学生作答空分配唯一空号（如 q1_f1, q1_f2...），必须提供：\n"
-    "     * prompt_label：简短纯文字题面（不含答案，如“9×4=”、“( )×9=54”）；\n"
+    "     * prompt_label：简短纯文字题面（不含答案，如“9×4=”、“( )×9=54”；若是看图填物品长度/数量，尽量写出具体物品名称，如“铅笔长( )个□”、“美工刀长( )个□”，不要笼统写“第三件物品”）；\n"
     "     * display_template：原版式填空模板，用 {{slot}} 标记填空框位置（如“9×4={{slot}}”、“({{slot}})×9=54”）；"
     "【硬性要求】每个单空 field 的 display_template 只能包含 1 个 {{slot}}！若一句话里有两个空（如“铅笔长( )厘米，橡皮长( )厘米”），必须拆分为两个独立的短模板（如“（1）铅笔长({{slot}})厘米”与“橡皮长({{slot}})厘米”），严禁把整句含两个空重复填进两个 field！\n"
     "     * question_text：若是应用题/解答题或带独立小问文字，填写该小问的完整原题文字。\n"
     "3. 判法 kind 仅允许三种：\n"
-    "   - integer：单格填写整数（口算、括号填数、填空数字），给出整数 expected 和简短 basis。\n"
+    "   - integer：单格填写确定整数（口算、括号填数、看图数数、尺子读数），给出整数 expected（若为确定整数区间也可给 expected_min 与 expected_max）和简短 basis。\n"
     "   - choice：单格填写固定文字/符号/乘法口诀/选项，给出 accepted 数组和简短 basis。\n"
-    "   - open_question：需要列式解答的应用题、看图解答题或开放填空，先给出简短占位 basis 和布尔值 requires_solution（深度解答将在下一步单独完成）。\n"
+    "   - open_question：需要列式解答的应用题、看图解答题，或无唯一固定数值的实测/开放填空（如“用步测教室的长和宽”“填出不同的算式”），先给出简短占位 basis 和布尔值 requires_solution："
+    "需要写算式或解答步骤的应用题设 requires_solution=true；只需直接填数/画图/实测的开放填空必须设 requires_solution=false。\n"
     "   - 【硬性要求】每一条 integer 或 choice 规则的 field_ids 必须严格只有 1 个空号！严禁把多个空合并进同一条 integer 或 choice 规则（例如 4 个勾选括号必须拆成 4 条独立 choice 规则，应画√的 accepted 写 [\"√\",\"✓\"]，不应画√应留空的 accepted 写 []；图形的 3 条边长必须拆成 3 条独立 integer 规则）。\n"
     "4. 仅输出合法 JSON，顶层结构严格为：\n"
     "{\n"
@@ -64,6 +65,7 @@ SOLVE_QUESTION_SYSTEM_PROMPT = (
     "2. 严禁把草稿纸式的自我纠结、猜测或编造“查阅教辅”写入 basis！\n"
     "3. 每条规则的 basis 必须精炼直白，只写：【标准结果】+【多种允许的正确列式解法】+【必要单位或关键要求】。\n"
     "   - 严禁写“必须写文字说明理由”“必须写完整答语”；小学生只要算式步骤体现思路即可。\n"
+    "   - 若本题是【无唯一固定数值的实测/开放填空或画图题】（例如“步测教室长大约( )步长”“画一条长5厘米的线段”），只需填空或画图、无需列式计算，必须将 requires_solution 设为 false、ordered_factors 设为 false，basis 简明写清合理数值范围或实测/作图核对要点即可。\n"
     "   - 对于看图计数/方阵/组合图形题，必须注明“允许其他合理分块、按行或按列计数、平移重排等等价列式”，严禁对行列对称图形写“严禁写 6×7”。\n"
     "   - 例如：“共30盆。允许解法：7×2+4×4=30、7×2+8×2=30、6×4+3×2=30、7×6-3×4=30 等，其他合理分块或平移等价列式且结果30正确即可。”\n"
     "4. 仅输出合法 JSON：{\"solutions\": {\"<rule_id>\": {\"basis\": \"...\", \"requires_solution\": true, \"ordered_factors\": true}}}。"
@@ -252,12 +254,15 @@ def _solve_single_open_question(
                 "rule_id": r["rule_id"],
                 "field_ids": r["field_ids"],
                 "sub_question": " / ".join(t for t in sub_texts if t),
+                "initial_requires_solution": bool(r.get("requires_solution", True)),
             }
         )
 
+    needs_deep_solution = any(bool(r.get("requires_solution", True)) for r in q_rules)
     grade2_rule = (
-        "\n【二年级乘法顺序硬性要求】本题属于二年级，凡涉及乘法列式，必须严格要求“每份数在前、份数在后”"
-        "（例如每瓶8元买3瓶只能写 8×3=24，严禁把份数在前的 3×8=24 列入允许解法），且 ordered_factors 设为 true。"
+        "\n【二年级乘法顺序硬性要求】本题属于二年级，凡涉及乘法列式应用题（requires_solution=true），必须严格要求“每份数在前、份数在后”"
+        "（例如每瓶8元买3瓶只能写 8×3=24，严禁把份数在前的 3×8=24 列入允许解法），且 ordered_factors 设为 true；"
+        "若本题仅是开放填空/实测/画图题（requires_solution=false），则 ordered_factors 设为 false。"
         if grade2
         else ""
     )
@@ -276,7 +281,7 @@ def _solve_single_open_question(
         user_text=user_text,
         image_bytes=img_bytes,
         enable_thinking=enable_thinking,
-        reasoning_effort="max" if enable_thinking else "low",
+        reasoning_effort=("high" if needs_deep_solution else "low") if enable_thinking else "low",
         temperature=0.0,
         max_tokens=8192,
     )
@@ -352,16 +357,32 @@ def draft_answer_key_from_blank_page(
                 "competency_ids": [c for c in r.get("competency_ids", []) if c in cat.competencies],
             }
             if kind == "integer":
-                exp = r.get("expected")
-                if isinstance(exp, str) and exp.strip().lstrip("+-").isdigit():
-                    exp = int(exp.strip())
-                # Python arithmetic cross-check when display_template is a clean equation
-                if len(sub_fids) == 1 and sub_fids[0] in field_by_id:
-                    dtpl = str(field_by_id[sub_fids[0]].get("display_template", ""))
-                    py_ans = verify_integer_slot_answer(dtpl)
-                    if py_ans is not None:
-                        exp = py_ans
-                item["expected"] = exp
+                emin = r.get("expected_min")
+                emax = r.get("expected_max")
+                if isinstance(emin, str) and emin.strip().lstrip("+-").isdigit():
+                    emin = int(emin.strip())
+                if isinstance(emax, str) and emax.strip().lstrip("+-").isdigit():
+                    emax = int(emax.strip())
+                if (
+                    isinstance(emin, int)
+                    and not isinstance(emin, bool)
+                    and isinstance(emax, int)
+                    and not isinstance(emax, bool)
+                    and emin <= emax
+                ):
+                    item["expected_min"] = emin
+                    item["expected_max"] = emax
+                else:
+                    exp = r.get("expected")
+                    if isinstance(exp, str) and exp.strip().lstrip("+-").isdigit():
+                        exp = int(exp.strip())
+                    # Python arithmetic cross-check when display_template is a clean equation
+                    if len(sub_fids) == 1 and sub_fids[0] in field_by_id:
+                        dtpl = str(field_by_id[sub_fids[0]].get("display_template", ""))
+                        py_ans = verify_integer_slot_answer(dtpl)
+                        if py_ans is not None:
+                            exp = py_ans
+                    item["expected"] = exp
             elif kind == "choice":
                 acc = r.get("accepted", [])
                 item["accepted"] = [str(x) for x in acc] if isinstance(acc, list) else [str(acc)]
