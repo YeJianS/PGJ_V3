@@ -75,14 +75,19 @@
     .wb-tag button { border: none; background: transparent; cursor: pointer; font-size: 12px; line-height: 1; padding: 0 1px; color: inherit; opacity: 0.7; }
     .wb-tag button:hover { opacity: 1; }
     .wb-tag-select { font-size: 11px; padding: 2px 6px; border: 1px dashed #8c959f; border-radius: 99px; background: #fff; color: #24292f; cursor: pointer; max-width: 150px; }
-    .wb-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 14px; margin-left: 14px; }
-    @media (max-width: 1200px) { .wb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-    @media (max-width: 520px) { .wb-grid { grid-template-columns: 1fr; } }
-    .wb-slot { display: flex; align-items: center; flex-wrap: nowrap; gap: 2px; padding: 6px 8px; background: #fff; border: 1px solid #ede6d1; border-radius: 6px; font-size: 16px; font-family: "KaiTi", "STKaiti", "Songti SC", "Times New Roman", serif; color: #1f2328; }
-    .wb-slot .expr-part { white-space: pre; }
-    .wb-slot input.wb-inline-input { width: 52px; padding: 2px 4px; margin: 0 2px; font-size: 16px; font-weight: 700; color: #0969da; border: 1.5px solid #54aeff; border-radius: 4px; text-align: center; background: #f0f8ff; font-family: inherit; }
-    .wb-slot input.wb-inline-input.wide { width: 82px; }
-    .wb-open { background: #fff; border: 1px solid #e6dec8; border-radius: 8px; padding: 10px 12px; margin: 0 0 10px 14px; }
+    .wb-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; margin-left: 14px; }
+    @media (max-width: 1200px) { .wb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; } }
+    @media (max-width: 640px) { .wb-grid { grid-template-columns: 1fr !important; } }
+    .wb-slot { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 4px; padding: 7px 10px; min-width: 0; box-sizing: border-box; background: #fff; border: 1px solid #ede6d1; border-radius: 6px; font-size: 15.5px; line-height: 1.65; font-family: "KaiTi", "STKaiti", "Songti SC", "Times New Roman", serif; color: #1f2328; transition: border-color 0.15s, box-shadow 0.15s; }
+    .wb-slot.pin-active, .wb-open.pin-active { border-color: #d97706 !important; box-shadow: 0 0 0 2px rgba(217,119,6,0.22); background: #fffdf5; }
+    .wb-slot .expr-part { white-space: normal; word-break: break-word; }
+    .wb-slot-lbl { font-size: 13px; color: #57606a; margin-right: 2px; font-family: system-ui, sans-serif; }
+    .wb-slot-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .wb-slot input.wb-inline-input { min-width: 54px; max-width: 100%; padding: 2px 6px; margin: 0 2px; font-size: 15px; font-weight: 700; color: #0969da; border: 1.5px solid #54aeff; border-radius: 4px; text-align: center; background: #f0f8ff; font-family: inherit; box-sizing: border-box; }
+    .wb-open { background: #fff; border: 1px solid #e6dec8; border-radius: 8px; padding: 10px 12px; margin: 0; box-sizing: border-box; transition: border-color 0.15s, box-shadow 0.15s; }
+    .wb-orig-stage { position: relative; display: block; width: 100%; }
+    .wb-img-pin { position: absolute; transform: translate(-50%, -88%); background: rgba(9, 105, 218, 0.86); color: #fff; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 10px; font-weight: 700; line-height: 1.25; padding: 1px 4px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.9); box-shadow: 0 1px 4px rgba(0,0,0,0.25); cursor: pointer; z-index: 5; white-space: nowrap; user-select: none; transition: transform 0.12s, background 0.12s; }
+    .wb-img-pin:hover, .wb-img-pin.pin-active { background: #d97706; transform: translate(-50%, -95%) scale(1.22); z-index: 12; }
     .wb-subq-stem { font-size: 15px; font-weight: 600; color: #1f2328; line-height: 1.6; margin-bottom: 6px; font-family: "KaiTi", "STKaiti", "Songti SC", serif; }
     .wb-open .basis-lbl { font-size: 12px; color: var(--muted); margin-bottom: 4px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
     .wb-open textarea { width: 100%; min-height: 58px; margin-top: 2px; padding: 7px 9px; font-size: 13px; border: 1px solid var(--border); border-radius: 6px; font-family: inherit; color: #0550ae; background: #fafdff; }
@@ -229,10 +234,17 @@
       <div id="wb-editor-wrap" class="hidden">
         <div class="wb-split">
           <div class="wb-orig-panel" id="wb-orig-panel">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-              <strong style="font-size:13px;">原作业本页面（含原题与配图）</strong>
-              <a id="wb-orig-link" class="muted" style="text-decoration:none;cursor:pointer;" href="#" onclick="event.preventDefault(); if (currentBlankImageUrl) openPreviewModal(currentBlankImageUrl, '空白原页放大查看');">放大查看 ↗</a>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+              <strong style="font-size:13px;">原作业本页面</strong>
+              <div style="display:inline-flex;align-items:center;gap:6px;font-size:12px;">
+                <label style="display:inline-flex;align-items:center;gap:3px;cursor:pointer;color:#0550ae;font-weight:600;" title="在左侧原图作答位上显示 q?_f? 空号标牌，悬停右侧题目可双向高亮对照">
+                  <input type="checkbox" id="wb-show-pins" checked onchange="toggleBlankPins(this.checked)" /> 标号对照
+                </label>
+                <button type="button" class="wb-mode-btn" id="wb-relocate-pins" onclick="loadSlotAnchors(true)" title="重新识别左侧原图上的 q?_f? 作答位置" style="margin-left:0;">重定位</button>
+                <a id="wb-orig-link" class="muted" style="text-decoration:none;cursor:pointer;" href="#" onclick="event.preventDefault(); if (currentBlankImageUrl) openPreviewModal(currentBlankImageUrl, '空白原页放大查看');">放大 ↗</a>
+              </div>
             </div>
+            <div id="wb-pin-status" class="muted" style="font-size:11px;margin-bottom:4px;"></div>
             <div id="wb-orig-img-box" class="muted">暂无关联空白原页图</div>
           </div>
           <div>
@@ -893,19 +905,101 @@
     }
 
     let currentBlankImageUrl = null;
+    let currentSlotAnchors = {};
+    let showBlankPins = true;
+    let anchorReqToken = 0;
+
+    function renderBlankOverlayPins() {
+      const wrap = document.getElementById("wb-orig-stage");
+      if (!wrap) return;
+      wrap.querySelectorAll(".wb-img-pin").forEach(el => el.remove());
+      if (!showBlankPins || !currentSlotAnchors) return;
+      for (const [fid, pt] of Object.entries(currentSlotAnchors)) {
+        if (!Array.isArray(pt) || pt.length < 2) continue;
+        const pin = document.createElement("span");
+        pin.className = "wb-img-pin";
+        pin.dataset.pinFid = fid;
+        pin.style.left = `${(Number(pt[0]) / 10).toFixed(2)}%`;
+        pin.style.top = `${(Number(pt[1]) / 10).toFixed(2)}%`;
+        pin.textContent = fid;
+        pin.title = `点击定位到右侧 ${fid}`;
+        pin.onmouseenter = () => highlightFieldPair([fid], true);
+        pin.onmouseleave = () => highlightFieldPair([fid], false);
+        pin.onclick = (ev) => {
+          ev.stopPropagation();
+          focusRightField(fid);
+        };
+        wrap.appendChild(pin);
+      }
+    }
+
+    window.toggleBlankPins = (checked) => {
+      showBlankPins = !!checked;
+      renderBlankOverlayPins();
+    };
+
+    window.highlightFieldPair = (fids, active) => {
+      const set = new Set(fids || []);
+      document.querySelectorAll(".wb-img-pin").forEach(pin => {
+        if (set.has(pin.dataset.pinFid)) pin.classList.toggle("pin-active", !!active);
+      });
+      document.querySelectorAll("[data-slot-fids]").forEach(box => {
+        const boxFids = (box.dataset.slotFids || "").split(",");
+        if (boxFids.some(f => set.has(f))) box.classList.toggle("pin-active", !!active);
+      });
+    };
+
+    window.focusRightField = (fid) => {
+      const target = Array.from(document.querySelectorAll("[data-slot-fids]")).find(el =>
+        (el.dataset.slotFids || "").split(",").includes(fid)
+      );
+      if (!target) return;
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+      highlightFieldPair([fid], true);
+      setTimeout(() => highlightFieldPair([fid], false), 1400);
+      const inp = target.querySelector("input.wb-inline-input, textarea");
+      if (inp) inp.focus();
+    };
+
+    window.loadSlotAnchors = async (forceRefresh = false) => {
+      if (!currentAk || !currentBlankImageUrl) {
+        currentSlotAnchors = {};
+        $("wb-pin-status").textContent = "";
+        return;
+      }
+      const reqId = ++anchorReqToken;
+      const wb = currentAk.workbook_id || selectedAkWorkbook;
+      const pg = currentAk.page;
+      $("wb-pin-status").textContent = forceRefresh ? "正在重新识别作答位标号..." : "正在加载 q?_f? 标号位置...";
+      try {
+        const res = await api(`/api/answer-keys/${pg}/slot-anchors?workbook_id=${encodeURIComponent(wb)}&refresh=${forceRefresh ? "true" : "false"}`);
+        if (reqId !== anchorReqToken) return;
+        currentSlotAnchors = res.anchors || {};
+        const cnt = Object.keys(currentSlotAnchors).length;
+        $("wb-pin-status").textContent = cnt ? `已标注 ${cnt} 个作答位（悬停或点击标号可左右对照）` : "";
+        renderBlankOverlayPins();
+      } catch (_e) {
+        if (reqId === anchorReqToken) $("wb-pin-status").textContent = "";
+      }
+    };
 
     window.openAk = async (page) => {
       const data = await api(`/api/answer-keys/${page}?workbook_id=${encodeURIComponent(selectedAkWorkbook)}`);
       currentAk = data.answer_key;
       selectedLinkByQ = {};
+      currentSlotAnchors = {};
       currentCatalog = data.catalog || { knowledge: {}, competencies: {} };
       currentBlankImageUrl = data.blank_image_url || null;
       if (currentBlankImageUrl) {
         $("wb-orig-link").href = currentBlankImageUrl;
         $("wb-orig-link").classList.remove("hidden");
-        $("wb-orig-img-box").innerHTML = `<img src="${currentBlankImageUrl}" alt="空白原页" onclick="openPreviewModal('${currentBlankImageUrl}','第 ${page} 页 · 空白原页')" title="点击放大（点空白处关闭）" />`;
+        $("wb-relocate-pins").classList.remove("hidden");
+        $("wb-orig-img-box").innerHTML = `<div class="wb-orig-stage" id="wb-orig-stage"><img src="${currentBlankImageUrl}" alt="空白原页" onload="renderBlankOverlayPins()" onclick="openPreviewModal('${currentBlankImageUrl}','第 ${page} 页 · 空白原页')" title="点击放大（点空白处关闭）" /></div>`;
+        loadSlotAnchors(false);
       } else {
         $("wb-orig-link").classList.add("hidden");
+        $("wb-relocate-pins").classList.add("hidden");
+        $("wb-pin-status").textContent = "";
         $("wb-orig-img-box").textContent = "该页尚未上传空白原页扫描图。";
       }
       $("ak-reassign-wb").value = currentAk.workbook_id || selectedAkWorkbook;
@@ -1124,21 +1218,36 @@
       renderWorkbookSheet();
     };
 
+    function _calcInputPx(val, kind) {
+      const s = String(val ?? "");
+      if (!s) return kind === "integer" ? 60 : 88;
+      let w = 22;
+      for (const ch of s) {
+        w += ch.charCodeAt(0) > 127 ? 16 : 9.5;
+      }
+      return Math.max(56, Math.min(260, Math.ceil(w)));
+    }
+
+    window.autoResizeSlotInput = (inp) => {
+      inp.style.width = `${_calcInputPx(inp.value, inp.dataset.kind)}px`;
+    };
+
     function renderWorkbookSheet() {
       const ak = currentAk;
       const ruleByFid = {};
       for (const r of ak.rules) {
         for (const fid of r.field_ids) ruleByFid[fid] = r;
       }
+      const isGrade2 = /g2|二年级|二上|二下/i.test(`${ak.workbook_id || ""} ${ak.curriculum_version || ""}`);
 
       const qHtml = ak.questions.map((q, qi) => {
-        const shortFields = [];
-        const jointOpenRules = [];
-        const essayOpenRules = [];
         const seenRids = new Set();
         const qRuleIds = [];
         const qKps = [];
         const qComps = [];
+        const orderedItems = [];
+        let shortCount = 0;
+        let maxShortTextLen = 0;
 
         for (const f of q.fields) {
           const r = ruleByFid[f.field_id] || {};
@@ -1146,15 +1255,24 @@
           (r.knowledge_ids || []).forEach(k => { if (!qKps.includes(k)) qKps.push(k); });
           (r.competency_ids || []).forEach(c => { if (!qComps.includes(c)) qComps.push(c); });
           if (r.kind === "integer" || r.kind === "choice") {
-            shortFields.push({ f, r });
+            shortCount += 1;
+            const rawTxt = ((f.display_template || f.prompt_label || "").replace(/\{\{slot\}\}/g, "")).trim();
+            if (rawTxt.length > maxShortTextLen) maxShortTextLen = rawTxt.length;
+            orderedItems.push({ itemType: "short", f, r });
           } else if (!seenRids.has(r.rule_id)) {
             seenRids.add(r.rule_id);
-            if (!r.requires_solution && (r.field_ids || []).length >= 2) {
-              jointOpenRules.push({ f, r });
-            } else {
-              essayOpenRules.push({ f, r });
-            }
+            const isJoint = !r.requires_solution && (r.field_ids || []).length >= 2;
+            orderedItems.push({ itemType: isJoint ? "joint_open" : "essay_open", f, r });
           }
+        }
+
+        let cols = 3;
+        if (editStemMode || orderedItems.length <= 1 || maxShortTextLen > 18) {
+          cols = 1;
+        } else if (maxShortTextLen > 10) {
+          cols = 2;
+        } else if (Number(q.layout_cols) > 0) {
+          cols = Math.min(3, Number(q.layout_cols));
         }
 
         let body = "";
@@ -1166,87 +1284,92 @@
         if (q.figure_url) {
           body += `<div class="wb-figure-wrap"><img class="wb-figure" src="${esc(q.figure_url)}" alt="原题配图" onclick="openPreviewModal('${esc(q.figure_url)}','原题配图放大')" title="点击放大查看原题配图（点空白处关闭）" /></div>`;
         }
-        if (shortFields.length) {
-          const cols = editStemMode ? 1 : (Number(q.layout_cols) > 0 ? Number(q.layout_cols) : 3);
-          const qSel = selectedLinkByQ[q.question_id] || [];
-          if (qSel.length >= 2) {
-            body += `<div class="wb-link-bar">
-              <span>已选 <b>${qSel.length}</b> 个空（<code>${esc(qSel.join(", "))}</code>）准备联动</span>
-              <div style="display:flex;gap:6px;">
-                <button type="button" class="btn primary" style="padding:3px 10px;font-size:12px;" onclick="mergeSelectedOpenFields('${esc(q.question_id)}')">合并为条件联动空 (open_question)</button>
-                <button type="button" class="btn" style="padding:3px 8px;font-size:12px;" onclick="selectedLinkByQ['${esc(q.question_id)}']=[];renderWorkbookSheet()">取消</button>
-              </div>
-            </div>`;
-          }
-          body += `<div class="wb-grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr));">` + shortFields.map(({ f, r }) => {
-            const val = r.kind === "integer" ? _formatIntegerRuleVal(r) : (r.accepted || []).join(" / ");
-            const isWide = r.kind === "choice" || String(val).length >= 3;
-            const ph = r.kind === "integer" ? "整数或区间如15-20" : "多项用/分隔";
-            const inputHtml = `<input class="wb-inline-input ${isWide ? "wide" : ""}" data-rule-id="${esc(r.rule_id)}" data-kind="${esc(r.kind)}" value="${esc(val)}" placeholder="${ph}" />`;
-            const fidBadge = `<span class="wb-fid" title="内部空号">${esc(f.field_id)}</span>`;
-            const linkCb = shortFields.length >= 2
-              ? `<input type="checkbox" class="wb-link-cb" ${qSel.includes(f.field_id) ? "checked" : ""} onchange="toggleLinkField('${esc(q.question_id)}','${esc(f.field_id)}',this.checked)" title="勾选同大题的多个空，合并为条件联动空（如顺序可互换）" />`
-              : "";
-            const toOpenBtn = `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','open_question')" title="当前按固定答案/区间精确判分（悬停说明不发给模型）；点击切换为「开放判分」并编辑模型判分提示语">转开放</button>`;
-            const tpl = (f.display_template || "").trim();
-            const lbl = (f.prompt_label || "").trim();
-            if (editStemMode) {
-              return `<div class="wb-slot" style="gap:8px;flex-wrap:wrap;">
-                ${linkCb}${fidBadge}
-                <input data-f-lbl="${esc(f.field_id)}" value="${esc(lbl)}" placeholder="空位说明（如 三角形斜边长）" style="width:140px;padding:4px 7px;border:1px solid var(--border);border-radius:4px;font-size:12px;font-family:inherit;" />
-                <input data-f-tpl="${esc(f.field_id)}" value="${esc(tpl || (lbl + "{{slot}}"))}" placeholder="题面模板（用 {{slot}} 标记填空位）" style="flex:1;min-width:160px;padding:4px 7px;border:1px solid var(--border);border-radius:4px;font-size:13px;font-family:inherit;" />
-                <span class="muted" style="font-size:12px;">答案:</span>${inputHtml}
-                <input data-short-basis="${esc(r.rule_id)}" value="${esc(r.basis || "")}" placeholder="备注说明（仅展示，不发模型）" style="width:180px;padding:4px 7px;border:1px solid var(--border);border-radius:4px;font-size:12px;font-family:inherit;color:#57606a;" />
-                ${toOpenBtn}
-              </div>`;
-            }
-            let inner = "";
-            if (tpl && tpl.includes("{{slot}}")) {
-              const idx = tpl.indexOf("{{slot}}");
-              const before = tpl.slice(0, idx);
-              const after = tpl.slice(idx + "{{slot}}".length).replace(/\{\{slot\}\}/g, "( )");
-              const norm = (s) => s.replace(/[\s()（）\[\]【】:,：，.。、_]/g, "").toLowerCase();
-              const tplNorm = norm(tpl.replace(/\{\{slot\}\}/g, ""));
-              const lblNorm = norm(lbl);
-              const showLbl = lbl && lblNorm && !tplNorm.includes(lblNorm);
-              const lblHtml = showLbl ? `<span class="muted" style="font-size:12px;margin-right:4px;">${esc(lbl)}：</span>` : "";
-              inner = `${lblHtml}<span class="expr-part">${esc(before)}</span>${inputHtml}<span class="expr-part">${esc(after)}</span>`;
-            } else {
-              inner = `<span class="expr-part">${esc(lbl)}</span>${inputHtml}`;
-            }
-            const tip = r.basis ? `备注说明（固定判分不发模型）：${r.basis}` : "固定答案/区间精确判分（数字支持 15-20 区间）";
-            return `<div class="wb-slot" title="${esc(tip)}">${linkCb}${inner}${fidBadge}${toOpenBtn}</div>`;
-          }).join("") + `</div>`;
+
+        const qSel = selectedLinkByQ[q.question_id] || [];
+        if (qSel.length >= 2) {
+          body += `<div class="wb-link-bar">
+            <span>已选 <b>${qSel.length}</b> 个空（<code>${esc(qSel.join(", "))}</code>）准备联动</span>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn primary" style="padding:3px 10px;font-size:12px;" onclick="mergeSelectedOpenFields('${esc(q.question_id)}')">合并为条件联动空 (open_question)</button>
+              <button type="button" class="btn" style="padding:3px 8px;font-size:12px;" onclick="selectedLinkByQ['${esc(q.question_id)}']=[];renderWorkbookSheet()">取消</button>
+            </div>
+          </div>`;
         }
-        if (jointOpenRules.length) {
-          const cols = jointOpenRules.length === 1 ? 1 : (Number(q.layout_cols) > 0 ? Number(q.layout_cols) : 2);
+
+        if (orderedItems.length) {
           const qFieldMap = Object.fromEntries((q.fields || []).map(x => [x.field_id, x]));
-          body += `<div class="wb-grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr));">` + jointOpenRules.map(({ f, r }) => {
+          body += `<div class="wb-grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr));">` + orderedItems.map((it, idx) => {
+            const { f, r, itemType } = it;
+            if (itemType === "short") {
+              const val = r.kind === "integer" ? _formatIntegerRuleVal(r) : (r.accepted || []).join(" / ");
+              const ph = r.kind === "integer" ? "整数或区间如15-20" : "多项用/分隔";
+              const wPx = _calcInputPx(val, r.kind);
+              const inputHtml = `<input class="wb-inline-input" style="width:${wPx}px;" oninput="autoResizeSlotInput(this)" data-rule-id="${esc(r.rule_id)}" data-kind="${esc(r.kind)}" value="${esc(val)}" placeholder="${ph}" />`;
+              const fidBadge = `<span class="wb-fid" title="内部空号（悬停可对照左侧原图）">${esc(f.field_id)}</span>`;
+              const linkCb = shortCount >= 2
+                ? `<input type="checkbox" class="wb-link-cb" ${qSel.includes(f.field_id) ? "checked" : ""} onchange="toggleLinkField('${esc(q.question_id)}','${esc(f.field_id)}',this.checked)" title="勾选同大题的多个空，合并为条件联动空（如顺序可互换）" />`
+                : "";
+              const toOpenBtn = `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','open_question')" title="切换为「开放判分」并编辑模型判分提示语">转开放</button>`;
+              const tpl = (f.display_template || "").trim();
+              const lbl = (f.prompt_label || "").trim();
+              const hoverAttrs = `data-slot-fids="${esc(f.field_id)}" onmouseenter="highlightFieldPair(['${esc(f.field_id)}'],true)" onmouseleave="highlightFieldPair(['${esc(f.field_id)}'],false)"`;
+
+              if (editStemMode) {
+                return `<div class="wb-slot" style="grid-column:1 / -1;gap:8px;" ${hoverAttrs}>
+                  ${linkCb}${fidBadge}
+                  <input data-f-lbl="${esc(f.field_id)}" value="${esc(lbl)}" placeholder="空位说明" style="width:140px;padding:4px 7px;border:1px solid var(--border);border-radius:4px;font-size:12px;font-family:inherit;" />
+                  <input data-f-tpl="${esc(f.field_id)}" value="${esc(tpl || (lbl + "{{slot}}"))}" placeholder="题面模板（用 {{slot}} 标记填空位）" style="flex:1;min-width:160px;padding:4px 7px;border:1px solid var(--border);border-radius:4px;font-size:13px;font-family:inherit;" />
+                  <span class="muted" style="font-size:12px;">答案:</span>${inputHtml}
+                  <input data-short-basis="${esc(r.rule_id)}" value="${esc(r.basis || "")}" placeholder="备注说明（仅展示，不发模型）" style="width:180px;padding:4px 7px;border:1px solid var(--border);border-radius:4px;font-size:12px;font-family:inherit;color:#57606a;" />
+                  ${toOpenBtn}
+                </div>`;
+              }
+
+              let inner = "";
+              const tplSemantic = tpl.replace(/\{\{slot\}\}/g, "").replace(/[\s()（）\[\]【】:,：，.。、_“”"'?？]/g, "");
+              if (tpl && tpl.includes("{{slot}}")) {
+                const sIdx = tpl.indexOf("{{slot}}");
+                const before = tpl.slice(0, sIdx);
+                const after = tpl.slice(sIdx + "{{slot}}".length).replace(/\{\{slot\}\}/g, "( )");
+                // Only prepend prompt_label when template itself has almost no wording (e.g. bare "（{{slot}}）" or "（{{slot}}）角")
+                const needLbl = lbl && tplSemantic.length <= 1;
+                const lblHtml = needLbl ? `<span class="wb-slot-lbl">${esc(lbl)}：</span>` : "";
+                inner = `${lblHtml}<span class="expr-part">${esc(before)}</span>${inputHtml}<span class="expr-part">${esc(after)}</span>`;
+              } else {
+                inner = `<span class="expr-part">${esc(lbl)}</span>${inputHtml}`;
+              }
+
+              const startsNewSubq = idx > 0 && /^[（(][2-9][)）]|^[②③④⑤⑥]/.test(tpl || lbl);
+              const rowBreak = startsNewSubq && cols > 1 ? `<div style="grid-column:1 / -1;height:0;"></div>` : "";
+              const spanFull = cols > 1 && tplSemantic.length > 18 ? `style="grid-column:1 / -1;"` : "";
+              const tip = r.basis ? `备注说明（固定判分不发模型）：${r.basis}` : "固定答案/区间精确判分";
+              return `${rowBreak}<div class="wb-slot" ${spanFull} title="${esc(tip)}" ${hoverAttrs}>${linkCb}${inner}<span class="wb-slot-actions">${fidBadge}${toOpenBtn}</span></div>`;
+            }
+
             const fids = r.field_ids || [];
-            const combinedText = fids.map(fid => {
-              const ff = qFieldMap[fid] || {};
-              const txt = (ff.display_template || ff.prompt_label || fid).replace(/\{\{slot\}\}/g, "( )");
-              return `${txt}`;
-            }).join("  ");
-            const subStem = (f.question_text || "").trim();
-            return `
-              <div class="wb-open" style="margin:0;padding:8px 10px;">
-                <div class="basis-lbl" style="margin-bottom:6px;">
-                  <span class="wb-joint-badge">条件联动空：${fids.map(fid => `<code>${esc(fid)}</code>`).join(" + ")}</span>
-                  <button type="button" class="wb-mode-btn" onclick="splitOpenRule('${esc(r.rule_id)}')" title="拆回为各自独立的单空规则">拆回独立空</button>
+            const hoverJson = fids.map(x => `'${esc(x)}'`).join(",");
+            const hoverAttrs = `data-slot-fids="${esc(fids.join(","))}" onmouseenter="highlightFieldPair([${hoverJson}],true)" onmouseleave="highlightFieldPair([${hoverJson}],false)"`;
+
+            if (itemType === "joint_open") {
+              const combinedText = fids.map(fid => {
+                const ff = qFieldMap[fid] || {};
+                return (ff.display_template || ff.prompt_label || fid).replace(/\{\{slot\}\}/g, "( )");
+              }).join("  ");
+              const subStem = (f.question_text || "").trim();
+              return `
+                <div class="wb-open" style="grid-column:1 / -1;padding:8px 10px;" ${hoverAttrs}>
+                  <div class="basis-lbl" style="margin-bottom:6px;">
+                    <span class="wb-joint-badge">条件联动空：${fids.map(fid => `<code>${esc(fid)}</code>`).join(" + ")}</span>
+                    <button type="button" class="wb-mode-btn" onclick="splitOpenRule('${esc(r.rule_id)}')" title="拆回为各自独立的单空规则">拆回独立空</button>
+                  </div>
+                  <div class="wb-subq-stem" style="font-size:14.5px;margin-bottom:4px;">${esc(combinedText || subStem)}</div>
+                  <textarea style="min-height:46px;font-size:12px;" data-open-rule-id="${esc(r.rule_id)}" placeholder="填写多空联动判定依据（将发给模型综合判分）">${esc(r.basis || "")}</textarea>
                 </div>
-                <div class="wb-subq-stem" style="font-size:14px;margin-bottom:4px;">${esc(subStem || combinedText)}</div>
-                <textarea style="min-height:48px;font-size:12px;" data-open-rule-id="${esc(r.rule_id)}" placeholder="填写多空联动判定依据（将发给模型综合判分）">${esc(r.basis || "")}</textarea>
-              </div>
-            `;
-          }).join("") + `</div>`;
-        }
-        if (essayOpenRules.length) {
-          const isGrade2 = /g2|二年级|二上|二下/i.test(`${ak.workbook_id || ""} ${ak.curriculum_version || ""}`);
-          body += essayOpenRules.map(({ f, r }) => {
+              `;
+            }
+
             const subStem = (f.question_text || "").trim();
             const fallbackLbl = (f.prompt_label || "").trim();
-            const fids = r.field_ids || [];
             const ordChecked = typeof r.ordered_factors === "boolean" ? r.ordered_factors : (isGrade2 && !!r.requires_solution);
             const canToInt = fids.length === 1;
             const toIntBtn = canToInt
@@ -1254,7 +1377,7 @@
               : `<button type="button" class="wb-mode-btn" onclick="splitOpenRule('${esc(r.rule_id)}')" title="拆回为各自独立的单空规则">拆回独立空</button>`;
             const fidTag = `<span class="wb-fid">${esc(fids.join(" + "))}</span>`;
             return `
-              <div class="wb-open">
+              <div class="wb-open" style="grid-column:1 / -1;" ${hoverAttrs}>
                 ${subStem ? `<div class="wb-subq-stem">${esc(subStem)} ${fidTag}</div>` : (fallbackLbl ? `<div class="wb-subq-stem">${esc(fallbackLbl)} ${fidTag}</div>` : "")}
                 ${_renderTagBar([r.rule_id], r.knowledge_ids || [], r.competency_ids || [])}
                 <div class="basis-lbl"><span>参考解答 / 判分要点（将发给模型判定）：</span>${toIntBtn}</div>
@@ -1265,7 +1388,7 @@
                 </div>
               </div>
             `;
-          }).join("");
+          }).join("") + `</div>`;
         }
 
         const rawTitle = (q.title || "").trim();

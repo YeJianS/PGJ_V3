@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import threading
 from collections import Counter, defaultdict
@@ -24,7 +25,11 @@ from .answer_key import (
 from .drafter import draft_answer_key_from_blank_page, materialize_question_figures
 from .service import build_exception_list
 from .storage import PGJStore, UNASSIGNED_WORKBOOK_ID
-from .visual_audit import locate_question_and_exceptions, render_highlighted_question_crop
+from .visual_audit import (
+    locate_blank_page_slots,
+    locate_question_and_exceptions,
+    render_highlighted_question_crop,
+)
 from .vlm import VLMClient
 from .worker import GradingWorker, inspect_blank_source_page
 
@@ -854,6 +859,58 @@ def create_app(
         if not p.is_file():
             raise HTTPException(status_code=404, detail="空白原页图文件缺失")
         return Response(p.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.get("/api/answer-keys/{page}/slot-anchors")
+    def get_answer_key_slot_anchors(
+        page: int,
+        request: Request,
+        workbook_id: str = "WB-G2A-2025",
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        require_teacher(request)
+        ak = store.get_answer_key(workbook_id, page)
+        if not ak:
+            raise HTTPException(status_code=404, detail="答案表不存在")
+        blank_sha = ak.get("blank_photo_sha256") or ak.get("draft_meta", {}).get("source_sha256")
+        if not blank_sha:
+            return {"anchors": {}, "has_blank": False}
+        p = store.photo_path(str(blank_sha))
+        if not p.is_file():
+            return {"anchors": {}, "has_blank": False}
+
+        all_fids = [
+            str(f.get("field_id", ""))
+            for q in ak.get("questions", [])
+            for f in q.get("fields", [])
+            if f.get("field_id")
+        ]
+        if not all_fids:
+            return {"anchors": {}, "has_blank": True}
+
+        fids_sig = hashlib.sha256(",".join(all_fids).encode("utf-8")).hexdigest()[:10]
+        safe_wb = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in workbook_id)
+        cache_dir = store.data_dir / "highlights"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cache_file = cache_dir / f"ak_anchors_{safe_wb}_p{page}_{str(blank_sha)[:12]}_{fids_sig}.json"
+
+        if not refresh and cache_file.is_file():
+            try:
+                cached = json.loads(cache_file.read_text(encoding="utf-8"))
+                if isinstance(cached.get("anchors"), dict) and cached["anchors"]:
+                    return {"anchors": cached["anchors"], "has_blank": True, "cached": True}
+            except Exception:
+                pass
+
+        try:
+            anchors, _ = locate_blank_page_slots(get_vlm(), p, ak)
+            if anchors:
+                cache_file.write_text(
+                    json.dumps({"anchors": anchors}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+            return {"anchors": anchors, "has_blank": True, "cached": False}
+        except Exception as exc:
+            return {"anchors": {}, "has_blank": True, "error": str(exc)}
 
     @app.get("/api/answer-keys/figures/{figure_sha}.jpg")
     def get_answer_key_figure(figure_sha: str, request: Request) -> Response:

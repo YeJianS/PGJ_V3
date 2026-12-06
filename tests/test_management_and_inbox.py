@@ -501,6 +501,16 @@ class ManagementAndInboxTests(unittest.TestCase):
         self.assertEqual(ak55["status"], "draft")
         self.assertEqual(ak55["rules"][0]["expected"], 56)
 
+        # Verify blank-page display slot-anchors endpoint caches coordinates cleanly without mutating answer_key
+        self.vlm._responses = [{"anchors": {"q1_f1": [320, 185]}}]
+        anc1 = self.client.get("/api/answer-keys/55/slot-anchors?workbook_id=WB-G2A-2025").json()
+        self.assertEqual(anc1["anchors"]["q1_f1"], [320, 185])
+        self.assertFalse(anc1.get("cached"))
+        anc2 = self.client.get("/api/answer-keys/55/slot-anchors?workbook_id=WB-G2A-2025").json()
+        self.assertEqual(anc2["anchors"]["q1_f1"], [320, 185])
+        self.assertTrue(anc2.get("cached"))
+        self.assertNotIn("box", self.store.get_answer_key("WB-G2A-2025", 55)["questions"][0]["fields"][0])
+
 
 if __name__ == "__main__":
     unittest.main()
