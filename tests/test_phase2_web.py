@@ -90,11 +90,27 @@ class Phase2WebTests(unittest.TestCase):
         r1 = self.client.post("/api/capture-device/events", json=payload, headers=headers)
         self.assertEqual(r1.status_code, 200)
         self.assertFalse(r1.json()["duplicate"])
+        self.assertIs(r1.json()["accepted"], True)
+        self.assertEqual(r1.json()["event_id"], payload["event_id"])
+        identifier = r1.json()["id"]
 
         # Idempotent retry must not duplicate
         r2 = self.client.post("/api/capture-device/events", json=payload, headers=headers)
         self.assertEqual(r2.status_code, 200)
         self.assertTrue(r2.json()["duplicate"])
+        self.assertEqual(r2.json()["id"], identifier)
+        self.assertEqual(r2.json()["seq"], r1.json()["seq"])
+        self.assertEqual(self.client.post("/api/capture-device/events", headers=headers,
+                                          json={**payload, "pages": []}).status_code, 409)
+        status = self.client.get(f"/api/capture-device/events/{identifier}", headers=headers).json()
+        self.assertEqual((status["id"], status["event_id"], status["state"]), (identifier, payload["event_id"], "queued"))
+        self.assertEqual(status["assets"], [
+            {"position": i, "sha256": r1.json()["original_sha256"], "bytes": len(base64.b64decode(img_b64))}
+            for i in range(2)
+        ])
+        self.store.update_capture_event_status(identifier, "failed")
+        self.assertEqual(self.client.get(f"/api/capture-device/events/{identifier}", headers=headers).json()["state"],
+                         "failed")
 
         upd = self.client.get("/api/capture-device/updates?after=0&source_entry=true", headers=headers)
         self.assertEqual(upd.status_code, 200)
@@ -102,7 +118,7 @@ class Phase2WebTests(unittest.TestCase):
 
         # Keep-alive endpoints for legacy N150 collector
         self.assertEqual(self.client.get("/api/capture-device/feedback", headers=headers).status_code, 200)
-        self.assertEqual(self.client.get("/api/capture-device/cleanup", headers=headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/capture-device/cleanup", headers=headers).json(), [])
         self.assertEqual(self.client.get("/api/capture-device/ota", headers=headers).status_code, 200)
 
     def test_teacher_review_highlight_override_and_isolation(self) -> None:

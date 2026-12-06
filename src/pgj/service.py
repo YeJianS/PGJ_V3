@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .answer_key import build_transcription_checklist
+from .collector_feedback import display_questions
 from .grader import GRADE_TWO_CONVENTIONS, FieldJudgment, grade_deterministic
 from .vlm import VLMClient, crop_question_region
 
@@ -317,6 +318,7 @@ def grade_submission(
 
     return {
         "schema": GRADING_RUN_SCHEMA,
+        "display_questions": display_questions(answer_key),
         "submission_id": submission_id,
         "page": answer_key["page"],
         "workbook_id": answer_key.get("workbook_id", ""),

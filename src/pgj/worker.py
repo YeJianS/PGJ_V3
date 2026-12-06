@@ -293,39 +293,24 @@ class GradingWorker:
             )
             return "unknown_student"
 
-        sub_id = page_id
-        run = grade_submission(
-            client,
-            submission_id=sub_id,
-            image_path=img_path,
-            answer_key=ak,
-            enable_local_reread=False,
+        capture_page = dict(
+            page_id=page_id, event_id=event_id, position=position, teacher_id=teacher_id,
+            class_id=class_id, workbook_id=eff_wb, page=page, student_id=student_id,
+            photo_sha256=photo_sha256, detected_class=detected_class, detected_student_no=detected_student_no,
+            detected_prefix=detected_prefix, has_blue_star=has_blue_star, force_unmarked=force_unmarked,
         )
-        self.store.save_submission(
-            submission_id=sub_id,
-            teacher_id=teacher_id,
-            class_id=class_id,
-            student_id=student_id,
-            run=run,
-        )
-        self.store.upsert_capture_page(
-            page_id=page_id,
-            event_id=event_id,
-            position=position,
-            teacher_id=teacher_id,
-            class_id=class_id,
-            workbook_id=eff_wb,
-            page=page,
-            student_id=student_id,
-            photo_sha256=photo_sha256,
-            status="graded",
-            detected_class=detected_class,
-            detected_student_no=detected_student_no,
-            detected_prefix=detected_prefix,
-            has_blue_star=has_blue_star,
-            force_unmarked=force_unmarked,
-            submission_id=sub_id,
-        )
+        self.store.upsert_capture_page(**capture_page, status="processing")
+        try:
+            run = grade_submission(
+                client, submission_id=page_id, image_path=img_path, answer_key=ak, enable_local_reread=False,
+            )
+            self.store.save_submission(
+                submission_id=page_id, teacher_id=teacher_id, class_id=class_id, student_id=student_id, run=run,
+            )
+        except Exception as exc:
+            self.store.upsert_capture_page(**capture_page, status="failed", error_message=type(exc).__name__)
+            return "failed"
+        self.store.upsert_capture_page(**capture_page, status="graded", submission_id=page_id)
         return "graded"
 
     def _process_requeued_page(self, cp: dict[str, Any]) -> bool:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -23,12 +24,14 @@ from .answer_key import (
     validate_answer_key,
 )
 from .drafter import draft_answer_key_from_blank_page, materialize_question_figures
+from .collector_feedback import grade_summary, question_numbers, student_verdicts
 from .service import build_exception_list
 from .storage import PGJStore, UNASSIGNED_WORKBOOK_ID
 from .visual_audit import (
     locate_blank_page_slots,
-    locate_question_and_exceptions,
     render_highlighted_question_crop,
+    ScanBoxCache,
+    scan_region,
 )
 from .vlm import VLMClient
 from .worker import GradingWorker, inspect_blank_source_page
@@ -342,6 +345,7 @@ def create_app(
             pass
 
     worker = GradingWorker(store, get_vlm)
+    scan_boxes = ScanBoxCache(store.data_dir / "highlights", get_vlm)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -352,6 +356,7 @@ def create_app(
         finally:
             if enable_worker:
                 worker.stop()
+            scan_boxes.close()
 
     app = FastAPI(title="PGJ V3", version="3.0.0", lifespan=lifespan)
     app.state.store = store
@@ -416,10 +421,16 @@ def create_app(
         return {"ok": True}
 
     # --- Legacy Collector Compatible Routes (/api/capture-device/*) ---
+    def _grant_allowed_class_ids(grant: dict[str, Any]) -> list[str]:
+        raw = grant.get("allowed_class_ids") or []
+        return list(dict.fromkeys([str(grant["class_id"]), *(str(c) for c in raw if c)]))
+
     @app.get("/api/capture-device/roster")
-    def device_roster(request: Request) -> list[dict[str, Any]]:
+    @app.get("/api/device/roster")
+    def device_roster(request: Request, all_classes: bool = False) -> list[dict[str, Any]]:
         grant = require_device(request)
-        return [store.get_class_roster(grant["class_id"])]
+        classes = _grant_allowed_class_ids(grant) if all_classes else [grant["class_id"]]
+        return [store.get_class_roster(cid) for cid in classes]
 
     @app.post("/api/capture-device/events")
     def device_accept_event(body: CaptureEventBody, request: Request) -> dict[str, Any]:
@@ -429,16 +440,14 @@ def create_app(
             page_bytes = [base64.b64decode(p, validate=True) for p in body.pages]
         except Exception as exc:
             raise HTTPException(status_code=422, detail="照片 Base64 编码无效") from exc
-        res = store.record_capture_event(
-            event_id=body.event_id,
-            teacher_id=grant["teacher_id"],
-            class_id=grant["class_id"],
-            device_id=grant["device_id"],
-            captured_at=body.captured_at,
-            roster_sha256=body.roster_sha256,
-            original_bytes=orig_bytes,
-            page_bytes_list=page_bytes,
-        )
+        try:
+            res = store.record_capture_event(
+                event_id=body.event_id, teacher_id=grant["teacher_id"], class_id=grant["class_id"],
+                device_id=grant["device_id"], captured_at=body.captured_at, roster_sha256=body.roster_sha256,
+                original_bytes=orig_bytes, page_bytes_list=page_bytes,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         if not res["duplicate"]:
             store.increment_device_upload(grant["device_id"], grant["teacher_id"])
             worker.wake()
@@ -447,25 +456,121 @@ def create_app(
     @app.get("/api/capture-device/events/{identifier}")
     def device_event_status(identifier: str, request: Request) -> dict[str, Any]:
         grant = require_device(request)
-        ev = store.get_capture_event(identifier, class_id=grant["class_id"])
+        ev = store.get_capture_event(
+            identifier, class_id=grant["class_id"], device_id=grant["device_id"],
+            allowed_class_ids=set(_grant_allowed_class_ids(grant)),
+        )
         if not ev:
             raise HTTPException(status_code=404, detail="采集事件不存在")
         return ev
 
+    def board_class(grant: dict[str, Any], class_id: str | None) -> str:
+        if class_id is None:
+            return str(grant["class_id"])
+        if class_id not in _grant_allowed_class_ids(grant):
+            raise HTTPException(status_code=403, detail="设备未授权此班级")
+        return class_id
+
     @app.get("/api/capture-device/updates")
-    def device_updates(request: Request, after: int = 0, source_entry: bool = False) -> dict[str, Any]:
-        grant = require_device(request)
-        return store.list_capture_updates(class_id=grant["class_id"], after=after)
+    async def device_updates(request: Request, after: int = 0, class_id: str | None = None) -> dict[str, Any]:
+        grant = await asyncio.to_thread(require_device, request)
+        cid = board_class(grant, class_id)
+        if after and enable_worker:
+            deadline = asyncio.get_running_loop().time() + 5
+            while asyncio.get_running_loop().time() < deadline:
+                if await asyncio.to_thread(store.get_feedback_revision, cid) != after:
+                    break
+                await asyncio.sleep(0.25)
+        return await asyncio.to_thread(store.list_capture_updates, class_id=cid, after=after)
 
     @app.get("/api/capture-device/feedback")
-    def device_feedback(request: Request) -> dict[str, Any]:
+    @app.get("/api/device/feedback")
+    def device_feedback(request: Request, response: Response, class_id: str | None = None) -> dict[str, Any]:
         grant = require_device(request)
-        return {"class_id": grant["class_id"], "assignments": []}
+        response.headers["Cache-Control"] = "no-store"
+        return store.build_device_feedback(board_class(grant, class_id))
+
+    def scan_questions(sub: dict[str, Any]) -> list[dict[str, Any]]:
+        if "display_questions" in sub["run"]:
+            return sub["run"]["display_questions"]
+        key = store.get_answer_key(sub["workbook_id"], sub["page"])
+        return key["questions"] if key else []
+
+    def question_targets(question: dict[str, Any], records: dict[str, Any],
+                         verdicts: dict[str, str]) -> list[dict[str, str]]:
+        # Include original exceptions even after correction, so color edits reuse identical geometry.
+        targets = []
+        for field in question["fields"]:
+            fid = field["field_id"]
+            if fid in records and (verdicts[fid] != "correct" or records[fid].get("verdict") != "correct"):
+                targets.append({"field_id": fid, "prompt_label": field.get("prompt_label", ""),
+                                "literal": records[fid].get("literal", "")})
+        return targets
+
+    def device_scan(identifier: str, request: Request) -> tuple[dict[str, Any], Path]:
+        grant = require_device(request)
+        rec = store.get_device_scan_record(identifier, allowed_class_ids=set(_grant_allowed_class_ids(grant)))
+        if not rec:
+            raise HTTPException(status_code=404, detail="扫描记录不存在")
+        photo = store.photo_path(rec["photo_sha256"])
+        if not photo.is_file():
+            raise HTTPException(status_code=404, detail="扫描原图缺失")
+        return rec, photo
+
+    @app.get("/api/capture-device/scans/{identifier}")
+    def device_scan_detail(identifier: str, request: Request, response: Response) -> dict[str, Any]:
+        rec, photo = device_scan(identifier, request)
+        response.headers["Cache-Control"] = "no-store"
+        detail = {
+            "submission_id": identifier, "page": rec["page"], "photo_sha256": rec["photo_sha256"],
+            "summary": "教师已批，照片已存档", "source": "teacher_marked_archive",
+            "marks": [], "unlocated": [], "incorrect_questions": [], "review_questions": [],
+        }
+        if rec["kind"] == "archive":
+            return detail
+
+        questions = scan_questions(rec)
+        verdicts = student_verdicts(rec["run"], rec["overrides"])
+        numbers = question_numbers(questions, verdicts)
+        summary = grade_summary(verdicts, numbers)
+        detail.update({key: summary[key] for key in ("summary", "incorrect_questions", "review_questions")})
+        detail["source"] = "teacher_review" if rec["overrides"] else "machine"
+        missing = {fid for fid, verdict in verdicts.items() if verdict != "correct"}
+        for question in questions:
+            fields = [f["field_id"] for f in question["fields"] if f["field_id"] in missing]
+            if not fields:
+                continue
+            targets = question_targets(question, rec["run"]["records"], verdicts)
+            boxes = scan_boxes.get(photo, identifier, question["question_id"], question.get("title", ""), targets, wait=False)
+            for fid in fields:
+                focus = boxes.get("focus_boxes", {}).get(fid)
+                box = focus or boxes.get("question_box")
+                if box:
+                    mark = {"region": scan_region(box, "field" if focus else "question"),
+                            "verdict": verdicts[fid], "label": f"第{numbers[fid]}题"}
+                    if mark not in detail["marks"]:
+                        detail["marks"].append(mark)
+                    missing.remove(fid)
+        for fid in verdicts:
+            if fid in missing:
+                item = {"verdict": verdicts[fid], "label": f"第{numbers[fid]}题" if numbers[fid] else "题号待核"}
+                if item not in detail["unlocated"]:
+                    detail["unlocated"].append(item)
+        return detail
+
+    @app.get("/api/capture-device/scans/{identifier}/photo")
+    def device_scan_photo(identifier: str, request: Request) -> Response:
+        _, photo = device_scan(identifier, request)
+        raw = photo.read_bytes()
+        return Response(
+            raw, media_type="image/png" if raw.startswith(b"\x89PNG\r\n\x1a\n") else "image/jpeg",
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
 
     @app.get("/api/capture-device/cleanup")
-    def device_cleanup(request: Request) -> dict[str, Any]:
+    def device_cleanup(request: Request) -> list[dict[str, Any]]:
         require_device(request)
-        return {"items": []}
+        return []
 
     @app.get("/api/capture-device/ota")
     def device_ota(request: Request) -> dict[str, Any]:
@@ -1222,52 +1327,15 @@ def create_app(
         if not photo.is_file():
             raise HTTPException(status_code=404, detail="原图文件缺失")
 
-        ak = store.get_answer_key(sub["workbook_id"], sub["page"])
-        qtitle = ""
-        targets: list[dict[str, str]] = []
-        field_states: dict[str, str] = {}
-        if ak:
-            q = next((x for x in ak.get("questions", []) if x["question_id"] == question_id), None)
-            if q:
-                qtitle = q.get("title", "")
-                for f in q.get("fields", []):
-                    fid = f["field_id"]
-                    rec = sub["run"]["records"].get(fid)
-                    if rec and rec["verdict"] in ("uncertain", "incorrect"):
-                        ov = sub["overrides"].get(fid)
-                        eff = ov["teacher_verdict"] if ov else rec["verdict"]
-                        field_states[fid] = eff
-                        targets.append(
-                            {
-                                "field_id": fid,
-                                "prompt_label": f.get("prompt_label", ""),
-                                "literal": rec.get("literal", ""),
-                            }
-                        )
-
+        question = next((q for q in scan_questions(sub) if q["question_id"] == question_id), None)
+        field_states = student_verdicts(sub["run"], {k: v["teacher_verdict"] for k, v in sub["overrides"].items()})
+        targets = question_targets(question, sub["run"]["records"], field_states) if question else []
         if not targets:
             return Response(photo.read_bytes(), media_type="image/jpeg")
-
-        boxes_cache = store.data_dir / "highlights" / f"{submission_id}_{question_id}_boxes.json"
-        boxes: dict[str, Any] | None = None
-        if boxes_cache.is_file():
-            try:
-                boxes = json.loads(boxes_cache.read_text(encoding="utf-8"))
-            except Exception:
-                boxes = None
-
-        if boxes is None:
-            try:
-                boxes, _ = locate_question_and_exceptions(
-                    get_vlm(),
-                    photo,
-                    question_id=question_id,
-                    question_title=qtitle,
-                    targets=targets,
-                )
-                boxes_cache.write_text(json.dumps(boxes, ensure_ascii=False), encoding="utf-8")
-            except Exception:
-                return Response(photo.read_bytes(), media_type="image/jpeg")
+        boxes = scan_boxes.get(photo, submission_id, question_id, question.get("title", ""), targets, wait=True)
+        if not boxes:
+            return Response(photo.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+        field_states = {k: "uncertain" if v == "review" else v for k, v in field_states.items()}
 
         focus_to_draw = boxes.get("focus_boxes") or {}
         if field_id and field_id in focus_to_draw:

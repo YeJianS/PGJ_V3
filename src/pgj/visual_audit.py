@@ -9,7 +9,13 @@ Colors reflect current verdict/review state:
 
 from __future__ import annotations
 
+import hashlib
 import io
+import json
+import re
+import threading
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -41,7 +47,7 @@ def _clamp_box_1000(box: Any) -> list[int] | None:
         return None
     try:
         vals = [int(round(float(v))) for v in box]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     x0, y0, x1, y1 = (
         max(0, min(1000, vals[0])),
@@ -98,6 +104,80 @@ def locate_question_and_exceptions(
         "usage": asdict(resp.usage),
     }
     return {"question_box": q_box, "focus_boxes": focus_boxes}, meta
+
+
+class ScanBoxCache:
+    """Share a locator request between teacher crops and the polling classroom viewer."""
+
+    def __init__(self, directory: Path, make_client: Callable[[], VLMClient]) -> None:
+        self.directory = directory
+        self.make_client = make_client
+        self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="scan-boxes")
+        self.lock = threading.Lock()
+        self.jobs: dict[Path, Future] = {}
+
+    def close(self) -> None:
+        self.pool.shutdown(wait=True)
+
+    def get(self, photo: Path, submission_id: str, question_id: str, title: str,
+            targets: list[dict[str, str]], *, wait: bool) -> dict[str, Any]:
+        inputs = [LOCATOR_PROMPT_VERSION, photo.stem, question_id, title, targets]
+        digest = hashlib.sha256(json.dumps(inputs, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        path = self.directory / f"scan-{digest}.json"
+        with self.lock:
+            job = self.jobs.get(path)
+            if job is None:
+                if path.exists():
+                    try:
+                        return json.loads(path.read_text(encoding="utf-8")).get("boxes", {})
+                    except (OSError, ValueError):
+                        return {}
+                # Older teacher highlights use immutable capture/page IDs and store boxes directly.
+                if all(re.fullmatch(r"[\w-]+", name) for name in (submission_id, question_id)):
+                    legacy = self.directory / f"{submission_id}_{question_id}_boxes.json"
+                    if legacy.is_file():
+                        try:
+                            boxes = json.loads(legacy.read_text(encoding="utf-8"))
+                            focus = {t["field_id"]: _clamp_box_1000(boxes["focus_boxes"].get(t["field_id"]))
+                                     for t in targets}
+                            if all(focus.values()):
+                                return {"question_box": _clamp_box_1000(boxes.get("question_box")), "focus_boxes": focus}
+                        except (AttributeError, KeyError, OSError, TypeError, ValueError):
+                            pass
+                try:
+                    with path.open("x", encoding="utf-8") as marker:
+                        marker.write('{"state":"pending"}')
+                except FileExistsError:
+                    return {}
+                job = self.pool.submit(self._locate, path, photo, question_id, title, targets)
+                self.jobs[path] = job
+        return job.result() if wait or job.done() else {}
+
+    def _locate(self, path: Path, photo: Path, qid: str, title: str, targets: list[dict[str, str]]) -> dict[str, Any]:
+        try:
+            try:
+                boxes, meta = locate_question_and_exceptions(
+                    self.make_client(), photo, question_id=qid, question_title=title, targets=targets,
+                )
+                result = {"state": "complete", "boxes": boxes, "call": meta}
+            except Exception as exc:
+                # A timeout can still incur costs. Refreshing the screen must not resubmit it.
+                boxes = {}
+                result = {"state": "failed", "error": type(exc).__name__}
+            temporary = path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+            temporary.replace(path)
+            return boxes
+        finally:
+            with self.lock:
+                self.jobs.pop(path, None)
+
+
+def scan_region(box: list[int], scope: str) -> dict[str, Any]:
+    x0, y0, x1, y1 = box
+    left, top = max(0, x0 - 6), max(0, y0 - 6)
+    return {"x": left / 1000, "y": top / 1000, "width": (min(1000, x1 + 6) - left) / 1000,
+            "height": (min(1000, y1 + 6) - top) / 1000, "scope": scope}
 
 
 def _tighten_question_box(

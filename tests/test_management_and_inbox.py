@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -510,6 +511,136 @@ class ManagementAndInboxTests(unittest.TestCase):
         self.assertEqual(anc2["anchors"]["q1_f1"], [320, 185])
         self.assertTrue(anc2.get("cached"))
         self.assertNotIn("box", self.store.get_answer_key("WB-G2A-2025", 55)["questions"][0]["fields"][0])
+
+    def test_collector_realtime_feedback_and_student_scan_marks(self) -> None:
+        self.store.save_answer_key(_approved_ak("WB-G2A-2025", 50), approved_by="admin")
+        dev = self.client.post(
+            "/api/devices",
+            json={"device_id": "n150-fb", "class_id": "c205", "allowed_class_ids": ["c206"]},
+        ).json()
+        headers = {"Authorization": f"Bearer {dev['token']}"}
+
+        # The installed N150 insists on exactly one bound class during pairing and reconnect.
+        rosters = self.client.get("/api/capture-device/roster", headers=headers).json()
+        self.assertEqual([r["id"] for r in rosters], ["c205"])
+        rosters = self.client.get("/api/capture-device/roster?all_classes=true", headers=headers).json()
+        self.assertEqual([r["id"] for r in rosters], ["c205", "c206"])
+
+        sha, _ = self.store.store_photo_bytes(_jpeg_bytes((242, 242, 238)))
+        self.store.save_submission(
+            submission_id="sub-fb-1",
+            teacher_id="admin1",
+            class_id="c205",
+            student_id="s205-01",
+            run={
+                "workbook_id": "WB-G2A-2025",
+                "page": 50,
+                "submission_id": "sub-fb-1",
+                "student_id": "s205-01",
+                "created_at": "2026-12-06T10:30:00+08:00",
+                "frozen_inputs": {"photo_sha256": sha},
+                "records": {
+                    "q1_f1": {
+                        "field_id": "q1_f1",
+                        "question_id": "q1",
+                        "status": "written",
+                        "literal": "32",
+                        "verdict": "incorrect",
+                        "reason": "数值不匹配",
+                    }
+                },
+            },
+        )
+        # Also record a teacher-marked archive page for the same student/page (post-correction)
+        self.store.upsert_capture_page(
+            page_id="arch50",
+            event_id="evt-arch",
+            position=0,
+            teacher_id="admin1",
+            class_id="c205",
+            workbook_id="WB-G2A-2025",
+            page=50,
+            student_id="s205-01",
+            photo_sha256=sha,
+            status="archived_marked",
+            has_blue_star=True,
+        )
+
+        upd = self.client.get("/api/capture-device/updates?after=0", headers=headers).json()
+        self.assertGreaterEqual(upd["revision"], 1)
+
+        fb = self.client.get("/api/capture-device/feedback", headers=headers).json()
+        self.assertEqual(fb["class_id"], "c205")
+        self.assertEqual(len(fb["assignments"]), 1)
+        a0 = fb["assignments"][0]
+        self.assertEqual(a0["page"], 50)
+        r0 = a0["results"][0]
+        self.assertEqual(r0["student_id"], "s205-01")
+        self.assertEqual(r0["state"], "graded")
+        self.assertIsInstance(r0["captured_at"], float)
+        self.assertGreater(r0["captured_at"], 1_700_000_000.0)
+        self.assertEqual(r0["first_scan"], {"submission_id": "sub-fb-1", "page": 50, "grade": "错1题", "candidate": False})
+        self.assertEqual(r0["archive_scan"], {"submission_id": "cp_arch50", "archived": True, "page": 50})
+        self.assertIn("第1题", r0["summary"])
+        self.assertEqual(set(r0), {"student_id", "submission_id", "first_scan", "archive_scan", "created",
+                                   "captured_at", "updated_at", "state", "summary", "incorrect_questions", "review_questions"})
+        self.assertEqual(r0["summary"], "有错：第1题")
+
+        # Student clicks to view scan marks -> 0..1 SVG region returned without answer leakage
+        self.vlm._responses = [
+            {"question_box": [80, 120, 900, 320], "focus_boxes": {"q1_f1": [200, 160, 340, 230]}}
+        ]
+        scan_path = "/api/capture-device/scans/sub-fb-1"
+        scan_data = self.client.get(scan_path, headers=headers).json()
+        deadline = time.monotonic() + 3
+        while not scan_data["marks"] and time.monotonic() < deadline:
+            time.sleep(0.02)
+            scan_data = self.client.get(scan_path, headers=headers).json()
+        self.assertEqual(scan_data["incorrect_questions"], ["1"])
+        self.assertEqual(len(scan_data["marks"]), 1)
+        self.assertEqual(scan_data["marks"][0]["verdict"], "incorrect")
+        self.assertLessEqual(scan_data["marks"][0]["region"]["width"], 1.0)
+        self.assertEqual(set(scan_data), {"submission_id", "page", "photo_sha256", "summary", "source",
+                                         "marks", "unlocated", "incorrect_questions", "review_questions"})
+        self.assertEqual(scan_data["marks"][0], {
+            "region": {"x": .194, "y": .154, "width": .152, "height": .082, "scope": "field"},
+            "verdict": "incorrect", "label": "第1题",
+        })
+        self.assertEqual(scan_data["photo_sha256"], sha)
+        self.assertEqual(self.client.get("/api/capture-device/scans/sub-fb-1/photo", headers=headers).status_code, 200)
+
+        # Archive scan viewer also works
+        arch_scan = self.client.get("/api/capture-device/scans/cp_arch50", headers=headers)
+        self.assertEqual(arch_scan.status_code, 200)
+        self.assertEqual(arch_scan.json()["source"], "teacher_marked_archive")
+        self.assertEqual(self.client.get("/api/capture-device/scans/cp_arch50/photo", headers=headers).status_code, 200)
+
+        # Teacher overrides q1_f1 to correct -> collector feedback immediately updates to 全对
+        self.client.post(
+            "/api/submissions/sub-fb-1/fields/q1_f1/override",
+            json={"verdict": "correct", "note": "学生已写对"},
+        )
+        fb2 = self.client.get("/api/capture-device/feedback", headers=headers).json()
+        self.assertEqual(fb2["assignments"][0]["results"][0]["first_scan"]["grade"], "全对")
+        scan_after = self.client.get("/api/capture-device/scans/sub-fb-1", headers=headers).json()
+        self.assertEqual(len(scan_after["marks"]), 0)
+        self.assertEqual(scan_after["summary"], "本页作答全部判对")
+        self.assertEqual(scan_after["source"], "teacher_review")
+        first_edit = self.client.get("/api/capture-device/updates", headers=headers).json()["revision"]
+        self.assertGreater(first_edit, upd["revision"])
+        self.client.post("/api/submissions/sub-fb-1/fields/q1_f1/override", json={"verdict": "incorrect", "note": ""})
+        second_edit = self.client.get(f"/api/capture-device/updates?after={first_edit}", headers=headers).json()
+        self.assertGreater(second_edit["revision"], first_edit)
+        self.assertEqual(self.client.get(scan_path, headers=headers).json()["marks"], scan_data["marks"])
+
+        # Scan and photo paths require an active student in a device-authorized class.
+        token = self.store.issue_device_token(device_id="only-206", teacher_id="admin1", class_id="c206")
+        other = {"Authorization": f"Bearer {token}"}
+        for path in (scan_path, "/api/capture-device/scans/cp_arch50"):
+            for suffix in ("", "/photo"):
+                self.assertEqual(self.client.get(path + suffix, headers=other).status_code, 404)
+                self.assertEqual(self.client.get(path + suffix).status_code, 401)
+        self.assertEqual(self.client.get("/api/capture-device/feedback?class_id=c205", headers=other).status_code, 403)
 
 
 if __name__ == "__main__":

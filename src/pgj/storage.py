@@ -13,7 +13,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from .time_utils import beijing_now_iso, to_beijing_iso
+from .collector_feedback import grade_summary, question_numbers, student_verdicts
+from .time_utils import beijing_now_iso, iso_to_epoch_seconds, to_beijing_iso
 
 # Statuses that appear in the teacher's actionable "待处理照片" inbox badge
 ACTIONABLE_CAPTURE_STATUSES = (
@@ -231,6 +232,9 @@ class PGJStore:
                     created_at TEXT NOT NULL,
                     closed_at TEXT
                 );
+                CREATE INDEX IF NOT EXISTS capture_pages_by_submission ON capture_pages(submission_id);
+                CREATE INDEX IF NOT EXISTS capture_pages_by_event ON capture_pages(event_id, position);
+                CREATE INDEX IF NOT EXISTS submissions_by_class ON submissions(class_id, workbook_id, page, student_id);
                 CREATE TABLE IF NOT EXISTS source_spreads (
                     batch_id TEXT NOT NULL,
                     position INTEGER NOT NULL,
@@ -242,6 +246,7 @@ class PGJStore:
                 """
             )
             self._ensure_columns(conn)
+            self._ensure_feedback_triggers(conn)
             # Only seed default workbook when table is completely empty (never resurrect deleted workbooks)
             wb_cnt = int(conn.execute("SELECT COUNT(*) FROM workbooks").fetchone()[0])
             if wb_cnt == 0:
@@ -256,6 +261,7 @@ class PGJStore:
     @staticmethod
     def _ensure_columns(conn: sqlite3.Connection) -> None:
         migrations = [
+            ("classes", "feedback_revision", "INTEGER NOT NULL DEFAULT 1"),
             ("teachers", "enabled", "INTEGER NOT NULL DEFAULT 1"),
             ("device_tokens", "allowed_class_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("device_tokens", "last_seen_at", "TEXT"),
@@ -265,6 +271,21 @@ class PGJStore:
             existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
             if col not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+
+    @staticmethod
+    def _ensure_feedback_triggers(conn: sqlite3.Connection) -> None:
+        # Bump in the same transaction, including repeat edits, deletions and class transfers.
+        for table in ("students", "capture_events", "capture_pages", "submissions", "field_overrides"):
+            for op, refs in (("INSERT", ["NEW"]), ("DELETE", ["OLD"]), ("UPDATE", ["OLD", "NEW"])):
+                class_ids = ", ".join(f"{ref}.class_id" for ref in refs)
+                if table == "field_overrides":
+                    ids = ", ".join(f"{ref}.submission_id" for ref in refs)
+                    class_ids = f"SELECT class_id FROM submissions WHERE id IN ({ids})"
+                conn.execute(
+                    f"CREATE TRIGGER IF NOT EXISTS feedback_{table}_{op} AFTER {op} ON {table} "
+                    f"BEGIN UPDATE classes SET feedback_revision = feedback_revision + 1 "
+                    f"WHERE id IN ({class_ids}); END"
+                )
 
     # --- Teachers & Sessions ---
     def create_teacher(
@@ -636,7 +657,12 @@ class PGJStore:
         sha = sha256_bytes(raw)
         path = self.data_dir / "photos" / f"{sha}.jpg"
         if not path.is_file():
-            path.write_bytes(raw)
+            partial = path.with_suffix(f".{secrets.token_hex(12)}.tmp")
+            try:
+                partial.write_bytes(raw)
+                partial.replace(path)
+            finally:
+                partial.unlink(missing_ok=True)
         return sha, path
 
     def photo_path(self, sha: str) -> Path:
@@ -654,16 +680,27 @@ class PGJStore:
         original_bytes: bytes,
         page_bytes_list: list[bytes],
     ) -> dict[str, Any]:
-        orig_sha, _ = self.store_photo_bytes(original_bytes)
-        page_shas = [self.store_photo_bytes(b)[0] for b in page_bytes_list]
+        orig_sha = sha256_bytes(original_bytes)
+        page_shas = [sha256_bytes(b) for b in page_bytes_list]
         now = beijing_now_iso()
         captured_at_bj = to_beijing_iso(captured_at)
         with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute(
                 "SELECT * FROM capture_events WHERE event_id = ?", (event_id,)
             ).fetchone()
+            if existing and (
+                existing["device_id"] != device_id or existing["class_id"] != class_id
+                or existing["original_sha256"] != orig_sha or json.loads(existing["page_shas_json"]) != page_shas
+                or _bj_ts(existing["captured_at"]) != captured_at_bj or existing["roster_sha256"] != roster_sha256
+            ):
+                raise ValueError("该事件编号已用于其他采集记录")
+            for raw in [original_bytes, *page_bytes_list]:
+                self.store_photo_bytes(raw)
             if existing:
                 return {
+                    "accepted": True,
+                    "id": event_id,
                     "event_id": existing["event_id"],
                     "seq": existing["seq"],
                     "status": existing["status"],
@@ -689,6 +726,8 @@ class PGJStore:
             )
             seq = cur.lastrowid
         return {
+            "accepted": True,
+            "id": event_id,
             "event_id": event_id,
             "seq": seq,
             "status": "received",
@@ -697,21 +736,61 @@ class PGJStore:
             "page_shas": page_shas,
         }
 
-    def get_capture_event(self, event_id: str, *, class_id: str) -> dict[str, Any] | None:
+    def get_capture_event(
+        self, event_id: str, *, class_id: str, device_id: str | None = None,
+        allowed_class_ids: set[str] | None = None,
+    ) -> dict[str, Any] | None:
         with self._conn() as conn:
             row = conn.execute(
                 "SELECT * FROM capture_events WHERE event_id = ? AND class_id = ?",
                 (event_id, class_id),
             ).fetchone()
-        if not row:
-            return None
+            if not row or (device_id is not None and row["device_id"] != device_id):
+                return None
+            pages = conn.execute(
+                "SELECT position, page, class_id, status, detected_student_no, submission_id "
+                "FROM capture_pages WHERE event_id = ? ORDER BY position", (event_id,),
+            ).fetchall()
+
+        statuses = {p["status"] for p in pages}
+        if row["status"] == "received":
+            state = "queued"
+        elif row["status"] == "grading" or statuses & {"requeued", "processing"}:
+            state = "processing"
+        elif "failed" in statuses or (row["status"] == "failed" and not pages):
+            state = "failed"
+        elif statuses & {"unknown_student", "unknown_class"}:
+            state = "identity_review"
+        elif statuses & {"unknown_page", "awaiting_answer_key"}:
+            state = "page_review"
+        elif row["status"] == "failed" and len(pages) < max(1, len(json.loads(row["page_shas_json"]))):
+            state = "failed"
+        else:
+            state = "complete"
+
+        page_shas = json.loads(row["page_shas_json"])
+        assets = []
+        for i, sha in enumerate([row["original_sha256"], *page_shas]):
+            # The N150 can expire its local copy after this receipt. Attest only intact files.
+            try:
+                with self.photo_path(sha).open("rb") as photo:
+                    if hashlib.file_digest(photo, "sha256").hexdigest() == sha:
+                        assets.append({"position": i, "sha256": sha, "bytes": photo.seek(0, 2)})
+            except FileNotFoundError:
+                continue
+        visible = [p for p in pages if allowed_class_ids is None or p["class_id"] in allowed_class_ids]
         return {
-            "event_id": row["event_id"],
-            "seq": row["seq"],
-            "status": row["status"],
+            "id": event_id, "event_id": event_id, "seq": row["seq"],
+            "status": row["status"], "state": state,
+            "number": next((p["detected_student_no"] for p in visible if p["detected_student_no"]), None),
+            "pages": [
+                {"position": max(0, p["position"] - 1), "page": p["page"], "state": p["status"],
+                 "submission_id": p["submission_id"]}
+                for p in visible
+            ],
+            "assets": assets,
             "captured_at": _bj_ts(row["captured_at"]),
-            "original_sha256": row["original_sha256"],
-            "page_shas": json.loads(row["page_shas_json"]),
+            "original_sha256": row["original_sha256"], "page_shas": page_shas,
         }
 
     # --- Collector Blank Source Batches (source_entry compatibility) ---
@@ -818,20 +897,182 @@ class PGJStore:
                 candidate = candidate + 1000 if preferred_page else candidate + 1
         return candidate
 
+    def get_feedback_revision(self, class_id: str) -> int:
+        with self._conn() as conn:
+            row = conn.execute("SELECT feedback_revision FROM classes WHERE id = ?", (class_id,)).fetchone()
+        return row[0] if row else 0
+
     def list_capture_updates(self, *, class_id: str, after: int = 0) -> dict[str, Any]:
         with self._conn() as conn:
+            conn.execute("BEGIN")
+            revision = conn.execute("SELECT feedback_revision FROM classes WHERE id = ?", (class_id,)).fetchone()
             rows = conn.execute(
                 "SELECT seq, event_id, status, captured_at FROM capture_events "
-                "WHERE class_id = ? AND seq > ? ORDER BY seq ASC LIMIT 100",
-                (class_id, after),
+                "WHERE class_id = ? AND seq > ? ORDER BY seq LIMIT 100", (class_id, after),
             ).fetchall()
-        events = []
-        for r in rows:
-            d = dict(r)
-            d["captured_at"] = _bj_ts(d.get("captured_at"))
-            events.append(d)
-        cursor = events[-1]["seq"] if events else after
-        return {"cursor": cursor, "events": events, "source_entry": None}
+        events = [{**dict(r), "captured_at": _bj_ts(r["captured_at"])} for r in rows]
+        # V3 reads event pagination via cursor. The N150 uses revision for all board changes.
+        return {"cursor": events[-1]["seq"] if events else after, "revision": revision[0] if revision else 0,
+                "events": events, "source_entry": None}
+
+    def build_device_feedback(self, class_id: str) -> dict[str, Any]:
+        """Project the first unmarked scan and latest teacher-marked archive per student/page."""
+        with self._conn() as conn:
+            conn.execute("BEGIN")
+            names = dict(conn.execute("SELECT id, name FROM workbooks"))
+            # Rank by capture time, including late uploads, before loading large run documents.
+            first_scans = conn.execute("""
+                WITH history AS (
+                    SELECT sub.id, sub.workbook_id, sub.page, sub.student_id,
+                           COALESCE(e.captured_at, sub.created_at) AS captured_at
+                    FROM submissions sub
+                    JOIN students s ON s.id=sub.student_id AND s.class_id=sub.class_id AND s.active=1
+                    LEFT JOIN capture_pages p ON p.id=sub.id OR p.submission_id=sub.id
+                    LEFT JOIN capture_events e ON e.event_id=p.event_id
+                    WHERE sub.class_id=? AND (p.id IS NULL OR (p.status='graded'
+                          AND p.class_id=sub.class_id AND p.student_id=sub.student_id))
+                ), ranked AS (
+                    SELECT *, ROW_NUMBER() OVER (PARTITION BY workbook_id, page, student_id
+                                  ORDER BY julianday(captured_at), id) AS scan_number,
+                           FIRST_VALUE(captured_at) OVER (PARTITION BY workbook_id, page, student_id
+                                  ORDER BY julianday(captured_at) DESC, id DESC) AS last_capture
+                    FROM history
+                )
+                SELECT r.*, sub.created_at, sub.run_json FROM ranked r
+                JOIN submissions sub ON sub.id=r.id WHERE scan_number=1
+            """, (class_id,)).fetchall()
+            overrides: dict[str, dict[str, str]] = {}
+            last_review: dict[str, float] = {}
+            for row in conn.execute("""
+                SELECT o.* FROM field_overrides o JOIN submissions s ON s.id=o.submission_id
+                WHERE s.class_id=?
+            """, (class_id,)):
+                sid = row["submission_id"]
+                overrides.setdefault(sid, {})[row["field_id"]] = row["teacher_verdict"]
+                last_review[sid] = max(last_review.get(sid, 0.0), iso_to_epoch_seconds(row["reviewed_at"]))
+
+            pages = conn.execute("""
+                SELECT p.*, COALESCE(e.captured_at, p.created_at) AS captured_at
+                FROM capture_pages p JOIN students s ON s.id=p.student_id AND s.class_id=p.class_id AND s.active=1
+                LEFT JOIN capture_events e ON e.event_id=p.event_id
+                WHERE p.class_id=? AND p.page IS NOT NULL AND p.workbook_id IS NOT NULL
+                  AND p.status IN ('archived_marked','awaiting_answer_key','requeued','processing','failed')
+                ORDER BY julianday(COALESCE(e.captured_at, p.created_at)), p.id
+            """, (class_id,)).fetchall()
+
+            results = {}
+            legacy_questions = {}
+            for row in first_scans:
+                wb, page, student, sid = row["workbook_id"], row["page"], row["student_id"], row["id"]
+                run = json.loads(row["run_json"])
+                questions = run.get("display_questions")
+                if questions is None:
+                    key = (wb, page)
+                    if key not in legacy_questions:
+                        ak = conn.execute("SELECT data_json FROM answer_keys WHERE workbook_id=? AND page=?", key).fetchone()
+                        legacy_questions[key] = json.loads(ak[0])["questions"] if ak else []
+                    questions = legacy_questions[key]
+                verdicts = student_verdicts(run, overrides.get(sid, {}))
+                summary = grade_summary(verdicts, question_numbers(questions, verdicts))
+                captured = iso_to_epoch_seconds(row["captured_at"])
+                latest = iso_to_epoch_seconds(row["last_capture"])
+                results[wb, page, student] = {
+                    "student_id": student, "submission_id": sid,
+                    "first_scan": {"submission_id": sid, "page": page, "grade": summary.pop("grade"), "candidate": False},
+                    "archive_scan": None, "created": captured, "captured_at": latest,
+                    "updated_at": max(latest, iso_to_epoch_seconds(row["created_at"]), last_review.get(sid, 0.0)), **summary,
+                }
+
+        page_states = {
+            "archived_marked": ("archived", "教师已批，照片已存档", None),
+            "failed": ("error", "本页处理失败，照片已保留", "待处理"),
+            "awaiting_answer_key": ("ungraded", "等待教师发布答案表", "待定"),
+            "processing": ("grading", "本页批改中", "批改中"),
+            "requeued": ("grading", "本页批改中", "批改中"),
+        }
+        for row in pages:
+            key = (row["workbook_id"], row["page"], row["student_id"])
+            captured = iso_to_epoch_seconds(row["captured_at"])
+            result = results.setdefault(key, {
+                "student_id": row["student_id"], "submission_id": None, "first_scan": None, "archive_scan": None,
+                "incorrect_questions": [], "review_questions": [], "created": captured, "captured_at": captured,
+                "updated_at": 0.0,
+            })
+            archive = row["status"] == "archived_marked"
+            if archive:
+                result["archive_scan"] = {"submission_id": f"cp_{row['id']}", "archived": True, "page": row["page"]}
+            if not (result["first_scan"] or {}).get("submission_id") and (not archive or not result["first_scan"]):
+                state, summary, grade = page_states[row["status"]]
+                result.update(state=state, summary=summary)
+                if grade:
+                    result["first_scan"] = {"submission_id": None, "grade": grade, "candidate": False}
+                    result["submission_id"] = None
+                elif archive:
+                    result["submission_id"] = result["archive_scan"]["submission_id"]
+            result["captured_at"] = max(result["captured_at"], captured)
+            result["updated_at"] = max(result["updated_at"], captured, iso_to_epoch_seconds(row["updated_at"]))
+
+        groups = {}
+        for (wb, page, _student), result in sorted(results.items()):
+            assignment = groups.setdefault((wb, page), {
+                "id": f"{wb}:P{page}", "title": f"{names.get(wb, wb)} · 第 {page} 页",
+                "page": page, "updated_at": 0.0, "results": [],
+            })
+            assignment["results"].append(result)
+            assignment["updated_at"] = max(assignment["updated_at"], result["updated_at"])
+        return {"class_id": class_id, "assignments": sorted(groups.values(), key=lambda a: -a["updated_at"])}
+
+    def get_device_scan_record(
+        self,
+        identifier: str,
+        *,
+        allowed_class_ids: set[str],
+    ) -> dict[str, Any] | None:
+        """Resolve either a graded submission or an archived capture page ('cp_<id>') for collector scan viewer."""
+        if not allowed_class_ids:
+            return None
+        placeholders = ",".join("?" for _ in allowed_class_ids)
+        if identifier.startswith("cp_"):
+            cp_id = identifier[3:]
+            with self._conn() as conn:
+                row = conn.execute(
+                    f"SELECT p.* FROM capture_pages p "
+                    f"JOIN students s ON p.student_id = s.id AND p.class_id = s.class_id "
+                    f"WHERE p.id = ? AND p.status = 'archived_marked' AND p.class_id IN ({placeholders}) AND s.active = 1",
+                    [cp_id, *allowed_class_ids],
+                ).fetchone()
+            if row:
+                return {
+                    "kind": "archive", "id": identifier, "class_id": row["class_id"],
+                    "workbook_id": row["workbook_id"], "page": row["page"], "photo_sha256": row["photo_sha256"],
+                }
+
+        with self._conn() as conn:
+            row = conn.execute(
+                f"SELECT sub.* FROM submissions sub "
+                f"JOIN students s ON sub.student_id = s.id AND sub.class_id = s.class_id "
+                f"LEFT JOIN capture_pages p ON p.id = sub.id OR p.submission_id = sub.id "
+                f"WHERE sub.id = ? AND sub.class_id IN ({placeholders}) AND s.active = 1 "
+                f"AND (p.id IS NULL OR (p.status = 'graded' AND p.class_id = s.class_id AND p.student_id = s.id))",
+                [identifier, *allowed_class_ids],
+            ).fetchone()
+            if not row:
+                return None
+            ov_rows = conn.execute(
+                "SELECT field_id, teacher_verdict FROM field_overrides WHERE submission_id = ?",
+                (identifier,),
+            ).fetchall()
+        return {
+            "kind": "submission",
+            "id": str(row["id"]),
+            "class_id": str(row["class_id"]),
+            "student_id": str(row["student_id"]),
+            "workbook_id": str(row["workbook_id"]),
+            "page": int(row["page"]),
+            "photo_sha256": str(row["photo_sha256"]),
+            "run": json.loads(row["run_json"]),
+            "overrides": {str(r["field_id"]): str(r["teacher_verdict"]) for r in ov_rows},
+        }
 
     def claim_next_received_event(self) -> dict[str, Any] | None:
         """Atomically claim one 'received' capture event for background grading."""

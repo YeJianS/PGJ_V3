@@ -46,3 +46,19 @@ def to_beijing_iso(value: str | None) -> str:
     else:
         parsed = parsed.astimezone(BEIJING_TZ)
     return parsed.isoformat()
+
+
+def iso_to_epoch_seconds(value: str | float | int | None) -> float:
+    """Convert an ISO-8601 timestamp (or numeric epoch) to Unix epoch float seconds."""
+    if value is None or value == "":
+        return 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    norm = to_beijing_iso(str(value))
+    try:
+        parsed = datetime.fromisoformat(norm)
+    except ValueError:
+        return 0.0
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=BEIJING_TZ)
+    return parsed.timestamp()
