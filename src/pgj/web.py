@@ -1591,16 +1591,16 @@ def create_app(
 
     @app.get("/api/devices")
     def list_devices(request: Request) -> dict[str, Any]:
-        teacher = require_teacher(request)
+        admin = require_admin(request)
         return {
-            "devices": store.list_devices_for_teacher(teacher["id"], is_admin=bool(teacher.get("is_admin"))),
-            "classes": _visible_classes(teacher),
+            "devices": store.list_devices_for_teacher(admin["id"], is_admin=True),
+            "classes": _visible_classes(admin),
         }
 
     @app.post("/api/devices")
     def create_device_token(body: DeviceCreateBody, request: Request) -> dict[str, Any]:
-        teacher = require_teacher(request)
-        allowed_own = {c["id"] for c in _visible_classes(teacher)}
+        admin = require_admin(request)
+        allowed_own = {c["id"] for c in _visible_classes(admin)}
         if body.class_id not in allowed_own:
             raise HTTPException(status_code=403, detail="无权为该班级签发设备")
         extra = [cid for cid in body.allowed_class_ids if cid in allowed_own]
@@ -1608,7 +1608,7 @@ def create_app(
             raise HTTPException(status_code=422, detail="只写学号的默认班须在设备授权范围内")
         raw_token = store.issue_device_token(
             device_id=body.device_id.strip(),
-            teacher_id=teacher["id"],
+            teacher_id=admin["id"],
             class_id=body.class_id,
             allowed_class_ids=extra,
             unlabeled_class_id=body.unlabeled_class_id,
@@ -1623,18 +1623,18 @@ def create_app(
 
     @app.patch("/api/devices/{device_id}/classes")
     def update_device_classes(device_id: str, body: DeviceUpdateClassesBody, request: Request) -> dict[str, Any]:
-        teacher = require_teacher(request)
-        allowed_own = {c["id"] for c in _visible_classes(teacher)}
+        admin = require_admin(request)
+        allowed_own = {c["id"] for c in _visible_classes(admin)}
         if body.class_id not in allowed_own:
             raise HTTPException(status_code=403, detail="无权绑定该班级")
         extra = [cid for cid in body.allowed_class_ids if cid in allowed_own]
         try:
             return store.update_device_classes(
                 device_id,
-                teacher_id=teacher["id"],
+                teacher_id=admin["id"],
                 class_id=body.class_id,
                 allowed_class_ids=extra,
-                is_admin=bool(teacher.get("is_admin")),
+                is_admin=True,
                 unlabeled_class_id=body.unlabeled_class_id,
                 preserve_unlabeled="unlabeled_class_id" not in body.model_fields_set,
             )
@@ -1645,8 +1645,8 @@ def create_app(
 
     @app.post("/api/devices/{device_id}/revoke")
     def revoke_device(device_id: str, request: Request) -> dict[str, Any]:
-        teacher = require_teacher(request)
-        ok = store.revoke_device(device_id, teacher_id=teacher["id"], is_admin=bool(teacher.get("is_admin")))
+        admin = require_admin(request)
+        ok = store.revoke_device(device_id, teacher_id=admin["id"], is_admin=True)
         if not ok:
             raise HTTPException(status_code=404, detail="设备不存在或已吊销")
         return {"ok": True}

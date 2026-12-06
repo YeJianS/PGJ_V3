@@ -1589,17 +1589,26 @@ class PGJStore:
             return {"id": student_id, "action": "restored", "active": True}
 
     # --- Devices (Multi-class & Heartbeat) ---
-    def list_devices_for_teacher(self, teacher_id: str, *, is_admin: bool = False) -> list[dict[str, Any]]:
+    def list_devices_for_teacher(
+        self,
+        teacher_id: str,
+        *,
+        is_admin: bool = False,
+        include_revoked: bool = False,
+    ) -> list[dict[str, Any]]:
+        revoked_clause = "" if include_revoked else "revoked = 0"
         with self._conn() as conn:
             if is_admin:
+                where = f"WHERE {revoked_clause} " if revoked_clause else ""
                 rows = conn.execute(
                     "SELECT device_id, class_id, allowed_class_ids_json, unlabeled_class_id, revoked, last_seen_at, upload_count, created_at "
-                    "FROM device_tokens ORDER BY revoked ASC, created_at DESC"
+                    f"FROM device_tokens {where}ORDER BY revoked ASC, created_at DESC"
                 ).fetchall()
             else:
+                where = f"WHERE teacher_id = ? AND {revoked_clause} " if revoked_clause else "WHERE teacher_id = ? "
                 rows = conn.execute(
                     "SELECT device_id, class_id, allowed_class_ids_json, unlabeled_class_id, revoked, last_seen_at, upload_count, created_at "
-                    "FROM device_tokens WHERE teacher_id = ? ORDER BY revoked ASC, created_at DESC",
+                    f"FROM device_tokens {where}ORDER BY revoked ASC, created_at DESC",
                     (teacher_id,),
                 ).fetchall()
         out = []

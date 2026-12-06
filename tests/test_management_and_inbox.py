@@ -696,6 +696,49 @@ class ManagementAndInboxTests(unittest.TestCase):
                 self.assertEqual(self.client.get(path + suffix).status_code, 401)
         self.assertEqual(self.client.get("/api/capture-device/feedback?class_id=c205", headers=other).status_code, 403)
 
+    def test_device_management_is_admin_only_and_hides_revoked_tokens(self) -> None:
+        # Admin creates two devices and revokes one
+        d1 = self.client.post("/api/devices", json={"device_id": "n150-live", "class_id": "c205"})
+        d2 = self.client.post("/api/devices", json={"device_id": "n150-old", "class_id": "c206"})
+        self.assertEqual(d1.status_code, 200)
+        self.assertEqual(d2.status_code, 200)
+        rev = self.client.post("/api/devices/n150-old/revoke")
+        self.assertEqual(rev.status_code, 200)
+
+        # Active list omits revoked device while DB retains history when requested explicitly
+        listed = self.client.get("/api/devices")
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual([d["device_id"] for d in listed.json()["devices"]], ["n150-live"])
+        all_rows = self.store.list_devices_for_teacher("admin1", is_admin=True, include_revoked=True)
+        self.assertEqual({d["device_id"] for d in all_rows}, {"n150-live", "n150-old"})
+        self.assertEqual(
+            self.client.get("/api/capture-device/roster", headers={"Authorization": f"Bearer {d2.json()['token']}"}).status_code,
+            401,
+        )
+
+        # Non-admin teacher cannot view, issue, edit, or revoke devices
+        self.store.create_teacher(
+            teacher_id="t-normal", username="normal", display_name="普通教师", password="pw-normal", is_admin=False
+        )
+        self.store.create_class(class_id="c207", teacher_id="t-normal", name="207班")
+        teacher_client = TestClient(self.app)
+        self.assertEqual(
+            teacher_client.post("/api/auth/login", json={"username": "normal", "password": "pw-normal"}).status_code,
+            200,
+        )
+        self.assertEqual(teacher_client.get("/api/devices").status_code, 403)
+        self.assertEqual(
+            teacher_client.post("/api/devices", json={"device_id": "n150-t", "class_id": "c207"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            teacher_client.patch(
+                "/api/devices/n150-live/classes", json={"class_id": "c207", "allowed_class_ids": []}
+            ).status_code,
+            403,
+        )
+        self.assertEqual(teacher_client.post("/api/devices/n150-live/revoke").status_code, 403)
+
 
 if __name__ == "__main__":
     unittest.main()

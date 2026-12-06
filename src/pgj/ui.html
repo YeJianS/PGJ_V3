@@ -353,8 +353,8 @@
           </div>
         </div>
 
-        <div class="card">
-          <h3 style="margin-top:0;">采集端设备（N150）</h3>
+        <div id="mgmt-devices-card" class="card hidden">
+          <h3 style="margin-top:0;">采集端设备（N150，管理员）</h3>
           <div class="muted">Token 用来认设备。看板配对班须与采集机的 <code>classroom.json</code> 一致。可批改班级和只写学号时的归属班可直接在这里修改，原 Token 继续使用。</div>
           <div id="mgmt-devices"></div>
           <div id="dev-edit-bar" class="hidden" style="margin-top:8px;padding:8px 10px;background:#f8fafc;border:1px solid var(--border);border-radius:6px;font-size:13px;">
@@ -1905,11 +1905,18 @@
     let mgmtCache = { workbooks: [], classes: [] };
 
     async function loadManage() {
-      const [wbData, devData] = await Promise.all([api("/api/workbooks"), api("/api/devices")]);
+      const isAdmin = !!currentUser?.is_admin;
+      const wbData = await api("/api/workbooks");
+      const devData = isAdmin ? await api("/api/devices") : { devices: [] };
       mgmtCache.workbooks = wbData.workbooks || [];
       mgmtCache.classes = wbData.classes || [];
 
-      $("mgmt-wb-admin-form").classList.toggle("hidden", !currentUser?.is_admin);
+      $("mgmt-wb-admin-form").classList.toggle("hidden", !isAdmin);
+      $("mgmt-devices-card").classList.toggle("hidden", !isAdmin);
+      if (!isAdmin) {
+        $("dev-edit-bar").classList.add("hidden");
+        $("dev-issued-box").classList.add("hidden");
+      }
       const wbTable = `
         <table class="mgmt-table">
           <thead><tr><th>ID</th><th>名称</th><th>年级</th><th>手写前缀</th>${currentUser?.is_admin ? "<th>操作</th>" : ""}</tr></thead>
@@ -1951,31 +1958,33 @@
       $("mgmt-workbooks").innerHTML = wbTable + clsBindingsHtml;
 
       const clsNameMap = Object.fromEntries(mgmtCache.classes.map(c => [c.id, c.name]));
-      mgmtCache.devices = devData.devices || [];
-      $("mgmt-devices").innerHTML = mgmtCache.devices.length ? `
-        <table class="mgmt-table">
-          <thead><tr><th>设备</th><th>看板配对班</th><th>只写学号时</th><th>可批改班级</th><th>累计上传</th><th>最后心跳</th><th>操作</th></tr></thead>
-          <tbody>
-            ${mgmtCache.devices.map(d => `
-              <tr>
-                <td><code>${esc(d.device_id)}</code> ${d.revoked ? `<span class="badge incorrect">已吊销</span>` : `<span class="badge correct">有效</span>`}</td>
-                <td>${esc(clsNameMap[d.class_id] || d.class_id)}</td>
-                <td>${d.unlabeled_class_id ? esc(clsNameMap[d.unlabeled_class_id] || d.unlabeled_class_id) : ((d.allowed_class_ids || []).length <= 1 ? esc(clsNameMap[d.class_id] || d.class_id) : "待确认班级")}</td>
-                <td>${(d.allowed_class_ids || [d.class_id]).map(cid => esc(clsNameMap[cid] || cid)).join("、")}</td>
-                <td>${d.upload_count || 0}</td>
-                <td class="muted">${d.last_seen_at ? esc(fmtBeijingTime(d.last_seen_at)) : "从未连接"}</td>
-                <td style="white-space:nowrap;">${d.revoked ? "-" : `<button class="btn" style="padding:3px 8px;margin-right:4px;" onclick="editDeviceClasses('${esc(d.device_id)}')">改班级</button><button class="btn" style="padding:3px 8px;color:var(--red);" onclick="revokeDevice('${esc(d.device_id)}')">吊销</button>`}</td>
-              </tr>
-            `).join("")}
-          </tbody>
-        </table>
-      ` : `<div class="muted" style="margin-top:8px;">暂无已签发设备。</div>`;
+      mgmtCache.devices = (devData.devices || []).filter(d => !d.revoked);
+      if (isAdmin) {
+        $("mgmt-devices").innerHTML = mgmtCache.devices.length ? `
+          <table class="mgmt-table">
+            <thead><tr><th>设备</th><th>看板配对班</th><th>只写学号时</th><th>可批改班级</th><th>累计上传</th><th>最后心跳</th><th>操作</th></tr></thead>
+            <tbody>
+              ${mgmtCache.devices.map(d => `
+                <tr>
+                  <td><code>${esc(d.device_id)}</code> <span class="badge correct">有效</span></td>
+                  <td>${esc(clsNameMap[d.class_id] || d.class_id)}</td>
+                  <td>${d.unlabeled_class_id ? esc(clsNameMap[d.unlabeled_class_id] || d.unlabeled_class_id) : ((d.allowed_class_ids || []).length <= 1 ? esc(clsNameMap[d.class_id] || d.class_id) : "待确认班级")}</td>
+                  <td>${(d.allowed_class_ids || [d.class_id]).map(cid => esc(clsNameMap[cid] || cid)).join("、")}</td>
+                  <td>${d.upload_count || 0}</td>
+                  <td class="muted">${d.last_seen_at ? esc(fmtBeijingTime(d.last_seen_at)) : "从未连接"}</td>
+                  <td style="white-space:nowrap;"><button class="btn" style="padding:3px 8px;margin-right:4px;" onclick="editDeviceClasses('${esc(d.device_id)}')">改班级</button><button class="btn" style="padding:3px 8px;color:var(--red);" onclick="revokeDevice('${esc(d.device_id)}')">吊销</button></td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        ` : `<div class="muted" style="margin-top:8px;">暂无有效设备。</div>`;
 
-      $("dev-new-cls").innerHTML = mgmtCache.classes.map(c => `<option value="${esc(c.id)}">看板配对班：${esc(c.name)}</option>`).join("");
-      $("dev-new-unlabeled").innerHTML = '<option value="">多班时待确认</option>' + mgmtCache.classes.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("");
-      $("dev-multi-cls").innerHTML = mgmtCache.classes.length > 1
-        ? `额外授权多班（可一机多班）：` + mgmtCache.classes.map(c => `<label><input type="checkbox" class="dev-extra-cls" value="${esc(c.id)}" /> ${esc(c.name)}</label>`).join("")
-        : "";
+        $("dev-new-cls").innerHTML = mgmtCache.classes.map(c => `<option value="${esc(c.id)}">看板配对班：${esc(c.name)}</option>`).join("");
+        $("dev-new-unlabeled").innerHTML = '<option value="">多班时待确认</option>' + mgmtCache.classes.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("");
+        $("dev-multi-cls").innerHTML = mgmtCache.classes.length > 1
+          ? `额外授权多班（可一机多班）：` + mgmtCache.classes.map(c => `<label><input type="checkbox" class="dev-extra-cls" value="${esc(c.id)}" /> ${esc(c.name)}</label>`).join("")
+          : "";
+      }
 
       const curCls = $("mgmt-stu-class").value;
       $("mgmt-stu-class").innerHTML = mgmtCache.classes.map(c => `<option value="${esc(c.id)}" ${c.id === curCls ? "selected" : ""}>${esc(c.name)}</option>`).join("");
