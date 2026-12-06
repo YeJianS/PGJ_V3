@@ -739,6 +739,74 @@ class ManagementAndInboxTests(unittest.TestCase):
         )
         self.assertEqual(teacher_client.post("/api/devices/n150-live/revoke").status_code, 403)
 
+    def test_review_exceptions_latest_only_defaults_to_users_most_recent_page(self) -> None:
+        self.store.create_teacher(
+            teacher_id="t-a", username="ta", display_name="A老师", password="pw-a123", is_admin=False
+        )
+        self.store.create_teacher(
+            teacher_id="t-b", username="tb", display_name="B老师", password="pw-b123", is_admin=False
+        )
+        self.store.create_class(class_id="c-a", teacher_id="t-a", name="201班")
+        self.store.create_class(class_id="c-b", teacher_id="t-b", name="301班")
+        self.store.add_student(student_id="sa-1", class_id="c-a", seat_no="01", name="甲")
+        self.store.add_student(student_id="sb-1", class_id="c-b", seat_no="01", name="乙")
+        sha, _ = self.store.store_photo_bytes(_jpeg_bytes())
+
+        for pg in (40, 41, 52):
+            self.store.save_answer_key(_approved_ak("WB-G2A-2025", pg), approved_by="admin")
+
+        def _make_run(sub_id: str, pg: int, wrong: bool = True) -> dict[str, Any]:
+            return {
+                "submission_id": sub_id,
+                "workbook_id": "WB-G2A-2025",
+                "page": pg,
+                "frozen_inputs": {"photo_sha256": sha},
+                "records": {
+                    "q1_f1": {
+                        "field_id": "q1_f1",
+                        "status": "written",
+                        "literal": "35" if wrong else "36",
+                        "verdict": "incorrect" if wrong else "correct",
+                        "reason": "wrong" if wrong else "ok",
+                    }
+                },
+            }
+
+        # Teacher A submits page 41 first, then page 40 later -> A's latest page is 40 (by submission time)
+        self.store.save_submission(
+            submission_id="sub-a-41", teacher_id="t-a", class_id="c-a", student_id="sa-1", run=_make_run("sub-a-41", 41)
+        )
+        time.sleep(0.02)
+        self.store.save_submission(
+            submission_id="sub-a-40", teacher_id="t-a", class_id="c-a", student_id="sa-1", run=_make_run("sub-a-40", 40)
+        )
+        time.sleep(0.02)
+        # Teacher B submits page 52 even later -> Admin's latest page is 52, A's latest stays 40
+        self.store.save_submission(
+            submission_id="sub-b-52", teacher_id="t-b", class_id="c-b", student_id="sb-1", run=_make_run("sub-b-52", 52)
+        )
+
+        # Teacher A with latest_only=1 sees only page 40, while available_pages is [40, 41]
+        ta_client = TestClient(self.app)
+        self.assertEqual(ta_client.post("/api/auth/login", json={"username": "ta", "password": "pw-a123"}).status_code, 200)
+        ta_latest = ta_client.get("/api/review/exceptions?latest_only=1").json()
+        self.assertEqual(ta_latest["available_pages"], [40, 41])
+        self.assertEqual(ta_latest["latest_page"], 40)
+        self.assertEqual(ta_latest["selected_page"], 40)
+        self.assertEqual([g["page"] for g in ta_latest["groups"]], [40])
+        self.assertEqual(ta_latest["teacher_burden_metrics"]["total_submissions"], 1)
+
+        # Teacher A can still request all pages explicitly
+        ta_all = ta_client.get("/api/review/exceptions").json()
+        self.assertEqual(ta_all["selected_page"], None)
+        self.assertEqual(sorted(g["page"] for g in ta_all["groups"]), [40, 41])
+
+        # Admin with latest_only=1 sees page 52 (most recent across visible classes)
+        adm_latest = self.client.get("/api/review/exceptions?latest_only=1").json()
+        self.assertEqual(adm_latest["available_pages"], [52, 40, 41])
+        self.assertEqual(adm_latest["selected_page"], 52)
+        self.assertEqual([g["page"] for g in adm_latest["groups"]], [52])
+
 
 if __name__ == "__main__":
     unittest.main()

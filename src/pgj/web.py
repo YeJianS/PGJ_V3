@@ -1158,10 +1158,18 @@ def create_app(
         request: Request,
         class_id: str | None = None,
         page: int | None = None,
+        latest_only: bool = False,
     ) -> dict[str, Any]:
         teacher = require_teacher(request)
         is_admin = bool(teacher.get("is_admin"))
-        subs = store.list_submissions_for_teacher(teacher["id"], class_id=class_id, page=page, is_admin=is_admin)
+        available_pages = store.list_submission_pages_for_teacher(
+            teacher["id"], class_id=class_id, is_admin=is_admin
+        )
+        latest_page = available_pages[0] if available_pages else None
+        eff_page = latest_page if (page is None and latest_only) else page
+        subs = store.list_submissions_for_teacher(
+            teacher["id"], class_id=class_id, page=eff_page, is_admin=is_admin
+        )
         exc = build_exception_list(_effective_runs_with_overrides(subs))
 
         # Build field ordering and rubric info per (workbook_id, page)
@@ -1284,6 +1292,9 @@ def create_app(
             ordered_groups.append(g)
 
         return {
+            "available_pages": available_pages,
+            "latest_page": latest_page,
+            "selected_page": eff_page,
             "teacher_burden_metrics": exc["teacher_burden_metrics"],
             "groups": ordered_groups,
             "cards": cards,

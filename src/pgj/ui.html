@@ -637,7 +637,7 @@
     });
 
     let allExceptionData = null;
-    let selectedPageFilter = "all";
+    let selectedPageFilter = null;
     let currentAk = null;
     let currentCatalog = { knowledge: {}, competencies: {} };
     let currentUser = null;
@@ -654,6 +654,8 @@
     }
 
     function showLogin() {
+      allExceptionData = null;
+      selectedPageFilter = null;
       $("login-box").classList.remove("hidden");
       $("nav").classList.add("hidden");
       ALL_TABS.forEach(t => $(`tab-${t}`).classList.add("hidden"));
@@ -688,7 +690,23 @@
 
     /* ================= Tab 1: Grouped Exception Review ================= */
     async function loadExceptions() {
-      allExceptionData = await api("/api/review/exceptions");
+      const qs = selectedPageFilter === "all"
+        ? ""
+        : (selectedPageFilter === null
+          ? "?latest_only=1"
+          : `?page=${encodeURIComponent(selectedPageFilter)}`);
+      allExceptionData = await api(`/api/review/exceptions${qs}`);
+      const pages = (allExceptionData.available_pages || []).map(Number);
+      if (selectedPageFilter === null) {
+        if (allExceptionData.selected_page != null) {
+          selectedPageFilter = String(allExceptionData.selected_page);
+        } else if (pages.length) {
+          selectedPageFilter = String(pages[0]);
+        }
+      } else if (selectedPageFilter !== "all" && pages.length && !pages.map(String).includes(selectedPageFilter)) {
+        selectedPageFilter = String(pages[0]);
+        return loadExceptions();
+      }
       const m = allExceptionData.teacher_burden_metrics;
       $("burden-metrics").innerHTML = `
         <div class="metric"><div class="muted">全对免看作业</div><div class="num">${m.clean_submissions} / ${m.total_submissions}</div></div>
@@ -696,11 +714,10 @@
         <div class="metric"><div class="muted">判错格数</div><div class="num">${m.total_incorrect_fields}</div></div>
         <div class="metric"><div class="muted">折算40人班耗时</div><div class="num">${m.estimated_class_40_review_minutes} 分钟</div></div>
       `;
-      const pages = [...new Set((allExceptionData.groups || []).map(g => g.page))].sort((a, b) => a - b);
-      $("page-filter-pills").innerHTML = [
+      $("page-filter-pills").innerHTML = pages.length ? [
+        ...pages.map((p, idx) => `<button class="pill ${selectedPageFilter === String(p) ? "active" : ""}" onclick="setPageFilter('${p}')">第 ${p} 页${idx === 0 ? "（最近）" : ""}</button>`),
         `<button class="pill ${selectedPageFilter === "all" ? "active" : ""}" onclick="setPageFilter('all')">全部页码</button>`,
-        ...pages.map(p => `<button class="pill ${selectedPageFilter === String(p) ? "active" : ""}" onclick="setPageFilter('${p}')">第 ${p} 页</button>`),
-      ].join("");
+      ].join("") : "";
       renderExceptionGroups();
     }
 
@@ -711,7 +728,9 @@
 
     function renderExceptionGroups() {
       const onlyUnrev = $("only-unreviewed").checked;
-      const groups = (allExceptionData?.groups || []).filter(g => selectedPageFilter === "all" || String(g.page) === selectedPageFilter);
+      const groups = (allExceptionData?.groups || []).filter(
+        g => !selectedPageFilter || selectedPageFilter === "all" || String(g.page) === selectedPageFilter
+      );
       const container = $("exception-groups");
       const blocks = [];
 

@@ -1272,6 +1272,27 @@ class PGJStore:
                 out.append(sub)
         return out
 
+    def list_submission_pages_for_teacher(
+        self,
+        teacher_id: str,
+        *,
+        class_id: str | None = None,
+        is_admin: bool = False,
+    ) -> list[int]:
+        """Return distinct submission pages ordered by most recently submitted first."""
+        if is_admin:
+            query = "SELECT page, MAX(created_at) AS latest_at FROM submissions WHERE 1=1"
+            params: list[Any] = []
+        else:
+            query = "SELECT page, MAX(created_at) AS latest_at FROM submissions WHERE teacher_id = ?"
+            params = [teacher_id]
+        if class_id:
+            query += " AND class_id = ?"
+            params.append(class_id)
+        query += " GROUP BY page ORDER BY latest_at DESC, page DESC"
+        with self._conn() as conn:
+            return [int(r["page"]) for r in conn.execute(query, params).fetchall()]
+
     def save_field_override(
         self,
         *,
