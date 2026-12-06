@@ -136,11 +136,13 @@ class DeviceCreateBody(BaseModel):
     device_id: str = Field(min_length=1, max_length=64)
     class_id: str = Field(min_length=1, max_length=64)
     allowed_class_ids: list[str] = Field(default_factory=list)
+    unlabeled_class_id: str | None = None
 
 
 class DeviceUpdateClassesBody(BaseModel):
     class_id: str = Field(min_length=1, max_length=64)
     allowed_class_ids: list[str] = Field(default_factory=list)
+    unlabeled_class_id: str | None = None
 
 
 class AdminCreateTeacherBody(BaseModel):
@@ -294,8 +296,12 @@ def create_app(
     def _process_source_spread_pages(grant: dict[str, Any], pages: list[tuple[str, str]]) -> None:
         try:
             allowed_classes = store.get_device_allowed_classes(
-                grant["device_id"], grant["teacher_id"], grant["class_id"]
+                grant["device_id"], grant["teacher_id"], grant["class_id"], token_hash=grant["token_hash"],
             )
+            if not allowed_classes:
+                return
+            defaults = {c["workbook_id"] for c in allowed_classes}
+            default_wb = defaults.pop() if len(defaults) == 1 and any(c["unlabeled_default"] for c in allowed_classes) else None
             wb_by_id: dict[str, dict[str, Any]] = {}
             for cls in allowed_classes:
                 for wb in store.get_class_workbooks(cls["id"]):
@@ -312,7 +318,7 @@ def create_app(
                 if not p.is_file():
                     continue
                 try:
-                    info = inspect_blank_source_page(client, p, candidates)
+                    info = inspect_blank_source_page(client, p, candidates, default_workbook_id=default_wb)
                 except Exception:
                     info = {"page": None, "workbook_id": None, "is_empty_non_question_page": False}
                 inspected.append((sha, p, info))
@@ -325,7 +331,9 @@ def create_app(
                 if info.get("is_empty_non_question_page"):
                     continue
                 pg = info.get("page")
-                wb_id = info.get("workbook_id") or shared_wb
+                wb_id = info.get("workbook_id")
+                if not wb_id and not info.get("workbook_prefix"):
+                    wb_id = shared_wb
                 if not pg or not wb_id:
                     unassigned_pg = store.allocate_unassigned_page(pg)
                     _save_blank_placeholder_and_enqueue_draft(
@@ -445,6 +453,7 @@ def create_app(
                 event_id=body.event_id, teacher_id=grant["teacher_id"], class_id=grant["class_id"],
                 device_id=grant["device_id"], captured_at=body.captured_at, roster_sha256=body.roster_sha256,
                 original_bytes=orig_bytes, page_bytes_list=page_bytes,
+                device_token_hash=grant["token_hash"],
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -1595,16 +1604,20 @@ def create_app(
         if body.class_id not in allowed_own:
             raise HTTPException(status_code=403, detail="无权为该班级签发设备")
         extra = [cid for cid in body.allowed_class_ids if cid in allowed_own]
+        if body.unlabeled_class_id is not None and body.unlabeled_class_id not in [body.class_id, *extra]:
+            raise HTTPException(status_code=422, detail="只写学号的默认班须在设备授权范围内")
         raw_token = store.issue_device_token(
             device_id=body.device_id.strip(),
             teacher_id=teacher["id"],
             class_id=body.class_id,
             allowed_class_ids=extra,
+            unlabeled_class_id=body.unlabeled_class_id,
         )
         return {
             "device_id": body.device_id.strip(),
             "class_id": body.class_id,
             "allowed_class_ids": list(dict.fromkeys([body.class_id, *extra])),
+            "unlabeled_class_id": body.unlabeled_class_id,
             "token": raw_token,
         }
 
@@ -1622,7 +1635,11 @@ def create_app(
                 class_id=body.class_id,
                 allowed_class_ids=extra,
                 is_admin=bool(teacher.get("is_admin")),
+                unlabeled_class_id=body.unlabeled_class_id,
+                preserve_unlabeled="unlabeled_class_id" not in body.model_fields_set,
             )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="设备不存在或已吊销") from exc
 

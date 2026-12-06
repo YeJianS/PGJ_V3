@@ -9,6 +9,7 @@ import json
 import re
 import secrets
 import sqlite3
+import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ ACTIONABLE_CAPTURE_STATUSES = (
     "unknown_class",
     "unknown_student",
     "unknown_page",
+    "unknown_workbook",
     "awaiting_answer_key",
     "failed",
 )
@@ -34,9 +36,22 @@ UNASSIGNED_WORKBOOK_ID = "__UNASSIGNED__"
 def _normalize_class_digits(label: str | None) -> str:
     if not label:
         return ""
-    s = str(label).strip()
-    digits = "".join(re.findall(r"\d+", s))
-    return digits or s.lower()
+    s = re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(label)))
+    match = re.fullmatch(r"(?:班级:?)?([0-9]+)班?", s)
+    if match:
+        return match[1]
+    match = re.fullmatch(r"([一二三四五六])(?:年级)?\(([0-9]{1,2})\)班?", s)
+    if match:
+        return f"{'一二三四五六'.index(match[1]) + 1}{int(match[2]):02}"
+    return s.casefold()
+
+
+def workbook_by_prefix(workbooks: list[dict[str, Any]], prefix: str) -> str | None:
+    def normalize(tag: str) -> str:
+        return "".join(unicodedata.normalize("NFKC", tag).split()).casefold()
+
+    matches = [w["id"] for w in workbooks if w.get("prefix_tag") and normalize(w["prefix_tag"]) == normalize(prefix)]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _normalize_seat_no(raw: str) -> str:
@@ -264,6 +279,8 @@ class PGJStore:
             ("classes", "feedback_revision", "INTEGER NOT NULL DEFAULT 1"),
             ("teachers", "enabled", "INTEGER NOT NULL DEFAULT 1"),
             ("device_tokens", "allowed_class_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("device_tokens", "unlabeled_class_id", "TEXT"),
+            ("capture_events", "device_token_hash", "TEXT"),
             ("device_tokens", "last_seen_at", "TEXT"),
             ("device_tokens", "upload_count", "INTEGER NOT NULL DEFAULT 0"),
         ]
@@ -459,15 +476,18 @@ class PGJStore:
         class_id: str,
         raw_token: str | None = None,
         allowed_class_ids: list[str] | None = None,
+        unlabeled_class_id: str | None = None,
     ) -> str:
         token = raw_token or secrets.token_urlsafe(32)
         token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
         allowed = list(dict.fromkeys([class_id, *(allowed_class_ids or [])]))
+        if unlabeled_class_id is not None and unlabeled_class_id not in allowed:
+            raise ValueError("只写学号的默认班须在设备授权范围内")
         with self._conn() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO device_tokens(token_hash, device_id, teacher_id, class_id, "
-                "allowed_class_ids_json, revoked, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
-                (token_hash, device_id, teacher_id, class_id, json.dumps(allowed), beijing_now_iso()),
+                "allowed_class_ids_json, unlabeled_class_id, revoked, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+                (token_hash, device_id, teacher_id, class_id, json.dumps(allowed), unlabeled_class_id, beijing_now_iso()),
             )
         return token
 
@@ -679,6 +699,7 @@ class PGJStore:
         roster_sha256: str,
         original_bytes: bytes,
         page_bytes_list: list[bytes],
+        device_token_hash: str | None = None,
     ) -> dict[str, Any]:
         orig_sha = sha256_bytes(original_bytes)
         page_shas = [sha256_bytes(b) for b in page_bytes_list]
@@ -710,8 +731,8 @@ class PGJStore:
                 }
             cur = conn.execute(
                 "INSERT INTO capture_events(event_id, teacher_id, class_id, device_id, captured_at, "
-                "roster_sha256, original_sha256, page_shas_json, status, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'received', ?)",
+                "roster_sha256, original_sha256, page_shas_json, status, created_at, device_token_hash) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?)",
                 (
                     event_id,
                     teacher_id,
@@ -722,6 +743,7 @@ class PGJStore:
                     orig_sha,
                     json.dumps(page_shas),
                     now,
+                    device_token_hash,
                 ),
             )
             seq = cur.lastrowid
@@ -761,7 +783,7 @@ class PGJStore:
             state = "failed"
         elif statuses & {"unknown_student", "unknown_class"}:
             state = "identity_review"
-        elif statuses & {"unknown_page", "awaiting_answer_key"}:
+        elif statuses & {"unknown_page", "unknown_workbook", "awaiting_answer_key"}:
             state = "page_review"
         elif row["status"] == "failed" and len(pages) < max(1, len(json.loads(row["page_shas_json"]))):
             state = "failed"
@@ -1095,6 +1117,7 @@ class PGJStore:
             "class_id": row["class_id"],
             "device_id": row["device_id"],
             "captured_at": _bj_ts(row["captured_at"]),
+            "device_token_hash": row["device_token_hash"],
             "original_sha256": row["original_sha256"],
             "page_shas": json.loads(row["page_shas_json"]),
         }
@@ -1401,17 +1424,13 @@ class PGJStore:
             conn.execute("UPDATE classes SET workbook_id = ? WHERE id = ?", (default_id, class_id))
         return self.get_class_workbooks(class_id)
 
-    def resolve_workbook_for_class(self, class_id: str, detected_prefix: str | None) -> str:
+    def resolve_workbook_for_class(self, class_id: str, detected_prefix: str | None) -> str | None:
         """Resolve workbook by handwritten prefix tag (e.g. '经典'), defaulting to class default workbook."""
         wbs = self.get_class_workbooks(class_id)
+        if detected_prefix:
+            return workbook_by_prefix(wbs, detected_prefix)
         if not wbs:
             return self.get_class_workbook_id(class_id)
-        if detected_prefix:
-            pref = detected_prefix.strip()
-            for wb in wbs:
-                tag = str(wb.get("prefix_tag") or "").strip()
-                if tag and (tag in pref or pref in tag):
-                    return str(wb["id"])
         for wb in wbs:
             if wb.get("is_default"):
                 return str(wb["id"])
@@ -1574,12 +1593,12 @@ class PGJStore:
         with self._conn() as conn:
             if is_admin:
                 rows = conn.execute(
-                    "SELECT device_id, class_id, allowed_class_ids_json, revoked, last_seen_at, upload_count, created_at "
+                    "SELECT device_id, class_id, allowed_class_ids_json, unlabeled_class_id, revoked, last_seen_at, upload_count, created_at "
                     "FROM device_tokens ORDER BY revoked ASC, created_at DESC"
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT device_id, class_id, allowed_class_ids_json, revoked, last_seen_at, upload_count, created_at "
+                    "SELECT device_id, class_id, allowed_class_ids_json, unlabeled_class_id, revoked, last_seen_at, upload_count, created_at "
                     "FROM device_tokens WHERE teacher_id = ? ORDER BY revoked ASC, created_at DESC",
                     (teacher_id,),
                 ).fetchall()
@@ -1596,6 +1615,7 @@ class PGJStore:
                     "device_id": r["device_id"],
                     "class_id": r["class_id"],
                     "allowed_class_ids": allowed,
+                    "unlabeled_class_id": r["unlabeled_class_id"],
                     "revoked": bool(r["revoked"]),
                     "last_seen_at": _bj_ts(r["last_seen_at"]),
                     "upload_count": int(r["upload_count"] or 0),
@@ -1612,21 +1632,28 @@ class PGJStore:
         class_id: str,
         allowed_class_ids: list[str],
         is_admin: bool = False,
+        unlabeled_class_id: str | None = None,
+        preserve_unlabeled: bool = False,
     ) -> dict[str, Any]:
         allowed = list(dict.fromkeys([class_id, *(allowed_class_ids or [])]))
+        if unlabeled_class_id is not None and unlabeled_class_id not in allowed:
+            raise ValueError("只写学号的默认班须在设备授权范围内")
+        default_expr = "?"
+        default_args = [unlabeled_class_id]
+        if preserve_unlabeled:
+            placeholders = ",".join("?" for _ in allowed)
+            default_expr = f"CASE WHEN unlabeled_class_id IN ({placeholders}) THEN unlabeled_class_id END"
+            default_args = allowed
+        scope = "device_id = ? AND revoked = 0"
+        scope_args = [device_id]
+        if not is_admin:
+            scope += " AND teacher_id = ?"
+            scope_args.append(teacher_id)
         with self._conn() as conn:
-            if is_admin:
-                cur = conn.execute(
-                    "UPDATE device_tokens SET class_id = ?, allowed_class_ids_json = ? "
-                    "WHERE device_id = ? AND revoked = 0",
-                    (class_id, json.dumps(allowed), device_id),
-                )
-            else:
-                cur = conn.execute(
-                    "UPDATE device_tokens SET class_id = ?, allowed_class_ids_json = ? "
-                    "WHERE device_id = ? AND teacher_id = ? AND revoked = 0",
-                    (class_id, json.dumps(allowed), device_id, teacher_id),
-                )
+            cur = conn.execute(
+                f"UPDATE device_tokens SET class_id = ?, allowed_class_ids_json = ?, unlabeled_class_id = {default_expr} "
+                f"WHERE {scope}", [class_id, json.dumps(allowed), *default_args, *scope_args],
+            )
             if cur.rowcount == 0:
                 raise KeyError(device_id)
         return {"device_id": device_id, "class_id": class_id, "allowed_class_ids": allowed}
@@ -1654,13 +1681,18 @@ class PGJStore:
                 (now, device_id, teacher_id),
             )
 
-    def get_device_allowed_classes(self, device_id: str, teacher_id: str, fallback_class_id: str) -> list[dict[str, Any]]:
+    def get_device_allowed_classes(self, device_id: str, teacher_id: str, fallback_class_id: str,
+                                   *, token_hash: str | None = None) -> list[dict[str, Any]]:
         with self._conn() as conn:
+            predicate = " AND token_hash = ?" if token_hash is not None else ""
+            params = (device_id, teacher_id, token_hash) if token_hash is not None else (device_id, teacher_id)
             row = conn.execute(
-                "SELECT class_id, allowed_class_ids_json FROM device_tokens "
-                "WHERE device_id = ? AND teacher_id = ? AND revoked = 0 LIMIT 1",
-                (device_id, teacher_id),
+                "SELECT class_id, allowed_class_ids_json, unlabeled_class_id FROM device_tokens "
+                f"WHERE device_id = ? AND teacher_id = ? AND revoked = 0{predicate} ORDER BY created_at DESC LIMIT 1",
+                params,
             ).fetchone()
+            if token_hash is not None and not row:
+                return []
             allowed = [fallback_class_id]
             if row:
                 try:
@@ -1673,15 +1705,16 @@ class PGJStore:
                 f"SELECT id, name, teacher_id, workbook_id FROM classes WHERE id IN ({placeholders})",
                 allowed,
             ).fetchall()
-        return [dict(r) for r in cls_rows]
+        return [{**dict(r), "unlabeled_default": bool(row and r["id"] == row["unlabeled_class_id"])} for r in cls_rows]
 
     def match_class_label(self, allowed_classes: list[dict[str, Any]], detected_class: str | None) -> str | None:
         """Match handwritten class_label (e.g. '205', '二(5)') strictly within device's allowed classes."""
         if not allowed_classes:
             return None
         if not detected_class:
-            # Single-class device: directly use that class; multi-class device: never guess across classes
-            return str(allowed_classes[0]["id"]) if len(allowed_classes) == 1 else None
+            if len(allowed_classes) == 1:
+                return str(allowed_classes[0]["id"])
+            return next((c["id"] for c in allowed_classes if c.get("unlabeled_default")), None)
         target = _normalize_class_digits(detected_class)
         matches = [
             str(c["id"])

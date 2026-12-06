@@ -355,12 +355,13 @@
 
         <div class="card">
           <h3 style="margin-top:0;">采集端设备（N150）</h3>
-          <div class="muted">支持单班默认或一机多班授权；签发后的 Token 仅显示一次，复制到采集机 <code>classroom.json</code> 即可。</div>
+          <div class="muted">Token 用来认设备。看板配对班须与采集机的 <code>classroom.json</code> 一致。可批改班级和只写学号时的归属班可直接在这里修改，原 Token 继续使用。</div>
           <div id="mgmt-devices"></div>
           <div id="dev-edit-bar" class="hidden" style="margin-top:8px;padding:8px 10px;background:#f8fafc;border:1px solid var(--border);border-radius:6px;font-size:13px;">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <strong>修改设备授权班级：<code id="dev-edit-id"></code></strong>
               <select id="dev-edit-main" style="padding:4px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;"></select>
+              <label>只写学号时 <select id="dev-edit-unlabeled"></select></label>
               <button class="btn primary" style="padding:4px 10px;font-size:12px;" onclick="saveDeviceClasses()">保存授权</button>
               <button class="btn" style="padding:4px 10px;font-size:12px;" onclick="$('dev-edit-bar').classList.add('hidden')">取消</button>
             </div>
@@ -371,6 +372,7 @@
             <div class="form-inline">
               <input id="dev-new-id" placeholder="设备标识 如 n150-206" style="width:150px;" />
               <select id="dev-new-cls"></select>
+              <label>只写学号时 <select id="dev-new-unlabeled"></select></label>
               <button class="btn primary" onclick="issueDevice()">签发 Token</button>
             </div>
             <div id="dev-multi-cls" class="form-inline muted" style="font-size:12px;"></div>
@@ -1770,6 +1772,7 @@
       unknown_class: "未识别班级",
       unknown_student: "未识别学号",
       unknown_page: "未识别页号",
+      unknown_workbook: "待确认作业本",
       awaiting_answer_key: "缺少答案表",
       failed: "处理失败",
       archived_marked: "已批落库",
@@ -1818,8 +1821,8 @@
         const stuOpts = [`<option value="">-- 选学生 --</option>`, ...stuList.map(st =>
           `<option value="${esc(st.id)}" ${st.id === it.student_id ? "selected" : ""}>${esc(st.seat_no)}号 ${esc(st.name)}</option>`
         )].join("");
-        const wbOpts = wbs.map(wb =>
-          `<option value="${esc(wb.id)}" ${wb.id === (it.workbook_id || "WB-G2A-2025") ? "selected" : ""}>${esc(wb.name)}${wb.prefix_tag ? "（" + esc(wb.prefix_tag) + "）" : ""}</option>`
+        const wbOpts = (it.status === "unknown_workbook" ? '<option value="" selected>-- 选作业本 --</option>' : '') + wbs.map(wb =>
+          `<option value="${esc(wb.id)}" ${wb.id === it.workbook_id ? "selected" : ""}>${esc(wb.name)}${wb.prefix_tag ? "（" + esc(wb.prefix_tag) + "）" : ""}</option>`
         ).join("");
         const detectedHint = [
           it.detected_class ? `班:${it.detected_class}` : "",
@@ -1869,6 +1872,7 @@
       const class_id = card.querySelector(".cp-cls").value || null;
       const student_id = card.querySelector(".cp-stu").value || null;
       const workbook_id = card.querySelector(".cp-wb").value || null;
+      if (!workbook_id) return alert("请先选择作业本");
       const rawPg = card.querySelector(".cp-page").value.trim();
       const page = rawPg ? Number(rawPg) : null;
       await api(`/api/capture-pages/${encodeURIComponent(pageId)}/resolve`, {
@@ -1950,11 +1954,13 @@
       mgmtCache.devices = devData.devices || [];
       $("mgmt-devices").innerHTML = mgmtCache.devices.length ? `
         <table class="mgmt-table">
-          <thead><tr><th>设备</th><th>授权班级</th><th>累计上传</th><th>最后心跳</th><th>操作</th></tr></thead>
+          <thead><tr><th>设备</th><th>看板配对班</th><th>只写学号时</th><th>可批改班级</th><th>累计上传</th><th>最后心跳</th><th>操作</th></tr></thead>
           <tbody>
             ${mgmtCache.devices.map(d => `
               <tr>
                 <td><code>${esc(d.device_id)}</code> ${d.revoked ? `<span class="badge incorrect">已吊销</span>` : `<span class="badge correct">有效</span>`}</td>
+                <td>${esc(clsNameMap[d.class_id] || d.class_id)}</td>
+                <td>${d.unlabeled_class_id ? esc(clsNameMap[d.unlabeled_class_id] || d.unlabeled_class_id) : ((d.allowed_class_ids || []).length <= 1 ? esc(clsNameMap[d.class_id] || d.class_id) : "待确认班级")}</td>
                 <td>${(d.allowed_class_ids || [d.class_id]).map(cid => esc(clsNameMap[cid] || cid)).join("、")}</td>
                 <td>${d.upload_count || 0}</td>
                 <td class="muted">${d.last_seen_at ? esc(fmtBeijingTime(d.last_seen_at)) : "从未连接"}</td>
@@ -1965,7 +1971,8 @@
         </table>
       ` : `<div class="muted" style="margin-top:8px;">暂无已签发设备。</div>`;
 
-      $("dev-new-cls").innerHTML = mgmtCache.classes.map(c => `<option value="${esc(c.id)}">默认班：${esc(c.name)}</option>`).join("");
+      $("dev-new-cls").innerHTML = mgmtCache.classes.map(c => `<option value="${esc(c.id)}">看板配对班：${esc(c.name)}</option>`).join("");
+      $("dev-new-unlabeled").innerHTML = '<option value="">多班时待确认</option>' + mgmtCache.classes.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("");
       $("dev-multi-cls").innerHTML = mgmtCache.classes.length > 1
         ? `额外授权多班（可一机多班）：` + mgmtCache.classes.map(c => `<label><input type="checkbox" class="dev-extra-cls" value="${esc(c.id)}" /> ${esc(c.name)}</label>`).join("")
         : "";
@@ -2070,12 +2077,14 @@
     window.issueDevice = async () => {
       const device_id = $("dev-new-id").value.trim();
       const class_id = $("dev-new-cls").value;
-      if (!device_id || !class_id) return alert("请填写设备标识并选择默认班级");
+      if (!device_id || !class_id) return alert("请填写设备标识并选择看板配对班");
       const allowed_class_ids = [...document.querySelectorAll(".dev-extra-cls:checked")].map(x => x.value);
+      const unlabeled_class_id = $("dev-new-unlabeled").value || null;
+      if (unlabeled_class_id && ![class_id, ...allowed_class_ids].includes(unlabeled_class_id)) return alert("请勾选只写学号时对应的班级");
       const res = await api("/api/devices", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ device_id, class_id, allowed_class_ids }),
+        body: JSON.stringify({ device_id, class_id, allowed_class_ids, unlabeled_class_id }),
       });
       $("dev-issued-box").innerHTML = `<strong>设备 ${esc(res.device_id)} 新 Token（仅此一次显示，请立即复制）：</strong><br><code>${esc(res.token)}</code>`;
       $("dev-issued-box").classList.remove("hidden");
@@ -2088,7 +2097,9 @@
       if (!dev) return;
       const curSet = new Set(dev.allowed_class_ids || [dev.class_id]);
       $("dev-edit-id").textContent = deviceId;
-      $("dev-edit-main").innerHTML = mgmtCache.classes.map(c => `<option value="${esc(c.id)}" ${c.id === dev.class_id ? "selected" : ""}>主班：${esc(c.name)}</option>`).join("");
+      $("dev-edit-main").innerHTML = mgmtCache.classes.map(c => `<option value="${esc(c.id)}" ${c.id === dev.class_id ? "selected" : ""}>看板配对班：${esc(c.name)}</option>`).join("");
+      $("dev-edit-unlabeled").innerHTML = $("dev-new-unlabeled").innerHTML;
+      $("dev-edit-unlabeled").value = dev.unlabeled_class_id || "";
       $("dev-edit-multi").innerHTML = `可采集班级（勾选全部要共用此设备的班）：` + mgmtCache.classes.map(c => `<label><input type="checkbox" class="dev-edit-cb" value="${esc(c.id)}" ${curSet.has(c.id) ? "checked" : ""} /> ${esc(c.name)}</label>`).join("");
       $("dev-edit-bar").classList.remove("hidden");
     };
@@ -2097,11 +2108,13 @@
       const deviceId = $("dev-edit-id").textContent.trim();
       const class_id = $("dev-edit-main").value;
       const allowed_class_ids = [...document.querySelectorAll(".dev-edit-cb:checked")].map(x => x.value);
+      const unlabeled_class_id = $("dev-edit-unlabeled").value || null;
+      if (unlabeled_class_id && ![class_id, ...allowed_class_ids].includes(unlabeled_class_id)) return alert("请勾选只写学号时对应的班级");
       if (!deviceId || !class_id) return;
       await api(`/api/devices/${encodeURIComponent(deviceId)}/classes`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ class_id, allowed_class_ids }),
+        body: JSON.stringify({ class_id, allowed_class_ids, unlabeled_class_id }),
       });
       $("dev-edit-bar").classList.add("hidden");
       await loadManage();

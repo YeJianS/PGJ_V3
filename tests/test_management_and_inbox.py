@@ -16,6 +16,7 @@ from PIL import Image
 from pgj.answer_key import SCHEMA_VERSION
 from pgj.vlm import CallUsage, VLMResponse
 from pgj.web import create_app
+from pgj.worker import inspect_blank_source_page
 
 
 def _jpeg_bytes(color: tuple[int, int, int] = (245, 245, 240)) -> bytes:
@@ -185,6 +186,59 @@ class ManagementAndInboxTests(unittest.TestCase):
         inbox2 = self.client.get("/api/capture-pages?status=actionable").json()
         self.assertEqual(inbox2["actionable_count"], 0)
         self.assertEqual(inbox2["counts"].get("skipped_blank"), 1)
+
+    def test_bound_roster_and_unlabeled_class_route_four_classes_and_two_books(self) -> None:
+        default_book, classic = "WB-G2A-2025", "WB-G3-JD"
+        self.store.upsert_workbook(workbook_id=classic, name="三上经典", grade=3,
+                                   curriculum_file="curriculum-g3.json", prefix_tag="经典")
+        for name in ("301", "302"):
+            self.store.create_class(class_id="c" + name, teacher_id="admin1", name=name)
+        classes = ["c205", "c206", "c301", "c302"]
+        for cid in classes:
+            self.store.add_student(student_id=cid + "-07", class_id=cid, seat_no="07", name="模拟学生")
+            self.store.set_class_workbooks(cid, [default_book, classic], default_workbook_id=default_book)
+        for wid in (default_book, classic):
+            self.store.save_answer_key(_approved_ak(wid, 54), approved_by="fixture")
+        original = self.client.post("/api/devices", json={"device_id": "shared", "class_id": "c206"}).json()
+        headers = {"Authorization": f"Bearer {original['token']}"}
+        settings = {"class_id": "c206", "allowed_class_ids": classes, "unlabeled_class_id": "c205"}
+        self.assertEqual(self.client.patch("/api/devices/shared/classes", json=settings).status_code, 200)
+        self.assertEqual([r["id"] for r in self.client.get("/api/capture-device/roster", headers=headers).json()], ["c206"])
+        img = base64.b64encode(_jpeg_bytes()).decode()
+        cases = [(None if cid == "c205" else "班级：" + cid[1:], prefix, cid, wid, "graded")
+                 for cid in classes for prefix, wid in ((None, default_book), ("经典", classic))]
+        cases += [("?", None, None, None, "unknown_class"), ("303", None, None, None, "unknown_class"),
+                  ("20?5", None, None, None, "unknown_class"), ("三（1）班", "经", "c301", None, "unknown_workbook")]
+        for index, (label, prefix, cid, wid, status) in enumerate(cases):
+            with self.subTest(label=label, prefix=prefix):
+                event = f"matrix-{index}"
+                self.vlm._responses = [{"page": 54, "class_label": label, "student_number": "07", "workbook_prefix": prefix}]
+                if status == "graded":
+                    self.vlm._responses.append({"fields": {"q1_f1": {"status": "written", "literal": "36"}}})
+                response = self.client.post("/api/capture-device/events", headers=headers, json={
+                    "event_id": event, "captured_at": "2026-12-06T09:00:00+08:00", "original": img, "pages": [img]})
+                self.assertTrue(response.json()["accepted"])
+                self.assertTrue(self.worker.process_one())
+                record = self.store.get_capture_page(event + "-p1", teacher_id="admin1")
+                self.assertEqual((record["status"], record["class_id"], record["workbook_id"]), (status, cid, wid))
+                self.assertEqual(record["student_id"], cid + "-07" if cid else None)
+                self.assertEqual(self.vlm._responses, [])
+
+        self.assertEqual(self.client.patch("/api/devices/shared/classes", json={**settings, "unlabeled_class_id":"c404"}).status_code, 422)
+        self.client.patch("/api/devices/shared/classes", json={"class_id":"c206", "allowed_class_ids":classes})
+        device = self.client.get("/api/devices").json()["devices"][0]
+        self.assertEqual(device["unlabeled_class_id"], "c205")
+        self.client.patch("/api/devices/shared/classes", json={"class_id":"c206", "allowed_class_ids":["c301"]})
+        self.assertIsNone(self.client.get("/api/devices").json()["devices"][0]["unlabeled_class_id"])
+
+    def test_blank_source_follows_explicit_prefix_and_common_default(self) -> None:
+        _, photo = self.store.store_photo_bytes(_jpeg_bytes())
+        candidates = [{"id":"g2", "prefix_tag":""}, {"id":"g3", "prefix_tag":"经典"}]
+        for pref, expected in ((None, "g2"), ("经 典", "g3"), ("经", None), ("?", None)):
+            with self.subTest(prefix=pref):
+                self.vlm._responses = [{"page":54, "workbook_id":"g3", "workbook_prefix":pref}]
+                info = inspect_blank_source_page(self.vlm, photo, candidates, default_workbook_id="g2")
+                self.assertEqual(info["workbook_id"], expected)
 
     def test_inbox_manual_resolve_and_management_apis(self) -> None:
         # Multi-class device uploads page without class_label -> must NOT guess across classes -> unknown_class

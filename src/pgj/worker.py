@@ -7,16 +7,16 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .service import grade_submission
-from .storage import PGJStore
+from .storage import PGJStore, workbook_by_prefix
 from .vlm import VLMClient
 
 PRECHECK_SYSTEM_PROMPT = (
     "你是小学作业本页面预检助手。请快速观察这张作业照片，仅输出合法 JSON：\n"
     "{\n"
     "  \"page\": 印刷页码整数（如 45、54，无法看清填 null）,\n"
-    "  \"workbook_prefix\": 页码前或页顶手写的作业本简称前缀（如“经典”，没有手写前缀填 null）,\n"
-    "  \"class_label\": 页面顶部手写的班级标识（如 \"205\"、\"206\"、\"二(5)\"，没有填 null）,\n"
-    "  \"student_number\": 页面顶部手写的学号字符串（如 \"05\"、\"41\"，没有填 null）,\n"
+    "  \"workbook_prefix\": 只读印刷页码前的手写册名（如“经典”）。无前缀填 null，有字但读不清填 \"?\"，勿据印刷内容猜册名,\n"
+    "  \"class_label\": 从页顶同一行“班级：301  学号：07”分别取值，此项只填班号。只有学号时填 null，写了班级但数字残缺或看不清填 \"?\"，勿把学号当班号,\n"
+    "  \"student_number\": 页顶学号（示例中为 \"07\"），也可单独手写或盖章。没有填 null，读不清填 \"?\",\n"
     "  \"is_blank_unwritten\": 布尔值（若页面上学生几乎完全未动笔作答、为空白练习页，填 true，否则填 false）,\n"
     "  \"already_teacher_marked\": 布尔值（若该页有【超过 50% 题目】带有教师红笔批改痕迹，如红勾、红叉、红笔订正或红笔等第，填 true；仅有零星红线/个别红圈填 false）,\n"
     "  \"has_blue_star\": 布尔值（若页面上方盖有教师的蓝色五角星满分印章，填 true，否则填 false）\n"
@@ -24,7 +24,7 @@ PRECHECK_SYSTEM_PROMPT = (
 )
 
 
-def inspect_page_header(client: VLMClient, image_path: Path) -> dict[str, Any]:
+def inspect_page_header(client: VLMClient, image_path: Path, *, require_routing_fields: bool = False) -> dict[str, Any]:
     """Single-call precheck: page, workbook prefix, class, student no, blank, >50% red marks, blue star."""
     resp = client.call_json(
         system_prompt=PRECHECK_SYSTEM_PROMPT,
@@ -50,8 +50,8 @@ def inspect_page_header(client: VLMClient, image_path: Path) -> dict[str, Any]:
 
     return {
         "page": page,
-        "workbook_prefix": _clean_opt(p.get("workbook_prefix")),
-        "class_label": _clean_opt(p.get("class_label")),
+        "workbook_prefix": _clean_opt(p.get("workbook_prefix", "?" if require_routing_fields else None)),
+        "class_label": _clean_opt(p.get("class_label", "?" if require_routing_fields else None)),
         "student_number": _clean_opt(p.get("student_number")),
         "is_blank_unwritten": bool(p.get("is_blank_unwritten", False)),
         "already_teacher_marked": bool(p.get("already_teacher_marked", False)),
@@ -63,7 +63,7 @@ BLANK_SOURCE_INSPECT_SYSTEM = (
     "你是小学数学作业本空白底页识别助手。请观察这张作业本扫描页，仅输出合法 JSON：\n"
     "{\n"
     "  \"page\": 印刷页码整数（如 54、55；封面/目录/无页码填 null）,\n"
-    "  \"workbook_prefix\": 页顶或页码旁手写的作业本简称前缀（如“经典”，无则填 null）,\n"
+    "  \"workbook_prefix\": 印刷页码前的手写册名（如“经典”，无则填 null，有字但读不清填 \"?\"）,\n"
     "  \"is_empty_non_question_page\": 布尔值（若整页完全没有印刷练习题，如纯空白纸/封面/封底，填 true；只要印有题目填 false）,\n"
     "  \"workbook_id\": \"从候选作业本列表中选出最匹配的 id（结合手写前缀、版式、单元标题及题目所属年级知识点判断，如二年级表内乘除/厘米米 vs 三年级线与角/分数/毫米分米千米/多位数乘一位数；无法区分填 null）\"\n"
     "}"
@@ -74,6 +74,7 @@ def inspect_blank_source_page(
     client: VLMClient,
     image_path: Path,
     candidate_workbooks: list[dict[str, Any]],
+    *, default_workbook_id: str | None = None,
 ) -> dict[str, Any]:
     """Identify printed page number and matching workbook_id for a collector blank source page."""
     wb_desc = "\n".join(
@@ -106,14 +107,12 @@ def inspect_blank_source_page(
     wb_id = _clean(p.get("workbook_id"))
     if wb_id not in valid_ids:
         wb_id = None
-    pref = _clean(p.get("workbook_prefix"))
+    pref = _clean(p.get("workbook_prefix", "?" if default_workbook_id else None))
     if pref:
-        for w in candidate_workbooks:
-            tag = str(w.get("prefix_tag") or "").strip()
-            if tag and (tag in pref or pref in tag):
-                wb_id = str(w["id"])
-                break
-    if wb_id is None and len(candidate_workbooks) == 1:
+        wb_id = workbook_by_prefix(candidate_workbooks, pref)
+    elif default_workbook_id in valid_ids:
+        wb_id = default_workbook_id
+    elif wb_id is None and len(candidate_workbooks) == 1:
         wb_id = str(candidate_workbooks[0]["id"])
 
     return {
@@ -228,6 +227,16 @@ class GradingWorker:
             return "unknown_class"
 
         eff_wb = workbook_id or self.store.resolve_workbook_for_class(class_id, detected_prefix)
+        if not eff_wb:
+            self.store.upsert_capture_page(
+                page_id=page_id, event_id=event_id, position=position, teacher_id=teacher_id,
+                class_id=class_id, workbook_id=None, page=page, student_id=student_id,
+                photo_sha256=photo_sha256, status="unknown_workbook", detected_class=detected_class,
+                detected_student_no=detected_student_no, detected_prefix=detected_prefix,
+                has_blue_star=has_blue_star, force_unmarked=force_unmarked,
+                error_message="页码前的手写册名未能匹配本班作业本",
+            )
+            return "unknown_workbook"
 
         if page is None:
             self.store.upsert_capture_page(
@@ -369,8 +378,11 @@ class GradingWorker:
         teacher_id = ev["teacher_id"]
         device_id = ev["device_id"]
         shas = ev["page_shas"] or [ev["original_sha256"]]
-        allowed_classes = self.store.get_device_allowed_classes(device_id, teacher_id, fallback_class_id)
+        allowed_classes = self.store.get_device_allowed_classes(
+            device_id, teacher_id, fallback_class_id, token_hash=ev["device_token_hash"],
+        )
         class_owner_map = {str(c["id"]): str(c["teacher_id"]) for c in allowed_classes if c.get("teacher_id")}
+        has_unlabeled_default = any(c["unlabeled_default"] for c in allowed_classes)
 
         try:
             client = self.vlm_factory()
@@ -381,10 +393,13 @@ class GradingWorker:
                 if not img_path.is_file():
                     headers.append((idx, sha, None))
                 else:
-                    headers.append((idx, sha, inspect_page_header(client, img_path)))
+                    headers.append((idx, sha, inspect_page_header(client, img_path, require_routing_fields=has_unlabeled_default)))
 
-            shared_class = next((h["class_label"] for _, _, h in headers if h and h.get("class_label")), None)
-            shared_student = next((h["student_number"] for _, _, h in headers if h and h.get("student_number")), None)
+            labels = {h["class_label"] for _, _, h in headers if h and h["class_label"]}
+            numbers = {h["student_number"] for _, _, h in headers if h and h["student_number"]}
+            same_student = len(labels) <= 1 and len(numbers) <= 1
+            shared_class = next(iter(labels), None) if same_student else None
+            shared_student = next(iter(numbers), None) if same_student else None
 
             statuses: list[str] = []
             for idx, sha, h in headers:
@@ -489,8 +504,8 @@ class GradingWorker:
                 final_status = "skipped_blank"
             elif "awaiting_answer_key" in statuses:
                 final_status = "awaiting_answer_key"
-            elif any(s in ("unknown_class", "unknown_student", "unknown_page") for s in statuses):
-                final_status = next(s for s in statuses if s in ("unknown_class", "unknown_student", "unknown_page"))
+            elif any(s in ("unknown_class", "unknown_student", "unknown_page", "unknown_workbook") for s in statuses):
+                final_status = next(s for s in statuses if s in ("unknown_class", "unknown_student", "unknown_page", "unknown_workbook"))
             else:
                 final_status = "failed"
             self.store.update_capture_event_status(event_id, final_status)
