@@ -222,6 +222,23 @@ class PGJStore:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS source_batches (
+                    batch_id TEXT PRIMARY KEY,
+                    device_id TEXT NOT NULL,
+                    teacher_id TEXT NOT NULL,
+                    class_id TEXT NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'open',
+                    created_at TEXT NOT NULL,
+                    closed_at TEXT
+                );
+                CREATE TABLE IF NOT EXISTS source_spreads (
+                    batch_id TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    captured_at TEXT NOT NULL,
+                    page_shas_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (batch_id, position)
+                );
                 """
             )
             self._ensure_columns(conn)
@@ -696,6 +713,110 @@ class PGJStore:
             "original_sha256": row["original_sha256"],
             "page_shas": json.loads(row["page_shas_json"]),
         }
+
+    # --- Collector Blank Source Batches (source_entry compatibility) ---
+    def open_source_batch(
+        self,
+        *,
+        batch_id: str,
+        device_id: str,
+        teacher_id: str,
+        class_id: str,
+    ) -> dict[str, Any]:
+        now = beijing_now_iso()
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT device_id FROM source_batches WHERE batch_id = ?",
+                (batch_id,),
+            ).fetchone()
+            if row:
+                if row["device_id"] != device_id:
+                    raise ValueError("原稿批次属于其他采集设备")
+                return {"accepted": True, "id": batch_id}
+            conn.execute(
+                "INSERT INTO source_batches(batch_id, device_id, teacher_id, class_id, state, created_at) "
+                "VALUES (?, ?, ?, ?, 'open', ?)",
+                (batch_id, device_id, teacher_id, class_id, now),
+            )
+        return {"accepted": True, "id": batch_id}
+
+    def record_source_spread(
+        self,
+        *,
+        batch_id: str,
+        position: int,
+        captured_at: str,
+        device_id: str,
+        original_bytes: bytes,
+        page_bytes_list: list[bytes],
+    ) -> dict[str, Any]:
+        if original_bytes:
+            self.store_photo_bytes(original_bytes)
+        stored_pages = [self.store_photo_bytes(b) for b in page_bytes_list if b]
+        page_shas = [sha for sha, _ in stored_pages]
+        now = beijing_now_iso()
+        captured_at_bj = to_beijing_iso(captured_at)
+        with self._conn() as conn:
+            batch = conn.execute(
+                "SELECT device_id FROM source_batches WHERE batch_id = ?",
+                (batch_id,),
+            ).fetchone()
+            if not batch or batch["device_id"] != device_id:
+                raise KeyError(batch_id)
+            existing = conn.execute(
+                "SELECT page_shas_json FROM source_spreads WHERE batch_id = ? AND position = ?",
+                (batch_id, int(position)),
+            ).fetchone()
+            if existing:
+                old_shas = json.loads(existing["page_shas_json"] or "[]")
+                if old_shas != page_shas:
+                    raise ValueError("同一开页位置对应不同照片，不能覆盖")
+                return {
+                    "accepted": True,
+                    "id": batch_id,
+                    "position": int(position),
+                    "duplicate": True,
+                    "pages": [],
+                }
+            conn.execute(
+                "INSERT INTO source_spreads(batch_id, position, captured_at, page_shas_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (batch_id, int(position), captured_at_bj, json.dumps(page_shas), now),
+            )
+        return {
+            "accepted": True,
+            "id": batch_id,
+            "position": int(position),
+            "duplicate": False,
+            "pages": [(sha, str(path)) for sha, path in stored_pages],
+        }
+
+    def finish_source_batch(self, *, batch_id: str, device_id: str) -> dict[str, Any]:
+        now = beijing_now_iso()
+        with self._conn() as conn:
+            batch = conn.execute(
+                "SELECT device_id, state FROM source_batches WHERE batch_id = ?",
+                (batch_id,),
+            ).fetchone()
+            if not batch or batch["device_id"] != device_id:
+                raise KeyError(batch_id)
+            if batch["state"] != "closed":
+                conn.execute(
+                    "UPDATE source_batches SET state = 'closed', closed_at = ? WHERE batch_id = ?",
+                    (now, batch_id),
+                )
+        return {"closed": True, "id": batch_id}
+
+    def allocate_unassigned_page(self, preferred_page: int | None = None) -> int:
+        base = int(preferred_page) if (preferred_page and preferred_page > 0) else 1
+        with self._conn() as conn:
+            candidate = base
+            while conn.execute(
+                "SELECT 1 FROM answer_keys WHERE workbook_id = ? AND page = ?",
+                (UNASSIGNED_WORKBOOK_ID, candidate),
+            ).fetchone():
+                candidate = candidate + 1000 if preferred_page else candidate + 1
+        return candidate
 
     def list_capture_updates(self, *, class_id: str, after: int = 0) -> dict[str, Any]:
         with self._conn() as conn:

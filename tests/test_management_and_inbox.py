@@ -402,6 +402,105 @@ class ManagementAndInboxTests(unittest.TestCase):
         self.assertEqual(other_client.get("/api/submissions/sub-c301-1/photo").status_code, 404)
         self.assertEqual(other_client.get("/api/capture-pages").json()["actionable_count"], 0)
 
+    def test_collector_source_batches_auto_draft_and_g3_competencies(self) -> None:
+        import time
+        from pgj.answer_key import CurriculumCatalog
+
+        g3 = CurriculumCatalog.load("curriculum-g3.json")
+        self.assertEqual(len(g3.competencies), 11)
+        self.assertIn("COMP-05", g3.competencies)
+
+        # P54 is already teacher_approved -> must never be overwritten by collector source upload
+        self.store.save_answer_key(_approved_ak("WB-G2A-2025", 54), approved_by="admin")
+
+        dev = self.client.post(
+            "/api/devices",
+            json={"device_id": "n150-src", "class_id": "c205", "allowed_class_ids": ["c206"]},
+        ).json()
+        headers = {"Authorization": f"Bearer {dev['token']}"}
+
+        # Responses: 1) inspect left P54, 2) inspect right P55, 3) drafter step1 for P55, 4) drafter tagging for P55
+        self.vlm._responses = [
+            {"page": 54, "workbook_id": "WB-G2A-2025", "is_empty_non_question_page": False},
+            {"page": 55, "workbook_id": "WB-G2A-2025", "is_empty_non_question_page": False},
+            {
+                "questions": [
+                    {
+                        "question_id": "q1",
+                        "title": "1. 口算",
+                        "fields": [{"field_id": "q1_f1", "prompt_label": "7×8=", "slot_kind": "integer"}],
+                    }
+                ],
+                "rules": [
+                    {"rule_id": "r1", "field_ids": ["q1_f1"], "kind": "integer", "expected": 56, "basis": "7×8=56"}
+                ],
+            },
+            {"tags": {"r1": {"knowledge_ids": ["KP-U05-02"], "competency_ids": ["COMP-04"]}}},
+        ]
+
+        r_open = self.client.post(
+            "/api/capture-device/source-batches",
+            json={"batch_id": "batch-p54-55"},
+            headers=headers,
+        )
+        self.assertEqual(r_open.status_code, 200)
+        self.assertTrue(r_open.json()["accepted"])
+
+        orig_b64 = base64.b64encode(_jpeg_bytes((250, 250, 245))).decode()
+        left_b64 = base64.b64encode(_jpeg_bytes((245, 245, 240))).decode()
+        right_b64 = base64.b64encode(_jpeg_bytes((240, 245, 245))).decode()
+
+        r_spread = self.client.post(
+            "/api/capture-device/source-batches/batch-p54-55/spreads",
+            json={
+                "position": 0,
+                "captured_at": "2026-12-06T09:50:00+08:00",
+                "original": orig_b64,
+                "pages": [left_b64, right_b64],
+            },
+            headers=headers,
+        )
+        self.assertEqual(r_spread.status_code, 200)
+        self.assertTrue(r_spread.json()["accepted"])
+
+        # Idempotent retry of same spread
+        r_dup = self.client.post(
+            "/api/capture-device/source-batches/batch-p54-55/spreads",
+            json={
+                "position": 0,
+                "captured_at": "2026-12-06T09:50:00+08:00",
+                "original": orig_b64,
+                "pages": [left_b64, right_b64],
+            },
+            headers=headers,
+        )
+        self.assertEqual(r_dup.status_code, 200)
+
+        r_fin = self.client.post(
+            "/api/capture-device/source-batches/batch-p54-55/finish",
+            json={},
+            headers=headers,
+        )
+        self.assertEqual(r_fin.status_code, 200)
+        self.assertTrue(r_fin.json()["closed"])
+
+        # Wait briefly for background source inspection & drafting thread
+        for _ in range(40):
+            ak55 = self.store.get_answer_key("WB-G2A-2025", 55)
+            if ak55 and ak55.get("questions"):
+                break
+            time.sleep(0.05)
+
+        ak54 = self.store.get_answer_key("WB-G2A-2025", 54)
+        self.assertEqual(ak54["status"], "teacher_approved")  # Protected!
+        unassigned = self.store.list_answer_keys(workbook_id="__UNASSIGNED__")
+        self.assertEqual(len(unassigned), 1)
+
+        ak55 = self.store.get_answer_key("WB-G2A-2025", 55)
+        self.assertIsNotNone(ak55)
+        self.assertEqual(ak55["status"], "draft")
+        self.assertEqual(ak55["rules"][0]["expected"], 56)
+
 
 if __name__ == "__main__":
     unittest.main()

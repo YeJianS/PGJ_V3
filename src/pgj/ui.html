@@ -88,6 +88,10 @@
     .wb-open textarea { width: 100%; min-height: 58px; margin-top: 2px; padding: 7px 9px; font-size: 13px; border: 1px solid var(--border); border-radius: 6px; font-family: inherit; color: #0550ae; background: #fafdff; }
     .wb-mode-btn { padding: 1px 6px; font-size: 11px; border: 1px solid #d0d7de; border-radius: 4px; background: #f6f8fa; color: #57606a; cursor: pointer; margin-left: 6px; flex-shrink: 0; }
     .wb-mode-btn:hover { border-color: var(--accent); color: var(--accent); background: #eef6ff; }
+    .wb-fid { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 10px; color: #6e7781; background: #f0f3f6; border: 1px solid #d8dee4; border-radius: 3px; padding: 0 4px; margin-left: 5px; flex-shrink: 0; }
+    .wb-link-cb { margin-right: 4px; cursor: pointer; accent-color: var(--accent); flex-shrink: 0; }
+    .wb-link-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; margin: 6px 0 8px 14px; background: #eef6ff; border: 1px solid #b6d4fe; border-radius: 6px; font-size: 12px; color: #0550ae; }
+    .wb-joint-badge { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 11px; color: #0550ae; background: #ddf4ff; border: 1px solid #9cd7ff; border-radius: 4px; padding: 1px 6px; }
     .wb-tip-bar { font-size: 12px; color: #57606a; background: #f6f8fa; border: 1px solid #e6dec8; border-radius: 6px; padding: 6px 10px; margin-bottom: 12px; }
 
     /* Charts & Tables -> Classroom Data Dashboard (Dark Big-Screen Style) */
@@ -893,6 +897,7 @@
     window.openAk = async (page) => {
       const data = await api(`/api/answer-keys/${page}?workbook_id=${encodeURIComponent(selectedAkWorkbook)}`);
       currentAk = data.answer_key;
+      selectedLinkByQ = {};
       currentCatalog = data.catalog || { knowledge: {}, competencies: {} };
       currentBlankImageUrl = data.blank_image_url || null;
       if (currentBlankImageUrl) {
@@ -978,6 +983,109 @@
       return r.expected ?? "";
     }
 
+    let selectedLinkByQ = {};
+
+    window.toggleLinkField = (qid, fid, checked) => {
+      if (!selectedLinkByQ[qid]) selectedLinkByQ[qid] = [];
+      if (checked) {
+        if (!selectedLinkByQ[qid].includes(fid)) selectedLinkByQ[qid].push(fid);
+      } else {
+        selectedLinkByQ[qid] = selectedLinkByQ[qid].filter(x => x !== fid);
+      }
+      currentAk = collectWorkbookEdits();
+      renderWorkbookSheet();
+    };
+
+    window.mergeSelectedOpenFields = (qid) => {
+      if (!currentAk) return;
+      const chosen = (selectedLinkByQ[qid] || []).slice();
+      if (chosen.length < 2) return;
+      currentAk = collectWorkbookEdits();
+      const q = (currentAk.questions || []).find(x => x.question_id === qid);
+      if (!q) return;
+      const orderedFids = (q.fields || []).map(f => f.field_id).filter(fid => chosen.includes(fid));
+      if (orderedFids.length < 2) return;
+      const chosenSet = new Set(orderedFids);
+      const matchedRules = (currentAk.rules || []).filter(r => (r.field_ids || []).some(fid => chosenSet.has(fid)));
+      if (!matchedRules.length) return;
+      const baseRule = matchedRules[0];
+      const mergedFids = [];
+      for (const f of (q.fields || [])) {
+        const fid = f.field_id;
+        if (chosenSet.has(fid) || matchedRules.some(r => (r.field_ids || []).includes(fid))) {
+          if (!mergedFids.includes(fid)) mergedFids.push(fid);
+        }
+      }
+      const kps = [];
+      const comps = [];
+      const hints = [];
+      for (const r of matchedRules) {
+        (r.knowledge_ids || []).forEach(k => { if (!kps.includes(k)) kps.push(k); });
+        (r.competency_ids || []).forEach(c => { if (!comps.includes(c)) comps.push(c); });
+        if (r.kind === "integer") hints.push(_formatIntegerRuleVal(r));
+        else if (r.kind === "choice" && (r.accepted || []).length) hints.push(r.accepted[0]);
+      }
+      const hintText = hints.filter(x => x !== "" && x !== null && x !== undefined).join("、");
+      const newRule = {
+        rule_id: baseRule.rule_id,
+        field_ids: mergedFids,
+        kind: "open_question",
+        basis: hintText
+          ? `条件联动空（${mergedFids.join("、")}）：参考值为 ${hintText}，顺序可互换且不可重复。`
+          : `条件联动空（${mergedFids.join("、")}）：按题目条件综合判定。`,
+        knowledge_ids: kps,
+        competency_ids: comps,
+        requires_solution: false,
+        ordered_factors: false,
+      };
+      const removedIds = new Set(matchedRules.slice(1).map(r => r.rule_id));
+      currentAk.rules = (currentAk.rules || [])
+        .filter(r => !removedIds.has(r.rule_id))
+        .map(r => (r.rule_id === baseRule.rule_id ? newRule : r));
+      for (const f of (q.fields || [])) {
+        if (mergedFids.includes(f.field_id)) f.slot_kind = "open_question";
+      }
+      delete selectedLinkByQ[qid];
+      renderWorkbookSheet();
+    };
+
+    window.splitOpenRule = (ruleId) => {
+      if (!currentAk) return;
+      currentAk = collectWorkbookEdits();
+      const idx = (currentAk.rules || []).findIndex(r => r.rule_id === ruleId);
+      if (idx < 0) return;
+      const r = currentAk.rules[idx];
+      const fids = r.field_ids || [];
+      if (fids.length < 2) return;
+      const usedIds = new Set((currentAk.rules || []).map(x => x.rule_id));
+      let seq = 1;
+      const nextRuleId = () => {
+        while (usedIds.has(`r${seq}`)) seq += 1;
+        const id = `r${seq}`;
+        usedIds.add(id);
+        return id;
+      };
+      const fMap = {};
+      for (const q of (currentAk.questions || [])) {
+        for (const f of (q.fields || [])) fMap[f.field_id] = f;
+      }
+      const splitRules = fids.map((fid, i) => {
+        const rid = i === 0 ? r.rule_id : nextRuleId();
+        if (fMap[fid]) fMap[fid].slot_kind = "choice";
+        return {
+          rule_id: rid,
+          field_ids: [fid],
+          kind: "choice",
+          accepted: [],
+          basis: r.basis || "",
+          knowledge_ids: [...(r.knowledge_ids || [])],
+          competency_ids: [...(r.competency_ids || [])],
+        };
+      });
+      currentAk.rules.splice(idx, 1, ...splitRules);
+      renderWorkbookSheet();
+    };
+
     window.toggleRuleKind = (ruleId, targetKind) => {
       if (!currentAk) return;
       currentAk = collectWorkbookEdits();
@@ -1060,16 +1168,31 @@
         }
         if (shortFields.length) {
           const cols = editStemMode ? 1 : (Number(q.layout_cols) > 0 ? Number(q.layout_cols) : 3);
+          const qSel = selectedLinkByQ[q.question_id] || [];
+          if (qSel.length >= 2) {
+            body += `<div class="wb-link-bar">
+              <span>已选 <b>${qSel.length}</b> 个空（<code>${esc(qSel.join(", "))}</code>）准备联动</span>
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="btn primary" style="padding:3px 10px;font-size:12px;" onclick="mergeSelectedOpenFields('${esc(q.question_id)}')">合并为条件联动空 (open_question)</button>
+                <button type="button" class="btn" style="padding:3px 8px;font-size:12px;" onclick="selectedLinkByQ['${esc(q.question_id)}']=[];renderWorkbookSheet()">取消</button>
+              </div>
+            </div>`;
+          }
           body += `<div class="wb-grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr));">` + shortFields.map(({ f, r }) => {
             const val = r.kind === "integer" ? _formatIntegerRuleVal(r) : (r.accepted || []).join(" / ");
             const isWide = r.kind === "choice" || String(val).length >= 3;
             const ph = r.kind === "integer" ? "整数或区间如15-20" : "多项用/分隔";
             const inputHtml = `<input class="wb-inline-input ${isWide ? "wide" : ""}" data-rule-id="${esc(r.rule_id)}" data-kind="${esc(r.kind)}" value="${esc(val)}" placeholder="${ph}" />`;
+            const fidBadge = `<span class="wb-fid" title="内部空号">${esc(f.field_id)}</span>`;
+            const linkCb = shortFields.length >= 2
+              ? `<input type="checkbox" class="wb-link-cb" ${qSel.includes(f.field_id) ? "checked" : ""} onchange="toggleLinkField('${esc(q.question_id)}','${esc(f.field_id)}',this.checked)" title="勾选同大题的多个空，合并为条件联动空（如顺序可互换）" />`
+              : "";
             const toOpenBtn = `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','open_question')" title="当前按固定答案/区间精确判分（悬停说明不发给模型）；点击切换为「开放判分」并编辑模型判分提示语">转开放</button>`;
             const tpl = (f.display_template || "").trim();
             const lbl = (f.prompt_label || "").trim();
             if (editStemMode) {
               return `<div class="wb-slot" style="gap:8px;flex-wrap:wrap;">
+                ${linkCb}${fidBadge}
                 <input data-f-lbl="${esc(f.field_id)}" value="${esc(lbl)}" placeholder="空位说明（如 三角形斜边长）" style="width:140px;padding:4px 7px;border:1px solid var(--border);border-radius:4px;font-size:12px;font-family:inherit;" />
                 <input data-f-tpl="${esc(f.field_id)}" value="${esc(tpl || (lbl + "{{slot}}"))}" placeholder="题面模板（用 {{slot}} 标记填空位）" style="flex:1;min-width:160px;padding:4px 7px;border:1px solid var(--border);border-radius:4px;font-size:13px;font-family:inherit;" />
                 <span class="muted" style="font-size:12px;">答案:</span>${inputHtml}
@@ -1092,17 +1215,28 @@
               inner = `<span class="expr-part">${esc(lbl)}</span>${inputHtml}`;
             }
             const tip = r.basis ? `备注说明（固定判分不发模型）：${r.basis}` : "固定答案/区间精确判分（数字支持 15-20 区间）";
-            return `<div class="wb-slot" title="${esc(tip)}">${inner}${toOpenBtn}</div>`;
+            return `<div class="wb-slot" title="${esc(tip)}">${linkCb}${inner}${fidBadge}${toOpenBtn}</div>`;
           }).join("") + `</div>`;
         }
         if (jointOpenRules.length) {
-          const cols = Number(q.layout_cols) > 0 ? Number(q.layout_cols) : 2;
+          const cols = jointOpenRules.length === 1 ? 1 : (Number(q.layout_cols) > 0 ? Number(q.layout_cols) : 2);
+          const qFieldMap = Object.fromEntries((q.fields || []).map(x => [x.field_id, x]));
           body += `<div class="wb-grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr));">` + jointOpenRules.map(({ f, r }) => {
-            const lbl = f.display_template || f.prompt_label || "开放算式填空";
+            const fids = r.field_ids || [];
+            const combinedText = fids.map(fid => {
+              const ff = qFieldMap[fid] || {};
+              const txt = (ff.display_template || ff.prompt_label || fid).replace(/\{\{slot\}\}/g, "( )");
+              return `${txt}`;
+            }).join("  ");
+            const subStem = (f.question_text || "").trim();
             return `
               <div class="wb-open" style="margin:0;padding:8px 10px;">
-                <div class="wb-subq-stem" style="font-size:14px;margin-bottom:4px;">${esc(lbl.replace(/\{\{slot\}\}/g, "□"))}</div>
-                <textarea style="min-height:42px;font-size:12px;" data-open-rule-id="${esc(r.rule_id)}">${esc(r.basis || "")}</textarea>
+                <div class="basis-lbl" style="margin-bottom:6px;">
+                  <span class="wb-joint-badge">条件联动空：${fids.map(fid => `<code>${esc(fid)}</code>`).join(" + ")}</span>
+                  <button type="button" class="wb-mode-btn" onclick="splitOpenRule('${esc(r.rule_id)}')" title="拆回为各自独立的单空规则">拆回独立空</button>
+                </div>
+                <div class="wb-subq-stem" style="font-size:14px;margin-bottom:4px;">${esc(subStem || combinedText)}</div>
+                <textarea style="min-height:48px;font-size:12px;" data-open-rule-id="${esc(r.rule_id)}" placeholder="填写多空联动判定依据（将发给模型综合判分）">${esc(r.basis || "")}</textarea>
               </div>
             `;
           }).join("") + `</div>`;
@@ -1112,14 +1246,16 @@
           body += essayOpenRules.map(({ f, r }) => {
             const subStem = (f.question_text || "").trim();
             const fallbackLbl = (f.prompt_label || "").trim();
+            const fids = r.field_ids || [];
             const ordChecked = typeof r.ordered_factors === "boolean" ? r.ordered_factors : (isGrade2 && !!r.requires_solution);
-            const canToInt = (r.field_ids || []).length === 1;
+            const canToInt = fids.length === 1;
             const toIntBtn = canToInt
               ? `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','integer')" title="切换为固定数字或数字区间（如 15-20）快速精确判分">转数字/区间</button>`
-              : "";
+              : `<button type="button" class="wb-mode-btn" onclick="splitOpenRule('${esc(r.rule_id)}')" title="拆回为各自独立的单空规则">拆回独立空</button>`;
+            const fidTag = `<span class="wb-fid">${esc(fids.join(" + "))}</span>`;
             return `
               <div class="wb-open">
-                ${subStem ? `<div class="wb-subq-stem">${esc(subStem)}</div>` : (fallbackLbl ? `<div class="wb-subq-stem">${esc(fallbackLbl)}</div>` : "")}
+                ${subStem ? `<div class="wb-subq-stem">${esc(subStem)} ${fidTag}</div>` : (fallbackLbl ? `<div class="wb-subq-stem">${esc(fallbackLbl)} ${fidTag}</div>` : "")}
                 ${_renderTagBar([r.rule_id], r.knowledge_ids || [], r.competency_ids || [])}
                 <div class="basis-lbl"><span>参考解答 / 判分要点（将发给模型判定）：</span>${toIntBtn}</div>
                 <textarea data-open-rule-id="${esc(r.rule_id)}">${esc(r.basis || "")}</textarea>
@@ -1151,7 +1287,7 @@
           <h2>数学课堂作业本 · 第 ${ak.page} 页</h2>
           <span class="badge ${ak.status === "teacher_approved" ? "correct" : "uncertain"}">${ak.status === "teacher_approved" ? "已审核发布" : "草稿 · 待教师核对"}</span>
         </div>
-        ${qHtml ? `<div class="wb-tip-bar">💡 数字空支持填单个整数或范围区间（如 <code>15-20</code>），按数值精确判分；如需模型按文字标准判分，点右侧「转开放」即可直接编辑模型判分提示语。</div>` : ""}
+        ${qHtml ? `<div class="wb-tip-bar">💡 数字空支持单个整数或区间（如 <code>15-20</code>）；同大题勾选多个空可一键合并为「条件联动空（<code>open_question</code>）」（如两空答案可互换），每个空右侧已标注内部空号。</div>` : ""}
         ${qHtml || `<div style="padding:20px 10px;text-align:center;">
           <p class="muted" style="margin-bottom:12px;">该作业页已导入空白原页图，尚未生成结构化题目与答案草稿。</p>
           <button class="btn primary" onclick="draftFromExistingBlank()">基于左侧空白原页，一键 AI 起草</button>

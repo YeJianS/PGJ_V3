@@ -1,7 +1,137 @@
 {
   "version": "g3-std2022-volumes-1",
-  "sources": [],
+  "sources": [
+    {
+      "id": "SRC-STD-2022",
+      "title": "义务教育数学课程标准（2022年版，2022-05-09修订）",
+      "status": "verified_source",
+      "url": "https://www.moe.gov.cn/srcsite/A26/s8001/202204/W020220510531636118932.pdf",
+      "local_path": "data/references/math-standard-2022.pdf",
+      "note": "教育部公开文件；条目为整理摘要，不代替原文。"
+    }
+  ],
   "nodes": [
+    {
+      "id": "COMP-01",
+      "kind": "competency",
+      "title": "数感",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "比较数量、判断计算结果是否合理；需有估计或解释证据。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "COMP-02",
+      "kind": "competency",
+      "title": "量感",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "选择长度单位、建立长度表象、估测并检验测量结果。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "COMP-03",
+      "kind": "competency",
+      "title": "符号意识",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "解释乘除符号和算式中各数在具体情境中的含义。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "COMP-04",
+      "kind": "competency",
+      "title": "运算能力",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "理解算理并选择适当方法正确计算，区分理解与熟练。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "COMP-05",
+      "kind": "competency",
+      "title": "几何直观",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "借助图、圈分或示意图表达数量关系并帮助解决问题。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "COMP-06",
+      "kind": "competency",
+      "title": "空间观念",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "根据参照物判断位置、方向，并解释观察位置的影响。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "COMP-07",
+      "kind": "competency",
+      "title": "推理意识",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "说明分类依据、口诀规律或计算方法的理由。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "COMP-08",
+      "kind": "competency",
+      "title": "数据意识",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "根据问题分类整理数据，依据统计结果作出解释。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "COMP-09",
+      "kind": "competency",
+      "title": "模型意识",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "识别同一类数量结构，说明为何可用乘法或除法表示。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "COMP-10",
+      "kind": "competency",
+      "title": "应用意识",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "在生活任务中选用数学知识并解释结果的实际意义。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
+    {
+      "id": "COMP-11",
+      "kind": "competency",
+      "title": "创新意识",
+      "source_id": "SRC-STD-2022",
+      "locator": "三、课程目标（一）核心素养内涵；小学阶段表现",
+      "metadata": {
+        "evidence": "提出不同问题或方法并说明其合理性，须有开放任务证据。",
+        "scope": "小学阶段词表；不是学生能力评分"
+      }
+    },
     {
       "id": "K-G3-01",
       "kind": "knowledge",

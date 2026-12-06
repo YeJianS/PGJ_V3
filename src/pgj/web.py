@@ -6,6 +6,7 @@ import base64
 import json
 import threading
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
@@ -25,7 +26,7 @@ from .service import build_exception_list
 from .storage import PGJStore, UNASSIGNED_WORKBOOK_ID
 from .visual_audit import locate_question_and_exceptions, render_highlighted_question_crop
 from .vlm import VLMClient
-from .worker import GradingWorker
+from .worker import GradingWorker, inspect_blank_source_page
 
 SESSION_COOKIE = "pgj_session"
 UI_HTML_PATH = Path(__file__).parent / "ui.html"
@@ -46,6 +47,17 @@ class CaptureEventBody(BaseModel):
     captured_at: str = Field(min_length=1, max_length=64)
     roster_sha256: str = ""
     original: str
+    pages: list[str] = Field(default_factory=list)
+
+
+class SourceBatchOpenBody(BaseModel):
+    batch_id: str = Field(min_length=1, max_length=128)
+
+
+class SourceSpreadBody(BaseModel):
+    position: int = Field(ge=0)
+    captured_at: str = Field(min_length=1, max_length=64)
+    original: str = ""
     pages: list[str] = Field(default_factory=list)
 
 
@@ -179,6 +191,7 @@ def create_app(
 
     drafting_lock = threading.Lock()
     drafting_jobs: dict[tuple[str, int], dict[str, Any]] = {}
+    drafter_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pgj-drafter")
 
     def _run_background_draft(workbook_id: str, page: int, blank_sha: str, saved_path: Path) -> None:
         from .time_utils import beijing_now_iso
@@ -229,6 +242,99 @@ def create_app(
                     "finished_at": beijing_now_iso(),
                     "error": f"{type(exc).__name__}: {exc}",
                 }
+
+    def _save_blank_placeholder_and_enqueue_draft(
+        workbook_id: str,
+        page: int,
+        blank_sha: str,
+        saved_path: Path,
+        *,
+        auto_draft: bool = True,
+    ) -> dict[str, Any]:
+        from .answer_key import SCHEMA_VERSION as _AK_SCHEMA
+
+        existing = store.get_answer_key(workbook_id, page)
+        if not existing:
+            store.save_answer_key(
+                {
+                    "schema": _AK_SCHEMA,
+                    "workbook_id": workbook_id,
+                    "page": int(page),
+                    "status": "draft",
+                    "blank_photo_sha256": blank_sha,
+                    "questions": [],
+                    "rules": [],
+                },
+                approved_by=None,
+            )
+        else:
+            existing["blank_photo_sha256"] = blank_sha
+            store.save_answer_key(existing, approved_by=None)
+
+        if not auto_draft or workbook_id == UNASSIGNED_WORKBOOK_ID:
+            return {"status": "unassigned", "workbook_id": workbook_id, "page": int(page)}
+
+        key = (workbook_id, int(page))
+        with drafting_lock:
+            cur = drafting_jobs.get(key)
+            if cur and cur.get("status") == "drafting":
+                return {"status": "drafting", "workbook_id": workbook_id, "page": int(page), "already_running": True}
+            drafting_jobs[key] = {"workbook_id": workbook_id, "page": int(page), "status": "drafting"}
+        drafter_pool.submit(_run_background_draft, workbook_id, int(page), str(blank_sha), saved_path)
+        return {"status": "drafting", "workbook_id": workbook_id, "page": int(page)}
+
+    def _process_source_spread_pages(grant: dict[str, Any], pages: list[tuple[str, str]]) -> None:
+        try:
+            allowed_classes = store.get_device_allowed_classes(
+                grant["device_id"], grant["teacher_id"], grant["class_id"]
+            )
+            wb_by_id: dict[str, dict[str, Any]] = {}
+            for cls in allowed_classes:
+                for wb in store.get_class_workbooks(cls["id"]):
+                    wb_by_id[str(wb["id"])] = wb
+            if not wb_by_id:
+                for wb in store.list_workbooks():
+                    wb_by_id[str(wb["id"])] = wb
+            candidates = list(wb_by_id.values())
+            client = get_vlm()
+
+            inspected: list[tuple[str, Path, dict[str, Any]]] = []
+            for sha, path_str in pages:
+                p = Path(path_str)
+                if not p.is_file():
+                    continue
+                try:
+                    info = inspect_blank_source_page(client, p, candidates)
+                except Exception:
+                    info = {"page": None, "workbook_id": None, "is_empty_non_question_page": False}
+                inspected.append((sha, p, info))
+
+            # Share unambiguous workbook_id across left/right pages of the same physical spread
+            known_wbs = {x[2]["workbook_id"] for x in inspected if x[2].get("workbook_id")}
+            shared_wb = next(iter(known_wbs)) if len(known_wbs) == 1 else None
+
+            for sha, p, info in inspected:
+                if info.get("is_empty_non_question_page"):
+                    continue
+                pg = info.get("page")
+                wb_id = info.get("workbook_id") or shared_wb
+                if not pg or not wb_id:
+                    unassigned_pg = store.allocate_unassigned_page(pg)
+                    _save_blank_placeholder_and_enqueue_draft(
+                        UNASSIGNED_WORKBOOK_ID, unassigned_pg, sha, p, auto_draft=False
+                    )
+                    continue
+                existing = store.get_answer_key(wb_id, int(pg))
+                if existing and existing.get("status") == "teacher_approved":
+                    # Never overwrite an already teacher-approved answer key; detach for teacher review
+                    unassigned_pg = store.allocate_unassigned_page(int(pg))
+                    _save_blank_placeholder_and_enqueue_draft(
+                        UNASSIGNED_WORKBOOK_ID, unassigned_pg, sha, p, auto_draft=False
+                    )
+                    continue
+                _save_blank_placeholder_and_enqueue_draft(wb_id, int(pg), sha, p, auto_draft=True)
+        except Exception:
+            pass
 
     worker = GradingWorker(store, get_vlm)
 
@@ -365,6 +471,67 @@ def create_app(
     def device_ota_report(request: Request) -> dict[str, Any]:
         require_device(request)
         return {"ok": True}
+
+    @app.post("/api/capture-device/source-batches")
+    def device_open_source_batch(body: SourceBatchOpenBody, request: Request) -> dict[str, Any]:
+        grant = require_device(request)
+        try:
+            return store.open_source_batch(
+                batch_id=body.batch_id,
+                device_id=grant["device_id"],
+                teacher_id=grant["teacher_id"],
+                class_id=grant["class_id"],
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/capture-device/source-batches/{batch_id}/spreads")
+    def device_upload_source_spread(
+        batch_id: str,
+        body: SourceSpreadBody,
+        request: Request,
+    ) -> dict[str, Any]:
+        grant = require_device(request)
+        try:
+            orig_bytes = base64.b64decode(body.original, validate=True) if body.original else b""
+            page_bytes = [base64.b64decode(p, validate=True) for p in body.pages]
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail="原稿照片 Base64 编码无效") from exc
+        if not page_bytes:
+            raise HTTPException(status_code=422, detail="至少需要一页原稿图像")
+        try:
+            res = store.record_source_spread(
+                batch_id=batch_id,
+                position=body.position,
+                captured_at=body.captured_at,
+                device_id=grant["device_id"],
+                original_bytes=orig_bytes,
+                page_bytes_list=page_bytes,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="原稿批次不存在") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        if not res["duplicate"] and res["pages"]:
+            store.increment_device_upload(grant["device_id"], grant["teacher_id"])
+            if enable_worker:
+                threading.Thread(
+                    target=_process_source_spread_pages,
+                    args=(grant, res["pages"]),
+                    daemon=True,
+                ).start()
+            else:
+                _process_source_spread_pages(grant, res["pages"])
+        return {"accepted": True, "id": batch_id, "position": body.position}
+
+    @app.post("/api/capture-device/source-batches/{batch_id}/finish")
+    def device_finish_source_batch(batch_id: str, request: Request) -> dict[str, Any]:
+        grant = require_device(request)
+        try:
+            return store.finish_source_batch(batch_id=batch_id, device_id=grant["device_id"])
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="原稿批次不存在") from exc
 
     # --- Teacher: Classes & Summary ---
     def _visible_classes(teacher: dict[str, Any]) -> list[dict[str, Any]]:
@@ -738,40 +905,9 @@ def create_app(
         if not raw:
             raise HTTPException(status_code=422, detail="上传文件为空")
         blank_sha, saved_path = store.store_photo_bytes(raw)
-        # Ensure placeholder draft record exists with blank_photo_sha256 immediately
-        existing = store.get_answer_key(workbook_id, page)
-        if not existing:
-            from .answer_key import SCHEMA_VERSION as _AK_SCHEMA
-
-            store.save_answer_key(
-                {
-                    "schema": _AK_SCHEMA,
-                    "workbook_id": workbook_id,
-                    "page": int(page),
-                    "status": "draft",
-                    "blank_photo_sha256": blank_sha,
-                    "questions": [],
-                    "rules": [],
-                },
-                approved_by=None,
-            )
-        else:
-            existing["blank_photo_sha256"] = blank_sha
-            store.save_answer_key(existing, approved_by=None)
-
-        key = (workbook_id, int(page))
-        with drafting_lock:
-            cur = drafting_jobs.get(key)
-            if cur and cur.get("status") == "drafting":
-                return {"status": "drafting", "workbook_id": workbook_id, "page": int(page), "already_running": True}
-            drafting_jobs[key] = {"workbook_id": workbook_id, "page": int(page), "status": "drafting"}
-        t = threading.Thread(
-            target=_run_background_draft,
-            args=(workbook_id, int(page), str(blank_sha), saved_path),
-            daemon=True,
+        return _save_blank_placeholder_and_enqueue_draft(
+            workbook_id, int(page), str(blank_sha), saved_path, auto_draft=True
         )
-        t.start()
-        return {"status": "drafting", "workbook_id": workbook_id, "page": int(page)}
 
     @app.put("/api/answer-keys/{page}")
     def update_or_approve_answer_key(
@@ -821,19 +957,9 @@ def create_app(
         saved_path = store.photo_path(str(blank_sha))
         if not saved_path.is_file():
             raise HTTPException(status_code=404, detail="空白原页图文件缺失")
-        key = (workbook_id, int(page))
-        with drafting_lock:
-            cur = drafting_jobs.get(key)
-            if cur and cur.get("status") == "drafting":
-                return {"status": "drafting", "workbook_id": workbook_id, "page": page, "already_running": True}
-            drafting_jobs[key] = {"workbook_id": workbook_id, "page": int(page), "status": "drafting"}
-        t = threading.Thread(
-            target=_run_background_draft,
-            args=(workbook_id, int(page), str(blank_sha), saved_path),
-            daemon=True,
+        return _save_blank_placeholder_and_enqueue_draft(
+            workbook_id, int(page), str(blank_sha), saved_path, auto_draft=True
         )
-        t.start()
-        return {"status": "drafting", "workbook_id": workbook_id, "page": int(page)}
 
     @app.post("/api/answer-keys/{page}/reassign")
     def reassign_answer_key(
