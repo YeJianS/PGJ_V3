@@ -304,6 +304,104 @@ class ManagementAndInboxTests(unittest.TestCase):
         self.assertIsNone(self.store.authenticate_teacher("admin", "pw-admin"))
         self.assertIsNotNone(self.store.authenticate_teacher("admin", "newpass123"))
 
+    def test_admin_can_view_and_review_other_teachers_classes_while_teachers_stay_isolated(self) -> None:
+        self.store.create_teacher(
+            teacher_id="t-chen", username="chen", display_name="陈老师", password="pw-chen", is_admin=False
+        )
+        self.store.create_teacher(
+            teacher_id="t-zheng", username="zheng", display_name="郑老师", password="pw-zheng", is_admin=False
+        )
+        self.store.create_class(class_id="c301", teacher_id="t-chen", name="301班")
+        self.store.add_student(student_id="s301-08", class_id="c301", seat_no="08", name="王八")
+        self.store.save_answer_key(_approved_ak("WB-G2A-2025", 50), approved_by="admin")
+
+        sha, _ = self.store.store_photo_bytes(_jpeg_bytes((240, 240, 235)))
+        self.store.save_submission(
+            submission_id="sub-c301-1",
+            teacher_id="t-chen",
+            class_id="c301",
+            student_id="s301-08",
+            run={
+                "workbook_id": "WB-G2A-2025",
+                "page": 50,
+                "submission_id": "sub-c301-1",
+                "student_id": "s301-08",
+                "created_at": "2026-12-06T09:00:00+08:00",
+                "frozen_inputs": {"photo_sha256": sha},
+                "records": {
+                    "q1_f1": {
+                        "field_id": "q1_f1",
+                        "question_id": "q1",
+                        "status": "written",
+                        "literal": "32",
+                        "verdict": "incorrect",
+                        "reason": "数值不匹配",
+                    }
+                },
+            },
+        )
+        self.store.upsert_capture_page(
+            page_id="cp-c301-1",
+            event_id="evt-c301",
+            position=0,
+            teacher_id="t-chen",
+            class_id="c301",
+            workbook_id="WB-G2A-2025",
+            page=50,
+            student_id=None,
+            photo_sha256=sha,
+            status="unknown_student",
+            error_message="学号缺失",
+        )
+
+        # Admin (does not own c301) can view exceptions, summary, photo, override, and capture inbox
+        exc = self.client.get("/api/review/exceptions").json()
+        self.assertEqual(len(exc["cards"]), 1)
+        self.assertEqual(exc["cards"][0]["submission_id"], "sub-c301-1")
+        self.assertIn("王八", exc["cards"][0]["student_label"])
+
+        summary_res = self.client.get("/api/classes/c301/summary")
+        self.assertEqual(summary_res.status_code, 200)
+        self.assertEqual(summary_res.json()["teacher_burden_metrics"]["total_submissions"], 1)
+
+        photo_res = self.client.get("/api/submissions/sub-c301-1/photo")
+        self.assertEqual(photo_res.status_code, 200)
+
+        ov_res = self.client.post(
+            "/api/submissions/sub-c301-1/fields/q1_f1/override",
+            json={"verdict": "correct", "note": "管理员复核通过"},
+        )
+        self.assertEqual(ov_res.status_code, 200)
+        self.assertEqual(ov_res.json()["reviewed_by"], "admin")
+
+        batch_res = self.client.post(
+            "/api/review/batch-override",
+            json={"items": [{"submission_id": "sub-c301-1", "field_id": "q1_f1"}], "verdict": "incorrect", "note": "批量改判"},
+        )
+        self.assertEqual(batch_res.status_code, 200)
+        self.assertEqual(batch_res.json()["updated"], 1)
+
+        inbox = self.client.get("/api/capture-pages").json()
+        self.assertEqual(inbox["actionable_count"], 1)
+        self.assertEqual(inbox["items"][0]["id"], "cp-c301-1")
+        self.assertEqual(self.client.get("/api/capture-pages/cp-c301-1/photo").status_code, 200)
+
+        resolve_res = self.client.post(
+            "/api/capture-pages/cp-c301-1/resolve",
+            json={"class_id": "c301", "student_id": "s301-08", "workbook_id": "WB-G2A-2025", "page": 50},
+        )
+        self.assertEqual(resolve_res.status_code, 200)
+        self.assertEqual(resolve_res.json()["item"]["teacher_id"], "t-chen")
+        self.assertEqual(resolve_res.json()["item"]["status"], "requeued")
+
+        # Non-admin teacher t-zheng remains strictly isolated from t-chen's class
+        other_client = TestClient(self.app)
+        other_client.post("/api/auth/login", json={"username": "zheng", "password": "pw-zheng"})
+        self.assertEqual(len(other_client.get("/api/review/exceptions").json()["cards"]), 0)
+        self.assertEqual(other_client.get("/api/classes/c301/summary").status_code, 403)
+        self.assertEqual(other_client.get("/api/submissions/sub-c301-1/photo").status_code, 404)
+        self.assertEqual(other_client.get("/api/capture-pages").json()["actionable_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

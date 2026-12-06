@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
-from datetime import date
+from pgj.time_utils import beijing_today_iso
 from pathlib import Path
 
 OLD = Path("D:/Ai_projects/CAT_pgj_v2")
@@ -97,7 +97,7 @@ def main() -> None:
             raise RuntimeError(f"Gold SHA mismatch for {case['label']}: {actual} != {case['gold']['sha256']}")
 
     # 4. Update data/MANIFEST.md
-    today = date.today().isoformat()
+    today = beijing_today_iso()
     manifest_md = V3 / "data/MANIFEST.md"
     lines = [
         "# 私有数据来源登记",

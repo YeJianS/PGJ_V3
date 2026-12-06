@@ -181,9 +181,9 @@ def create_app(
     drafting_jobs: dict[tuple[str, int], dict[str, Any]] = {}
 
     def _run_background_draft(workbook_id: str, page: int, blank_sha: str, saved_path: Path) -> None:
-        from datetime import datetime, timezone as _tz
+        from .time_utils import beijing_now_iso
 
-        started_at = datetime.now(_tz.utc).isoformat()
+        started_at = beijing_now_iso()
         with drafting_lock:
             drafting_jobs[(workbook_id, page)] = {
                 "workbook_id": workbook_id,
@@ -215,7 +215,7 @@ def create_app(
                     "page": page,
                     "status": "done",
                     "started_at": started_at,
-                    "finished_at": datetime.now(_tz.utc).isoformat(),
+                    "finished_at": beijing_now_iso(),
                     "validation_errors": errors,
                     "error": "",
                 }
@@ -226,7 +226,7 @@ def create_app(
                     "page": page,
                     "status": "failed",
                     "started_at": started_at,
-                    "finished_at": datetime.now(_tz.utc).isoformat(),
+                    "finished_at": beijing_now_iso(),
                     "error": f"{type(exc).__name__}: {exc}",
                 }
 
@@ -405,15 +405,16 @@ def create_app(
     @app.get("/api/classes/{class_id}/summary")
     def class_summary(class_id: str, request: Request, page: int | None = None) -> dict[str, Any]:
         teacher = require_teacher(request)
-        allowed = {c["id"] for c in store.list_classes_for_teacher(teacher["id"])}
+        is_admin = bool(teacher.get("is_admin"))
+        allowed = {c["id"] for c in _visible_classes(teacher)}
         if class_id not in allowed:
             raise HTTPException(status_code=403, detail="无权查看该班级")
-        subs = store.list_submissions_for_teacher(teacher["id"], class_id=class_id, page=page)
+        subs = store.list_submissions_for_teacher(teacher["id"], class_id=class_id, page=page, is_admin=is_admin)
         exc = build_exception_list(_effective_runs_with_overrides(subs))
         cat = CurriculumCatalog.load("curriculum-g2a.json")
 
         # Per-page, per-field, and per-student statistics
-        students_map = store.get_students_map(teacher["id"])
+        students_map = store.get_students_map(teacher["id"], is_admin=is_admin)
         page_stats: dict[int, dict[str, Any]] = {}
         student_agg: dict[str, dict[str, Any]] = {}
         field_totals: Counter[tuple[int, str]] = Counter()
@@ -706,7 +707,11 @@ def create_app(
                 key=lambda x: x.get("started_at", ""),
                 reverse=True,
             )[:20]
-        cp_data = store.list_capture_pages(teacher["id"], status_filter="actionable")
+        cp_data = store.list_capture_pages(
+            teacher["id"],
+            status_filter="actionable",
+            is_admin=bool(teacher.get("is_admin")),
+        )
         counts = cp_data.get("counts", {})
         return {
             "drafting_jobs": d_jobs,
@@ -858,11 +863,12 @@ def create_app(
         page: int | None = None,
     ) -> dict[str, Any]:
         teacher = require_teacher(request)
-        subs = store.list_submissions_for_teacher(teacher["id"], class_id=class_id, page=page)
+        is_admin = bool(teacher.get("is_admin"))
+        subs = store.list_submissions_for_teacher(teacher["id"], class_id=class_id, page=page, is_admin=is_admin)
         exc = build_exception_list(_effective_runs_with_overrides(subs))
 
         # Build field ordering and rubric info per (workbook_id, page)
-        students_map = store.get_students_map(teacher["id"])
+        students_map = store.get_students_map(teacher["id"], is_admin=is_admin)
         ak_cache: dict[tuple[str, int], dict[str, Any] | None] = {}
         cards: list[dict[str, Any]] = []
         grouped_by_field: dict[tuple[int, int, int, str, str], dict[str, Any]] = {}
@@ -989,9 +995,10 @@ def create_app(
     @app.post("/api/review/batch-override")
     def batch_override_fields(body: BatchOverrideBody, request: Request) -> dict[str, Any]:
         teacher = require_teacher(request)
+        is_admin = bool(teacher.get("is_admin"))
         updated = 0
         for item in body.items:
-            sub = store.get_submission(item.submission_id, teacher_id=teacher["id"])
+            sub = store.get_submission(item.submission_id, teacher_id=teacher["id"], is_admin=is_admin)
             if not sub or item.field_id not in sub["run"]["records"]:
                 continue
             store.save_field_override(
@@ -1007,7 +1014,7 @@ def create_app(
     @app.get("/api/submissions/{submission_id}/photo")
     def submission_photo(submission_id: str, request: Request) -> Response:
         teacher = require_teacher(request)
-        sub = store.get_submission(submission_id, teacher_id=teacher["id"])
+        sub = store.get_submission(submission_id, teacher_id=teacher["id"], is_admin=bool(teacher.get("is_admin")))
         if not sub:
             raise HTTPException(status_code=404, detail="作业记录不存在")
         p = store.photo_path(sub["photo_sha256"])
@@ -1025,7 +1032,7 @@ def create_app(
         mode: str | None = None,
     ) -> Response:
         teacher = require_teacher(request)
-        sub = store.get_submission(submission_id, teacher_id=teacher["id"])
+        sub = store.get_submission(submission_id, teacher_id=teacher["id"], is_admin=bool(teacher.get("is_admin")))
         if not sub:
             raise HTTPException(status_code=404, detail="作业记录不存在")
         photo = store.photo_path(sub["photo_sha256"])
@@ -1104,7 +1111,7 @@ def create_app(
         request: Request,
     ) -> dict[str, Any]:
         teacher = require_teacher(request)
-        sub = store.get_submission(submission_id, teacher_id=teacher["id"])
+        sub = store.get_submission(submission_id, teacher_id=teacher["id"], is_admin=bool(teacher.get("is_admin")))
         if not sub:
             raise HTTPException(status_code=404, detail="作业记录不存在")
         if field_id not in sub["run"]["records"]:
@@ -1121,8 +1128,9 @@ def create_app(
     @app.get("/api/capture-pages")
     def list_capture_pages(request: Request, status: str = "actionable") -> dict[str, Any]:
         teacher = require_teacher(request)
-        data = store.list_capture_pages(teacher["id"], status_filter=status)
-        classes = store.list_classes_for_teacher(teacher["id"])
+        is_admin = bool(teacher.get("is_admin"))
+        data = store.list_capture_pages(teacher["id"], status_filter=status, is_admin=is_admin)
+        classes = _visible_classes(teacher)
         students_by_class = {
             c["id"]: store.list_students_for_class(c["id"], include_inactive=False) for c in classes
         }
@@ -1139,7 +1147,7 @@ def create_app(
     @app.get("/api/capture-pages/{page_id}/photo")
     def capture_page_photo(page_id: str, request: Request) -> Response:
         teacher = require_teacher(request)
-        cp = store.get_capture_page(page_id, teacher_id=teacher["id"])
+        cp = store.get_capture_page(page_id, teacher_id=teacher["id"], is_admin=bool(teacher.get("is_admin")))
         if not cp:
             raise HTTPException(status_code=404, detail="采集记录不存在")
         p = store.photo_path(cp["photo_sha256"])
@@ -1154,13 +1162,15 @@ def create_app(
         request: Request,
     ) -> dict[str, Any]:
         teacher = require_teacher(request)
+        is_admin = bool(teacher.get("is_admin"))
         if body.class_id is not None:
-            allowed_cls = {c["id"] for c in store.list_classes_for_teacher(teacher["id"])}
+            allowed_cls = {c["id"] for c in _visible_classes(teacher)}
             if body.class_id not in allowed_cls:
                 raise HTTPException(status_code=403, detail="无权指定该班级")
         updated = store.resolve_capture_page(
             page_id,
             teacher_id=teacher["id"],
+            is_admin=is_admin,
             class_id=body.class_id,
             student_id=body.student_id,
             workbook_id=body.workbook_id,
@@ -1175,7 +1185,7 @@ def create_app(
     @app.post("/api/capture-pages/{page_id}/discard")
     def discard_capture_page(page_id: str, request: Request) -> dict[str, Any]:
         teacher = require_teacher(request)
-        ok = store.discard_capture_page(page_id, teacher_id=teacher["id"])
+        ok = store.discard_capture_page(page_id, teacher_id=teacher["id"], is_admin=bool(teacher.get("is_admin")))
         if not ok:
             raise HTTPException(status_code=404, detail="采集记录不存在")
         return {"ok": True}
@@ -1183,7 +1193,12 @@ def create_app(
     @app.post("/api/capture-pages/requeue-page")
     def requeue_awaiting_page(body: RequeuePageBody, request: Request) -> dict[str, Any]:
         teacher = require_teacher(request)
-        cnt = store.requeue_awaiting_answer_key(body.workbook_id, body.page, teacher_id=teacher["id"])
+        cnt = store.requeue_awaiting_answer_key(
+            body.workbook_id,
+            body.page,
+            teacher_id=teacher["id"],
+            is_admin=bool(teacher.get("is_admin")),
+        )
         if cnt > 0:
             worker.wake()
         return {"requeued": cnt}

@@ -74,6 +74,7 @@ Type=simple
 User=pgj
 Group=pgj
 WorkingDirectory=/srv/pgj/v3/app
+Environment=TZ=Asia/Shanghai
 EnvironmentFile=/srv/pgj/v3/app/.env
 ExecStart=/srv/pgj/v3/app/.venv/bin/python -m pgj --host 127.0.0.1 --port 8766 --data-dir /srv/pgj/v3/data --proxy-headers
 Restart=always

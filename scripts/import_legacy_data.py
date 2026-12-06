@@ -7,7 +7,8 @@ import json
 import sqlite3
 from pathlib import Path
 
-from pgj.storage import PGJStore, _normalize_seat_no, _utc_now
+from pgj.storage import PGJStore, _normalize_seat_no
+from pgj.time_utils import beijing_now_iso
 
 
 def import_legacy_sqlite(
@@ -30,7 +31,7 @@ def import_legacy_sqlite(
     src.row_factory = sqlite3.Row
 
     store = PGJStore(target_data_dir)
-    now = _utc_now()
+    now = beijing_now_iso()
     counts = {"teachers": 0, "classes": 0, "students": 0, "devices": 0}
 
     try:

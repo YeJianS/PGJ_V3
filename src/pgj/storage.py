@@ -10,9 +10,10 @@ import re
 import secrets
 import sqlite3
 from collections.abc import Iterator
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from .time_utils import beijing_now_iso, to_beijing_iso
 
 # Statuses that appear in the teacher's actionable "待处理照片" inbox badge
 ACTIONABLE_CAPTURE_STATUSES = (
@@ -45,8 +46,8 @@ def _normalize_seat_no(raw: str) -> str:
     return s
 
 
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+def _bj_ts(value: str | None) -> str | None:
+    return to_beijing_iso(value) if value else value
 
 
 def hash_password(password: str, *, salt: str | None = None) -> str:
@@ -227,7 +228,7 @@ class PGJStore:
             # Only seed default workbook when table is completely empty (never resurrect deleted workbooks)
             wb_cnt = int(conn.execute("SELECT COUNT(*) FROM workbooks").fetchone()[0])
             if wb_cnt == 0:
-                now = _utc_now()
+                now = beijing_now_iso()
                 for wb_id, name, grade, cur_file, prefix in DEFAULT_WORKBOOKS:
                     conn.execute(
                         "INSERT OR IGNORE INTO workbooks(id, name, grade, curriculum_file, prefix_tag, created_at) "
@@ -258,7 +259,7 @@ class PGJStore:
         password: str,
         is_admin: bool = False,
     ) -> dict[str, Any]:
-        now = _utc_now()
+        now = beijing_now_iso()
         with self._conn() as conn:
             conn.execute(
                 "INSERT INTO teachers(id, username, display_name, password_hash, is_admin, created_at) "
@@ -284,7 +285,7 @@ class PGJStore:
         with self._conn() as conn:
             conn.execute(
                 "INSERT INTO sessions(token, teacher_id, created_at) VALUES (?, ?, ?)",
-                (token, teacher_id, _utc_now()),
+                (token, teacher_id, beijing_now_iso()),
             )
         return token
 
@@ -324,7 +325,7 @@ class PGJStore:
         with self._conn() as conn:
             conn.execute(
                 "INSERT INTO classes(id, teacher_id, name, workbook_id, created_at) VALUES (?, ?, ?, ?, ?)",
-                (class_id, teacher_id, name, workbook_id, _utc_now()),
+                (class_id, teacher_id, name, workbook_id, beijing_now_iso()),
             )
         return {"id": class_id, "teacher_id": teacher_id, "name": name, "workbook_id": workbook_id}
 
@@ -342,7 +343,12 @@ class PGJStore:
                 "SELECT id, name, workbook_id, created_at FROM classes WHERE teacher_id = ? ORDER BY name",
                 (teacher_id,),
             ).fetchall()
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["created_at"] = _bj_ts(d.get("created_at"))
+            out.append(d)
+        return out
 
     def update_class(
         self,
@@ -388,7 +394,12 @@ class PGJStore:
             rows = conn.execute(
                 "SELECT id, teacher_id, name, workbook_id, created_at FROM classes ORDER BY name"
             ).fetchall()
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["created_at"] = _bj_ts(d.get("created_at"))
+            out.append(d)
+        return out
 
     def delete_class(self, class_id: str, *, teacher_id: str, is_admin: bool = False) -> bool:
         """Delete a class (and its roster/device bindings via cascade; preserves historical submissions)."""
@@ -418,7 +429,7 @@ class PGJStore:
             conn.execute(
                 "INSERT OR REPLACE INTO device_tokens(token_hash, device_id, teacher_id, class_id, "
                 "allowed_class_ids_json, revoked, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
-                (token_hash, device_id, teacher_id, class_id, json.dumps(allowed), _utc_now()),
+                (token_hash, device_id, teacher_id, class_id, json.dumps(allowed), beijing_now_iso()),
             )
         return token
 
@@ -426,7 +437,7 @@ class PGJStore:
         if not raw_token:
             return None
         token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-        now = _utc_now()
+        now = beijing_now_iso()
         with self._conn() as conn:
             row = conn.execute(
                 "SELECT device_id, teacher_id, class_id, allowed_class_ids_json "
@@ -481,7 +492,7 @@ class PGJStore:
         *,
         approved_by: str | None = None,
     ) -> dict[str, Any]:
-        now = _utc_now()
+        now = beijing_now_iso()
         wb = str(ak.get("workbook_id") or "WB-G2A-2025")
         page = int(ak["page"])
         status = str(ak.get("status") or "draft")
@@ -503,7 +514,13 @@ class PGJStore:
                 "SELECT data_json FROM answer_keys WHERE workbook_id = ? AND page = ?",
                 (workbook_id, page),
             ).fetchone()
-        return json.loads(row["data_json"]) if row else None
+        if not row:
+            return None
+        ak = json.loads(row["data_json"])
+        dm = ak.get("draft_meta")
+        if isinstance(dm, dict) and dm.get("created_at"):
+            dm["created_at"] = _bj_ts(dm.get("created_at"))
+        return ak
 
     def list_answer_keys(self, workbook_id: str | None = None) -> list[dict[str, Any]]:
         with self._conn() as conn:
@@ -518,7 +535,13 @@ class PGJStore:
                     "SELECT workbook_id, page, status, approved_by, approved_at, updated_at "
                     "FROM answer_keys ORDER BY workbook_id, page"
                 ).fetchall()
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["approved_at"] = _bj_ts(d.get("approved_at"))
+            d["updated_at"] = _bj_ts(d.get("updated_at"))
+            out.append(d)
+        return out
 
     def delete_answer_key(self, workbook_id: str, page: int) -> bool:
         with self._conn() as conn:
@@ -545,7 +568,7 @@ class PGJStore:
                 raise KeyError((old_workbook_id, page))
             return ak
 
-        now = _utc_now()
+        now = beijing_now_iso()
         with self._conn() as conn:
             row = conn.execute(
                 "SELECT * FROM answer_keys WHERE workbook_id = ? AND page = ?",
@@ -616,7 +639,8 @@ class PGJStore:
     ) -> dict[str, Any]:
         orig_sha, _ = self.store_photo_bytes(original_bytes)
         page_shas = [self.store_photo_bytes(b)[0] for b in page_bytes_list]
-        now = _utc_now()
+        now = beijing_now_iso()
+        captured_at_bj = to_beijing_iso(captured_at)
         with self._conn() as conn:
             existing = conn.execute(
                 "SELECT * FROM capture_events WHERE event_id = ?", (event_id,)
@@ -639,7 +663,7 @@ class PGJStore:
                     teacher_id,
                     class_id,
                     device_id,
-                    captured_at,
+                    captured_at_bj,
                     roster_sha256,
                     orig_sha,
                     json.dumps(page_shas),
@@ -668,7 +692,7 @@ class PGJStore:
             "event_id": row["event_id"],
             "seq": row["seq"],
             "status": row["status"],
-            "captured_at": row["captured_at"],
+            "captured_at": _bj_ts(row["captured_at"]),
             "original_sha256": row["original_sha256"],
             "page_shas": json.loads(row["page_shas_json"]),
         }
@@ -680,7 +704,11 @@ class PGJStore:
                 "WHERE class_id = ? AND seq > ? ORDER BY seq ASC LIMIT 100",
                 (class_id, after),
             ).fetchall()
-        events = [dict(r) for r in rows]
+        events = []
+        for r in rows:
+            d = dict(r)
+            d["captured_at"] = _bj_ts(d.get("captured_at"))
+            events.append(d)
         cursor = events[-1]["seq"] if events else after
         return {"cursor": cursor, "events": events, "source_entry": None}
 
@@ -704,7 +732,7 @@ class PGJStore:
             "teacher_id": row["teacher_id"],
             "class_id": row["class_id"],
             "device_id": row["device_id"],
-            "captured_at": row["captured_at"],
+            "captured_at": _bj_ts(row["captured_at"]),
             "original_sha256": row["original_sha256"],
             "page_shas": json.loads(row["page_shas_json"]),
         }
@@ -736,14 +764,17 @@ class PGJStore:
                 return str(r["id"])
         return None
 
-    def get_students_map(self, teacher_id: str) -> dict[str, dict[str, str]]:
-        """Map student_id -> {number, name, label} for all classes owned by teacher."""
+    def get_students_map(self, teacher_id: str, *, is_admin: bool = False) -> dict[str, dict[str, str]]:
+        """Map student_id -> {number, name, label} for classes owned by teacher (or all classes for admin)."""
         with self._conn() as conn:
-            rows = conn.execute(
-                "SELECT s.id, s.seat_no, s.name FROM students s "
-                "JOIN classes c ON s.class_id = c.id WHERE c.teacher_id = ?",
-                (teacher_id,),
-            ).fetchall()
+            if is_admin:
+                rows = conn.execute("SELECT s.id, s.seat_no, s.name FROM students s").fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT s.id, s.seat_no, s.name FROM students s "
+                    "JOIN classes c ON s.class_id = c.id WHERE c.teacher_id = ?",
+                    (teacher_id,),
+                ).fetchall()
         out: dict[str, dict[str, str]] = {}
         for r in rows:
             num = str(r["seat_no"]).strip()
@@ -761,6 +792,10 @@ class PGJStore:
         student_id: str | None,
         run: dict[str, Any],
     ) -> None:
+        created_at = to_beijing_iso(run["created_at"]) if run.get("created_at") else beijing_now_iso()
+        run_to_save = dict(run)
+        if run_to_save.get("created_at"):
+            run_to_save["created_at"] = created_at
         with self._conn() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO submissions(id, teacher_id, class_id, student_id, workbook_id, page, "
@@ -773,17 +808,29 @@ class PGJStore:
                     run.get("workbook_id") or "WB-G2A-2025",
                     int(run["page"]),
                     run["frozen_inputs"]["photo_sha256"],
-                    json.dumps(run, ensure_ascii=False),
-                    run.get("created_at") or _utc_now(),
+                    json.dumps(run_to_save, ensure_ascii=False),
+                    created_at,
                 ),
             )
 
-    def get_submission(self, submission_id: str, *, teacher_id: str) -> dict[str, Any] | None:
+    def get_submission(
+        self,
+        submission_id: str,
+        *,
+        teacher_id: str,
+        is_admin: bool = False,
+    ) -> dict[str, Any] | None:
         with self._conn() as conn:
-            row = conn.execute(
-                "SELECT * FROM submissions WHERE id = ? AND teacher_id = ?",
-                (submission_id, teacher_id),
-            ).fetchone()
+            if is_admin:
+                row = conn.execute(
+                    "SELECT * FROM submissions WHERE id = ?",
+                    (submission_id,),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM submissions WHERE id = ? AND teacher_id = ?",
+                    (submission_id, teacher_id),
+                ).fetchone()
             if not row:
                 return None
             ov_rows = conn.execute(
@@ -792,7 +839,13 @@ class PGJStore:
                 (submission_id,),
             ).fetchall()
         run = json.loads(row["run_json"])
-        overrides = {r["field_id"]: dict(r) for r in ov_rows}
+        if run.get("created_at"):
+            run["created_at"] = _bj_ts(run.get("created_at"))
+        overrides = {}
+        for r in ov_rows:
+            od = dict(r)
+            od["reviewed_at"] = _bj_ts(od.get("reviewed_at"))
+            overrides[r["field_id"]] = od
         return {
             "id": row["id"],
             "class_id": row["class_id"],
@@ -810,9 +863,14 @@ class PGJStore:
         *,
         class_id: str | None = None,
         page: int | None = None,
+        is_admin: bool = False,
     ) -> list[dict[str, Any]]:
-        query = "SELECT id FROM submissions WHERE teacher_id = ?"
-        params: list[Any] = [teacher_id]
+        if is_admin:
+            query = "SELECT id FROM submissions WHERE 1=1"
+            params: list[Any] = []
+        else:
+            query = "SELECT id FROM submissions WHERE teacher_id = ?"
+            params = [teacher_id]
         if class_id:
             query += " AND class_id = ?"
             params.append(class_id)
@@ -824,7 +882,7 @@ class PGJStore:
             ids = [r["id"] for r in conn.execute(query, params).fetchall()]
         out = []
         for sid in ids:
-            sub = self.get_submission(sid, teacher_id=teacher_id)
+            sub = self.get_submission(sid, teacher_id=teacher_id, is_admin=is_admin)
             if sub:
                 out.append(sub)
         return out
@@ -840,7 +898,7 @@ class PGJStore:
     ) -> dict[str, Any]:
         if teacher_verdict not in ("correct", "incorrect"):
             raise ValueError("teacher_verdict must be 'correct' or 'incorrect'")
-        now = _utc_now()
+        now = beijing_now_iso()
         with self._conn() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO field_overrides(submission_id, field_id, teacher_verdict, "
@@ -863,7 +921,12 @@ class PGJStore:
                 "SELECT id, name, grade, curriculum_file, prefix_tag, created_at "
                 "FROM workbooks ORDER BY grade, created_at"
             ).fetchall()
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["created_at"] = _bj_ts(d.get("created_at"))
+            out.append(d)
+        return out
 
     def upsert_workbook(
         self,
@@ -874,7 +937,7 @@ class PGJStore:
         curriculum_file: str = "curriculum-g2a.json",
         prefix_tag: str = "",
     ) -> dict[str, Any]:
-        now = _utc_now()
+        now = beijing_now_iso()
         with self._conn() as conn:
             conn.execute(
                 "INSERT INTO workbooks(id, name, grade, curriculum_file, prefix_tag, created_at) "
@@ -910,7 +973,7 @@ class PGJStore:
                 (workbook_id,),
             ).fetchall()
             detached = 0
-            now = _utc_now()
+            now = beijing_now_iso()
             for r in rows:
                 pg = int(r["page"])
                 target_pg = pg
@@ -1005,7 +1068,7 @@ class PGJStore:
                 "display_name": r["display_name"],
                 "is_admin": bool(r["is_admin"]),
                 "enabled": bool(r["enabled"]),
-                "created_at": r["created_at"],
+                "created_at": _bj_ts(r["created_at"]),
             }
             for r in rows
         ]
@@ -1172,9 +1235,9 @@ class PGJStore:
                     "class_id": r["class_id"],
                     "allowed_class_ids": allowed,
                     "revoked": bool(r["revoked"]),
-                    "last_seen_at": r["last_seen_at"],
+                    "last_seen_at": _bj_ts(r["last_seen_at"]),
                     "upload_count": int(r["upload_count"] or 0),
-                    "created_at": r["created_at"],
+                    "created_at": _bj_ts(r["created_at"]),
                 }
             )
         return out
@@ -1221,7 +1284,7 @@ class PGJStore:
             return cur.rowcount > 0
 
     def increment_device_upload(self, device_id: str, teacher_id: str) -> None:
-        now = _utc_now()
+        now = beijing_now_iso()
         with self._conn() as conn:
             conn.execute(
                 "UPDATE device_tokens SET upload_count = COALESCE(upload_count, 0) + 1, last_seen_at = ? "
@@ -1287,7 +1350,7 @@ class PGJStore:
         error_message: str = "",
         submission_id: str | None = None,
     ) -> dict[str, Any]:
-        now = _utc_now()
+        now = beijing_now_iso()
         with self._conn() as conn:
             conn.execute(
                 "INSERT INTO capture_pages(id, event_id, position, teacher_id, class_id, workbook_id, page, "
@@ -1329,52 +1392,93 @@ class PGJStore:
         teacher_id: str,
         *,
         status_filter: str = "actionable",
+        is_admin: bool = False,
     ) -> dict[str, Any]:
         with self._conn() as conn:
-            counts_rows = conn.execute(
-                "SELECT status, COUNT(*) as cnt FROM capture_pages WHERE teacher_id = ? GROUP BY status",
-                (teacher_id,),
-            ).fetchall()
+            if is_admin:
+                counts_rows = conn.execute(
+                    "SELECT status, COUNT(*) as cnt FROM capture_pages GROUP BY status"
+                ).fetchall()
+            else:
+                counts_rows = conn.execute(
+                    "SELECT status, COUNT(*) as cnt FROM capture_pages WHERE teacher_id = ? GROUP BY status",
+                    (teacher_id,),
+                ).fetchall()
             counts = {r["status"]: int(r["cnt"]) for r in counts_rows}
             actionable_count = sum(counts.get(st, 0) for st in ACTIONABLE_CAPTURE_STATUSES)
 
             if status_filter == "actionable":
                 placeholders = ",".join("?" for _ in ACTIONABLE_CAPTURE_STATUSES)
-                rows = conn.execute(
-                    f"SELECT * FROM capture_pages WHERE teacher_id = ? AND status IN ({placeholders}) "
-                    "ORDER BY updated_at DESC LIMIT 200",
-                    [teacher_id, *ACTIONABLE_CAPTURE_STATUSES],
-                ).fetchall()
+                if is_admin:
+                    rows = conn.execute(
+                        f"SELECT * FROM capture_pages WHERE status IN ({placeholders}) "
+                        "ORDER BY updated_at DESC LIMIT 200",
+                        list(ACTIONABLE_CAPTURE_STATUSES),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        f"SELECT * FROM capture_pages WHERE teacher_id = ? AND status IN ({placeholders}) "
+                        "ORDER BY updated_at DESC LIMIT 200",
+                        [teacher_id, *ACTIONABLE_CAPTURE_STATUSES],
+                    ).fetchall()
             elif status_filter == "all":
-                rows = conn.execute(
-                    "SELECT * FROM capture_pages WHERE teacher_id = ? ORDER BY updated_at DESC LIMIT 200",
-                    (teacher_id,),
-                ).fetchall()
+                if is_admin:
+                    rows = conn.execute(
+                        "SELECT * FROM capture_pages ORDER BY updated_at DESC LIMIT 200"
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM capture_pages WHERE teacher_id = ? ORDER BY updated_at DESC LIMIT 200",
+                        (teacher_id,),
+                    ).fetchall()
             else:
-                rows = conn.execute(
-                    "SELECT * FROM capture_pages WHERE teacher_id = ? AND status = ? "
-                    "ORDER BY updated_at DESC LIMIT 200",
-                    (teacher_id, status_filter),
-                ).fetchall()
+                if is_admin:
+                    rows = conn.execute(
+                        "SELECT * FROM capture_pages WHERE status = ? "
+                        "ORDER BY updated_at DESC LIMIT 200",
+                        (status_filter,),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM capture_pages WHERE teacher_id = ? AND status = ? "
+                        "ORDER BY updated_at DESC LIMIT 200",
+                        (teacher_id, status_filter),
+                    ).fetchall()
         items = []
         for r in rows:
             d = dict(r)
             d["has_blue_star"] = bool(d["has_blue_star"])
             d["force_unmarked"] = bool(d["force_unmarked"])
+            d["created_at"] = _bj_ts(d.get("created_at"))
+            d["updated_at"] = _bj_ts(d.get("updated_at"))
             items.append(d)
         return {"actionable_count": actionable_count, "counts": counts, "items": items}
 
-    def get_capture_page(self, page_id: str, *, teacher_id: str) -> dict[str, Any] | None:
+    def get_capture_page(
+        self,
+        page_id: str,
+        *,
+        teacher_id: str,
+        is_admin: bool = False,
+    ) -> dict[str, Any] | None:
         with self._conn() as conn:
-            row = conn.execute(
-                "SELECT * FROM capture_pages WHERE id = ? AND teacher_id = ?",
-                (page_id, teacher_id),
-            ).fetchone()
+            if is_admin:
+                row = conn.execute(
+                    "SELECT * FROM capture_pages WHERE id = ?",
+                    (page_id,),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM capture_pages WHERE id = ? AND teacher_id = ?",
+                    (page_id, teacher_id),
+                ).fetchone()
         if not row:
             return None
         d = dict(row)
         d["has_blue_star"] = bool(d["has_blue_star"])
         d["force_unmarked"] = bool(d["force_unmarked"])
+        d["created_at"] = _bj_ts(d.get("created_at"))
+        d["updated_at"] = _bj_ts(d.get("updated_at"))
         return d
 
     def resolve_capture_page(
@@ -1382,13 +1486,14 @@ class PGJStore:
         page_id: str,
         *,
         teacher_id: str,
+        is_admin: bool = False,
         class_id: str | None = None,
         student_id: str | None = None,
         workbook_id: str | None = None,
         page: int | None = None,
         force_unmarked: bool | None = None,
     ) -> dict[str, Any] | None:
-        cur = self.get_capture_page(page_id, teacher_id=teacher_id)
+        cur = self.get_capture_page(page_id, teacher_id=teacher_id, is_admin=is_admin)
         if not cur:
             return None
         new_cls = class_id if class_id is not None else cur["class_id"]
@@ -1396,31 +1501,64 @@ class PGJStore:
         new_wb = workbook_id if workbook_id is not None else cur["workbook_id"]
         new_pg = page if page is not None else cur["page"]
         new_force = force_unmarked if force_unmarked is not None else cur["force_unmarked"]
-        now = _utc_now()
+        target_teacher_id = cur["teacher_id"]
+        now = beijing_now_iso()
         with self._conn() as conn:
-            conn.execute(
-                "UPDATE capture_pages SET class_id=?, student_id=?, workbook_id=?, page=?, "
-                "force_unmarked=?, status='requeued', error_message='', updated_at=? "
-                "WHERE id=? AND teacher_id=?",
-                (new_cls, new_stu, new_wb, new_pg, 1 if new_force else 0, now, page_id, teacher_id),
-            )
-        return self.get_capture_page(page_id, teacher_id=teacher_id)
+            if new_cls:
+                cls_row = conn.execute("SELECT teacher_id FROM classes WHERE id = ?", (new_cls,)).fetchone()
+                if cls_row and cls_row["teacher_id"]:
+                    target_teacher_id = str(cls_row["teacher_id"])
+            if is_admin:
+                conn.execute(
+                    "UPDATE capture_pages SET teacher_id=?, class_id=?, student_id=?, workbook_id=?, page=?, "
+                    "force_unmarked=?, status='requeued', error_message='', updated_at=? "
+                    "WHERE id=?",
+                    (target_teacher_id, new_cls, new_stu, new_wb, new_pg, 1 if new_force else 0, now, page_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE capture_pages SET class_id=?, student_id=?, workbook_id=?, page=?, "
+                    "force_unmarked=?, status='requeued', error_message='', updated_at=? "
+                    "WHERE id=? AND teacher_id=?",
+                    (new_cls, new_stu, new_wb, new_pg, 1 if new_force else 0, now, page_id, teacher_id),
+                )
+        return self.get_capture_page(page_id, teacher_id=teacher_id, is_admin=is_admin)
 
-    def discard_capture_page(self, page_id: str, *, teacher_id: str) -> bool:
+    def discard_capture_page(self, page_id: str, *, teacher_id: str, is_admin: bool = False) -> bool:
         with self._conn() as conn:
-            cur = conn.execute(
-                "UPDATE capture_pages SET status='discarded', updated_at=? WHERE id=? AND teacher_id=?",
-                (_utc_now(), page_id, teacher_id),
-            )
+            if is_admin:
+                cur = conn.execute(
+                    "UPDATE capture_pages SET status='discarded', updated_at=? WHERE id=?",
+                    (beijing_now_iso(), page_id),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE capture_pages SET status='discarded', updated_at=? WHERE id=? AND teacher_id=?",
+                    (beijing_now_iso(), page_id, teacher_id),
+                )
             return cur.rowcount == 1
 
-    def requeue_awaiting_answer_key(self, workbook_id: str, page: int, *, teacher_id: str) -> int:
+    def requeue_awaiting_answer_key(
+        self,
+        workbook_id: str,
+        page: int,
+        *,
+        teacher_id: str,
+        is_admin: bool = False,
+    ) -> int:
         with self._conn() as conn:
-            cur = conn.execute(
-                "UPDATE capture_pages SET status='requeued', error_message='', updated_at=? "
-                "WHERE teacher_id=? AND workbook_id=? AND page=? AND status='awaiting_answer_key'",
-                (_utc_now(), teacher_id, workbook_id, int(page)),
-            )
+            if is_admin:
+                cur = conn.execute(
+                    "UPDATE capture_pages SET status='requeued', error_message='', updated_at=? "
+                    "WHERE workbook_id=? AND page=? AND status='awaiting_answer_key'",
+                    (beijing_now_iso(), workbook_id, int(page)),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE capture_pages SET status='requeued', error_message='', updated_at=? "
+                    "WHERE teacher_id=? AND workbook_id=? AND page=? AND status='awaiting_answer_key'",
+                    (beijing_now_iso(), teacher_id, workbook_id, int(page)),
+                )
             return cur.rowcount
 
     def claim_next_requeued_capture_page(self) -> dict[str, Any] | None:
@@ -1432,11 +1570,13 @@ class PGJStore:
                 return None
             cur = conn.execute(
                 "UPDATE capture_pages SET status = 'processing', updated_at = ? WHERE id = ? AND status = 'requeued'",
-                (_utc_now(), row["id"]),
+                (beijing_now_iso(), row["id"]),
             )
             if cur.rowcount != 1:
                 return None
         d = dict(row)
         d["has_blue_star"] = bool(d["has_blue_star"])
         d["force_unmarked"] = bool(d["force_unmarked"])
+        d["created_at"] = _bj_ts(d.get("created_at"))
+        d["updated_at"] = _bj_ts(d.get("updated_at"))
         return d

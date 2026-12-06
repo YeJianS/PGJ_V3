@@ -16,7 +16,7 @@ import json
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict
-from datetime import datetime, timezone
+from .time_utils import beijing_now_iso
 from pathlib import Path
 from typing import Any
 
@@ -495,7 +495,7 @@ def draft_answer_key_from_blank_page(
         "questions": questions,
         "rules": cleaned_rules,
         "draft_meta": {
-            "created_at": datetime.now(timezone.utc).isoformat(),
+            "created_at": beijing_now_iso(),
             "model": resp1.model,
             "prompt_version": DRAFTER_PROMPT_VERSION,
             "source_image": image_path.name,

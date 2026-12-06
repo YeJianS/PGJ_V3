@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
-from datetime import date
+from pgj.time_utils import beijing_today_iso
 from pathlib import Path
 from typing import Any
 
@@ -59,7 +59,7 @@ def migrate_holdout() -> dict[str, Any]:
     manifest_md = Path("data/MANIFEST.md")
     existing = manifest_md.read_text(encoding="utf-8") if manifest_md.is_file() else ""
     if "data/holdout/holdout-metadata.json" not in existing:
-        today = date.today().isoformat()
+        today = beijing_today_iso()
         extra = [
             "",
             "## 阶段 1 封存验收组登记",

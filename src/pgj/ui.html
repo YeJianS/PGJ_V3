@@ -482,6 +482,27 @@
   <script>
     const $ = (id) => document.getElementById(id);
     const esc = (s) => String(s ?? "").replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[m]));
+    const BJ_TIME_FMT = new Intl.DateTimeFormat("zh-CN", {
+      timeZone: "Asia/Shanghai",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+    const fmtBeijingTime = (iso) => {
+      if (!iso) return "";
+      const raw = String(iso).trim();
+      if (!raw) return "";
+      const hasTz = /(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(raw);
+      const d = new Date(hasTz ? raw : raw.replace(" ", "T") + "+08:00");
+      if (Number.isNaN(d.getTime())) return raw.slice(0, 19).replace("T", " ");
+      const parts = Object.fromEntries(BJ_TIME_FMT.formatToParts(d).map(p => [p.type, p.value]));
+      const hh = parts.hour === "24" ? "00" : parts.hour;
+      return `${parts.year}-${parts.month}-${parts.day} ${hh}:${parts.minute}:${parts.second}`;
+    };
 
     window.openPreviewModal = (url, title = "图片预览") => {
       if (!url) return;
@@ -1677,7 +1698,7 @@
                 <td><code>${esc(d.device_id)}</code> ${d.revoked ? `<span class="badge incorrect">已吊销</span>` : `<span class="badge correct">有效</span>`}</td>
                 <td>${(d.allowed_class_ids || [d.class_id]).map(cid => esc(clsNameMap[cid] || cid)).join("、")}</td>
                 <td>${d.upload_count || 0}</td>
-                <td class="muted">${d.last_seen_at ? esc(d.last_seen_at.slice(0, 19).replace("T", " ")) : "从未连接"}</td>
+                <td class="muted">${d.last_seen_at ? esc(fmtBeijingTime(d.last_seen_at)) : "从未连接"}</td>
                 <td style="white-space:nowrap;">${d.revoked ? "-" : `<button class="btn" style="padding:3px 8px;margin-right:4px;" onclick="editDeviceClasses('${esc(d.device_id)}')">改班级</button><button class="btn" style="padding:3px 8px;color:var(--red);" onclick="revokeDevice('${esc(d.device_id)}')">吊销</button>`}</td>
               </tr>
             `).join("")}

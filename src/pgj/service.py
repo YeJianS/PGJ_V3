@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import asdict
-from datetime import datetime, timezone
+from .time_utils import beijing_now_iso
 from pathlib import Path
 from typing import Any
 
@@ -320,7 +320,7 @@ def grade_submission(
         "submission_id": submission_id,
         "page": answer_key["page"],
         "workbook_id": answer_key.get("workbook_id", ""),
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": beijing_now_iso(),
         "frozen_inputs": {
             "photo_sha256": photo_sha256,
             "answer_key_sha256": ak_sha256,
