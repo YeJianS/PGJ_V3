@@ -642,6 +642,20 @@
     let currentAk = null;
     let currentCatalog = { knowledge: {}, competencies: {} };
     let currentUser = null;
+    function updateUserNav() {
+      const btn = $("pwd-btn");
+      if (!btn) return;
+      if (currentUser && currentUser.username) {
+        btn.textContent = `${currentUser.username} · 改密码`;
+        const dn = currentUser.display_name && currentUser.display_name !== currentUser.username
+          ? `${currentUser.display_name}（${currentUser.username}）`
+          : currentUser.username;
+        btn.title = `当前账号：${dn}，点击修改密码`;
+      } else {
+        btn.textContent = "改密码";
+        btn.title = "修改密码";
+      }
+    }
     let inboxFilter = "actionable";
     let inboxData = null;
 
@@ -2416,10 +2430,11 @@
           body: JSON.stringify({ username: $("u").value, password: $("p").value }),
         });
         currentUser = res.teacher || null;
+        updateUserNav();
         showTab("exceptions");
       } catch (e) { $("login-err").textContent = "登录失败，请检查账号密码"; }
     };
-    $("logout-btn").onclick = async () => { await api("/api/auth/logout", { method: "POST" }); currentUser = null; showLogin(); };
+    $("logout-btn").onclick = async () => { await api("/api/auth/logout", { method: "POST" }); currentUser = null; updateUserNav(); showLogin(); };
     document.querySelectorAll("#nav button[data-tab]").forEach(b => b.onclick = () => showTab(b.dataset.tab));
     $("ak-draft-btn").onclick = async () => {
       const page = $("ak-page").value, f = $("ak-file").files[0];
@@ -2447,7 +2462,7 @@
     $("ak-delete-page").onclick = () => deleteCurrentAk();
     $("ak-reassign-btn").onclick = () => reassignCurrentAk();
 
-    api("/api/auth/me").then(me => { currentUser = me.teacher || null; showTab("exceptions"); }).catch(() => showLogin());
+    api("/api/auth/me").then(me => { currentUser = me.teacher || null; updateUserNav(); showTab("exceptions"); }).catch(() => { currentUser = null; updateUserNav(); showLogin(); });
   </script>
 </body>
 </html>
