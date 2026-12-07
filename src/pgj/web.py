@@ -951,7 +951,7 @@ def create_app(
                         }
                     )
                     continue
-                ovs = store.get_overrides_map(sub["id"])
+                ovs = sub.get("overrides") or {}
                 pg = int(sub["page"])
                 tot_f = inc_f = unc_f = 0
                 w_qs: list[str] = []
