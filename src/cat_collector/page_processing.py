@@ -179,7 +179,14 @@ def split_at_spine(image, gray, ink, diagnostics):
     def flank(sign):
         return np.logical_or.reduce([ink[ys,cuts[ys]+sign*offset] for offset in range(gap,2*gap+1)])
     a,b=flank(-1),flank(1)
-    if max(a.mean(),b.mean())>.045 or np.any(a & b):
+    strong_spine = score[0] >= 10 and score[1] >= 55.0
+    if strong_spine:
+        # Full-height physical spine confirmed with dark top/bottom surround:
+        # allow printed margin checkboxes/shading on one side while still blocking
+        # dense content or strokes crossing both flanks.
+        if min(a.mean(),b.mean())>.08 or max(a.mean(),b.mean())>.35 or (a & b).mean()>.05:
+            raise UncertainGeometry('gutter_uncertain')
+    elif max(a.mean(),b.mean())>.045 or np.any(a & b):
         raise UncertainGeometry('gutter_uncertain')
     from PIL import ImageDraw
     mid=int(cuts[h//2])

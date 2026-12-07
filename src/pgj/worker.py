@@ -14,7 +14,7 @@ PRECHECK_SYSTEM_PROMPT = (
     "你是小学作业本页面预检助手。请快速观察这张作业照片，仅输出合法 JSON：\n"
     "{\n"
     "  \"page\": 印刷页码整数（如 45、54，无法看清填 null）,\n"
-    "  \"workbook_prefix\": 只读页面左下角或右下角印刷页码前的手写册名（如“练习”“精典”“经典”，铅笔或水笔所写都要仔细看）。无手写前缀填 null，有字但读不清填 \"?\"，勿据印刷内容猜册名,\n"
+    "  \"workbook_prefix\": 只读页面左下角或右下角印刷页码附近（左侧、上方或下方）的手写册名（如“练习”“精典”“经典”，铅笔或水笔所写都要仔细看）。无手写册名填 null，有字但读不清填 \"?\"，勿据印刷内容猜册名,\n"
     "  \"class_label\": 从页顶同一行“班级：301  学号：07”分别取值，此项只填班号。只有学号时填 null，写了班级但数字残缺或看不清填 \"?\"，勿把学号当班号,\n"
     "  \"student_number\": 页顶学号（示例中为 \"07\"），也可单独手写或盖章。没有填 null，读不清填 \"?\",\n"
     "  \"is_blank_unwritten\": 布尔值（若页面上学生几乎完全未动笔作答、为空白练习页，填 true，否则填 false）,\n"
@@ -35,7 +35,7 @@ def inspect_page_header(
     prefix_hint = ""
     if known_prefixes:
         tags = "、".join(f"“{t}”" for t in known_prefixes)
-        prefix_hint = f"本设备可选的手写作业本前缀有：{tags}（通常写在左下角或右下角印刷页码左侧，请仔细辨认浅色铅笔字；若页码旁确实无手写字则填 null）。"
+        prefix_hint = f"本设备可选的手写作业本前缀有：{tags}（通常写在左下角或右下角印刷页码左侧或上下附近，请仔细辨认浅色铅笔字；若页码旁确实无手写字则填 null）。"
     resp = client.call_json(
         system_prompt=PRECHECK_SYSTEM_PROMPT,
         user_text=(
