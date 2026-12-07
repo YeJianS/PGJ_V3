@@ -86,8 +86,9 @@
     .wb-slot input.wb-inline-input { min-width: 54px; max-width: 100%; padding: 2px 6px; margin: 0 2px; font-size: 15px; font-weight: 700; color: #0969da; border: 1.5px solid #54aeff; border-radius: 4px; text-align: center; background: #f0f8ff; font-family: inherit; box-sizing: border-box; }
     .wb-open { background: #fff; border: 1px solid #e6dec8; border-radius: 8px; padding: 10px 12px; margin: 0; box-sizing: border-box; transition: border-color 0.15s, box-shadow 0.15s; }
     .wb-orig-stage { position: relative; display: block; width: 100%; }
-    .wb-img-pin { position: absolute; transform: translate(-50%, -88%); background: rgba(9, 105, 218, 0.86); color: #fff; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 10px; font-weight: 700; line-height: 1.25; padding: 1px 4px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.9); box-shadow: 0 1px 4px rgba(0,0,0,0.25); cursor: pointer; z-index: 5; white-space: nowrap; user-select: none; transition: transform 0.12s, background 0.12s; }
+    .wb-img-pin { position: absolute; transform: translate(-50%, -88%); background: rgba(9, 105, 218, 0.86); color: #fff; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 10px; font-weight: 700; line-height: 1.25; padding: 1px 4px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.9); box-shadow: 0 1px 4px rgba(0,0,0,0.25); cursor: grab; z-index: 5; white-space: nowrap; user-select: none; touch-action: none; transition: transform 0.12s, background 0.12s; }
     .wb-img-pin:hover, .wb-img-pin.pin-active { background: #d97706; transform: translate(-50%, -95%) scale(1.22); z-index: 12; }
+    .wb-img-pin.pin-dragging { cursor: grabbing; background: #d97706; transform: translate(-50%, -95%) scale(1.25); z-index: 20; transition: none; box-shadow: 0 4px 12px rgba(217, 119, 6, 0.45); }
     .wb-subq-stem { font-size: 15px; font-weight: 600; color: #1f2328; line-height: 1.6; margin-bottom: 6px; font-family: "KaiTi", "STKaiti", "Songti SC", serif; }
     .wb-open .basis-lbl { font-size: 12px; color: var(--muted); margin-bottom: 4px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
     .wb-open textarea { width: 100%; min-height: 58px; margin-top: 2px; padding: 7px 9px; font-size: 13px; border: 1px solid var(--border); border-radius: 6px; font-family: inherit; color: #0550ae; background: #fafdff; }
@@ -930,6 +931,27 @@
     let showBlankPins = true;
     let anchorReqToken = 0;
 
+    let suppressBlankImgClickUntil = 0;
+
+    async function saveSlotAnchorPosition(fid, pt) {
+      if (!currentAk) return;
+      const wb = currentAk.workbook_id || selectedAkWorkbook;
+      const pg = currentAk.page;
+      $("wb-pin-status").textContent = `正在保存 ${fid} 位置...`;
+      try {
+        const res = await api(`/api/answer-keys/${pg}/slot-anchors?workbook_id=${encodeURIComponent(wb)}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ anchors: { [fid]: pt } }),
+        });
+        if (res && res.anchors) currentSlotAnchors = res.anchors;
+        const cnt = Object.keys(currentSlotAnchors).length;
+        $("wb-pin-status").textContent = `已保存 ${fid} 位置（共 ${cnt} 个作答位，拖动可微调）`;
+      } catch (_e) {
+        $("wb-pin-status").textContent = `保存 ${fid} 位置失败，请重试`;
+      }
+    }
+
     function renderBlankOverlayPins() {
       const wrap = document.getElementById("wb-orig-stage");
       if (!wrap) return;
@@ -943,13 +965,72 @@
         pin.style.left = `${(Number(pt[0]) / 10).toFixed(2)}%`;
         pin.style.top = `${(Number(pt[1]) / 10).toFixed(2)}%`;
         pin.textContent = fid;
-        pin.title = `点击定位到右侧 ${fid}`;
+        pin.title = `点击定位右侧 ${fid}，按住拖动可调整位置`;
         pin.onmouseenter = () => highlightFieldPair([fid], true);
-        pin.onmouseleave = () => highlightFieldPair([fid], false);
-        pin.onclick = (ev) => {
-          ev.stopPropagation();
-          focusRightField(fid);
+        pin.onmouseleave = () => {
+          if (!pin.classList.contains("pin-dragging")) highlightFieldPair([fid], false);
         };
+
+        let dragState = null;
+        pin.addEventListener("pointerdown", (ev) => {
+          if (ev.button !== 0 && ev.pointerType === "mouse") return;
+          ev.stopPropagation();
+          ev.preventDefault();
+          const rect = wrap.getBoundingClientRect();
+          if (!rect.width || !rect.height) return;
+          dragState = {
+            pointerId: ev.pointerId,
+            startX: ev.clientX,
+            startY: ev.clientY,
+            moved: false,
+            rect,
+            lastPt: [Number(pt[0]), Number(pt[1])],
+          };
+          pin.setPointerCapture(ev.pointerId);
+          highlightFieldPair([fid], true);
+        });
+
+        pin.addEventListener("pointermove", (ev) => {
+          if (!dragState || ev.pointerId !== dragState.pointerId) return;
+          const dx = ev.clientX - dragState.startX;
+          const dy = ev.clientY - dragState.startY;
+          if (!dragState.moved && Math.hypot(dx, dy) >= 4) {
+            dragState.moved = true;
+            pin.classList.add("pin-dragging");
+          }
+          if (!dragState.moved) return;
+          const relX = (ev.clientX - dragState.rect.left) / dragState.rect.width;
+          const relY = (ev.clientY - dragState.rect.top) / dragState.rect.height;
+          const nx = Math.max(5, Math.min(995, Math.round(relX * 1000)));
+          const ny = Math.max(5, Math.min(995, Math.round(relY * 1000)));
+          dragState.lastPt = [nx, ny];
+          pin.style.left = `${(nx / 10).toFixed(2)}%`;
+          pin.style.top = `${(ny / 10).toFixed(2)}%`;
+          currentSlotAnchors[fid] = [nx, ny];
+        });
+
+        const finishDrag = (ev, cancelled) => {
+          if (!dragState || ev.pointerId !== dragState.pointerId) return;
+          const st = dragState;
+          dragState = null;
+          pin.classList.remove("pin-dragging");
+          try { pin.releasePointerCapture(ev.pointerId); } catch (_e) {}
+          if (st.moved) {
+            suppressBlankImgClickUntil = Date.now() + 300;
+            highlightFieldPair([fid], false);
+            if (!cancelled) saveSlotAnchorPosition(fid, st.lastPt);
+          } else if (!cancelled) {
+            focusRightField(fid);
+          }
+        };
+
+        pin.addEventListener("pointerup", (ev) => {
+          ev.stopPropagation();
+          finishDrag(ev, false);
+        });
+        pin.addEventListener("pointercancel", (ev) => finishDrag(ev, true));
+        pin.onclick = (ev) => ev.stopPropagation();
+
         wrap.appendChild(pin);
       }
     }
@@ -997,7 +1078,7 @@
         if (reqId !== anchorReqToken) return;
         currentSlotAnchors = res.anchors || {};
         const cnt = Object.keys(currentSlotAnchors).length;
-        $("wb-pin-status").textContent = cnt ? `已标注 ${cnt} 个作答位（悬停或点击标号可左右对照）` : "";
+        $("wb-pin-status").textContent = cnt ? `已标注 ${cnt} 个作答位（点击左右对照，拖动可微调位置）` : "";
         renderBlankOverlayPins();
       } catch (_e) {
         if (reqId === anchorReqToken) $("wb-pin-status").textContent = "";
@@ -1015,7 +1096,7 @@
         $("wb-orig-link").href = currentBlankImageUrl;
         $("wb-orig-link").classList.remove("hidden");
         $("wb-relocate-pins").classList.remove("hidden");
-        $("wb-orig-img-box").innerHTML = `<div class="wb-orig-stage" id="wb-orig-stage"><img src="${currentBlankImageUrl}" alt="空白原页" onload="renderBlankOverlayPins()" onclick="openPreviewModal('${currentBlankImageUrl}','第 ${page} 页 · 空白原页')" title="点击放大（点空白处关闭）" /></div>`;
+        $("wb-orig-img-box").innerHTML = `<div class="wb-orig-stage" id="wb-orig-stage"><img src="${currentBlankImageUrl}" alt="空白原页" draggable="false" onload="renderBlankOverlayPins()" onclick="if (Date.now() < suppressBlankImgClickUntil) return; openPreviewModal('${currentBlankImageUrl}','第 ${page} 页 · 空白原页')" title="点击放大（点空白处关闭）" /></div>`;
         loadSlotAnchors(false);
       } else {
         $("wb-orig-link").classList.add("hidden");
@@ -2345,10 +2426,18 @@
       fd.append("page", page);
       fd.append("workbook_id", selectedAkWorkbook);
       fd.append("file", f);
-      await api("/api/answer-keys/draft", { method: "POST", body: fd });
-      await loadAnswerKeys();
-      await openAk(Number(page));
-      refreshQueueStatus(false);
+      try {
+        const res = await api("/api/answer-keys/draft", { method: "POST", body: fd });
+        await loadAnswerKeys();
+        await openAk(Number(page));
+        if (res && res.image_warning) {
+          $("ak-status").textContent += ` · 提示：${res.image_warning}`;
+        }
+        refreshQueueStatus(false);
+      } catch (e) {
+        $("ak-status").textContent = "";
+        alert(`上传底页失败：${e.message || e}`);
+      }
     };
     $("ak-save-draft").onclick = () => saveAk(false);
     $("ak-approve").onclick = () => saveAk(true);

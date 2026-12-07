@@ -22,6 +22,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
+from .drafter import _prepare_blank_image_bytes
 from .vlm import VLMClient
 
 LOCATOR_PROMPT_VERSION = "display-locator-v2"
@@ -328,7 +329,7 @@ def _clamp_point_1000(pt: Any) -> list[int] | None:
             y = int(round(float(pt[1])))
     except (TypeError, ValueError):
         return None
-    return [max(10, min(990, x)), max(10, min(990, y))]
+    return [max(5, min(995, x)), max(5, min(995, y))]
 
 
 def locate_blank_page_slots(
@@ -361,7 +362,7 @@ def locate_blank_page_slots(
     resp = client.call_json(
         system_prompt=BLANK_SLOT_LOCATOR_SYSTEM,
         user_text=user_text,
-        image_bytes=image_path.read_bytes(),
+        image_bytes=_prepare_blank_image_bytes(image_path),
         enable_thinking=False,
         temperature=0.0,
         max_tokens=2048,

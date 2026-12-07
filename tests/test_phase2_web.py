@@ -249,6 +249,110 @@ class Phase2WebTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/classes/c205/summary").status_code, 403)
         self.assertEqual(self.client.get("/api/submissions/sub-001/photo").status_code, 404)
 
+    def test_blank_image_upload_normalization_and_validation(self) -> None:
+        self.client.post("/api/auth/login", json={"username": "teacher1", "password": "pw1"})
+
+        # 1. Invalid bytes -> 422
+        bad = self.client.post(
+            "/api/answer-keys/draft",
+            data={"page": "61", "workbook_id": "WB-G2A-2025"},
+            files={"file": ("broken.jpg", b"not-an-image", "image/jpeg")},
+        )
+        self.assertEqual(bad.status_code, 422)
+
+        # 2. EXIF Orientation=6 (rotated 90 deg CW): stored pixels 1200x900 -> upright 900x1200
+        exif_img = Image.new("RGB", (1200, 900), (250, 250, 250))
+        exif = exif_img.getexif()
+        exif[0x0112] = 6  # Orientation: Rotate 90 CW
+        buf = io.BytesIO()
+        exif_img.save(buf, format="JPEG", exif=exif)
+        r_exif = self.client.post(
+            "/api/answer-keys/draft",
+            data={"page": "62", "workbook_id": "WB-G2A-2025"},
+            files={"file": ("phone.jpg", buf.getvalue(), "image/jpeg")},
+        )
+        self.assertEqual(r_exif.status_code, 200)
+        body_exif = r_exif.json()
+        self.assertEqual(body_exif["image_meta"]["width"], 900)
+        self.assertEqual(body_exif["image_meta"]["height"], 1200)
+        self.assertFalse(body_exif["image_meta"]["low_resolution"])
+        self.assertNotIn("image_warning", body_exif)
+
+        img_resp = self.client.get("/api/answer-keys/62/blank-image?workbook_id=WB-G2A-2025")
+        self.assertEqual(img_resp.status_code, 200)
+        with Image.open(io.BytesIO(img_resp.content)) as saved:
+            self.assertEqual(saved.format, "JPEG")
+            self.assertEqual(saved.size, (900, 1200))
+
+        # 3. Transparent low-res PNG -> white-background JPEG + low_resolution warning
+        rgba = Image.new("RGBA", (400, 300), (0, 0, 0, 0))
+        png_buf = io.BytesIO()
+        rgba.save(png_buf, format="PNG")
+        r_png = self.client.post(
+            "/api/answer-keys/draft",
+            data={"page": "63", "workbook_id": "WB-G2A-2025"},
+            files={"file": ("screen.png", png_buf.getvalue(), "image/png")},
+        )
+        self.assertEqual(r_png.status_code, 200)
+        body_png = r_png.json()
+        self.assertTrue(body_png["image_meta"]["low_resolution"])
+        self.assertIn("image_warning", body_png)
+
+        png_saved_resp = self.client.get("/api/answer-keys/63/blank-image?workbook_id=WB-G2A-2025")
+        with Image.open(io.BytesIO(png_saved_resp.content)) as saved_png:
+            self.assertEqual(saved_png.format, "JPEG")
+            # Transparent pixels composited onto white (near 255,255,255)
+            r_px, g_px, b_px = saved_png.getpixel((10, 10))
+            self.assertGreaterEqual(min(r_px, g_px, b_px), 250)
+
+    def test_slot_anchors_manual_drag_save_and_reload(self) -> None:
+        self.client.post("/api/auth/login", json={"username": "teacher1", "password": "pw1"})
+        blank_sha, _ = self.store.store_photo_bytes(_make_jpeg_bytes(800, 1000))
+        ak = {
+            "schema": SCHEMA_VERSION,
+            "workbook_id": "WB-G2A-2025",
+            "page": 55,
+            "status": "draft",
+            "blank_photo_sha256": blank_sha,
+            "questions": [
+                {
+                    "question_id": "q1",
+                    "title": "1. 口算",
+                    "fields": [
+                        {"field_id": "q1_f1", "prompt_label": "1+1="},
+                        {"field_id": "q1_f2", "prompt_label": "2+2="},
+                    ],
+                }
+            ],
+            "rules": [
+                {"rule_id": "r1", "field_ids": ["q1_f1"], "kind": "integer", "expected": 2},
+                {"rule_id": "r2", "field_ids": ["q1_f2"], "kind": "integer", "expected": 4},
+            ],
+        }
+        self.store.save_answer_key(ak)
+
+        # Save dragged q1_f1 (plus invalid fid and out-of-bounds values)
+        put1 = self.client.put(
+            "/api/answer-keys/55/slot-anchors?workbook_id=WB-G2A-2025",
+            json={"anchors": {"q1_f1": [321.4, 654.6], "unknown_f": [100, 100]}},
+        )
+        self.assertEqual(put1.status_code, 200)
+        self.assertEqual(put1.json()["anchors"], {"q1_f1": [321, 655]})
+
+        # Save q1_f2 with clamping, ensuring q1_f1 is preserved
+        put2 = self.client.put(
+            "/api/answer-keys/55/slot-anchors?workbook_id=WB-G2A-2025",
+            json={"anchors": {"q1_f2": [-20, 1200]}},
+        )
+        self.assertEqual(put2.status_code, 200)
+        self.assertEqual(put2.json()["anchors"], {"q1_f1": [321, 655], "q1_f2": [5, 995]})
+
+        # GET returns cached manually adjusted coordinates directly
+        got = self.client.get("/api/answer-keys/55/slot-anchors?workbook_id=WB-G2A-2025")
+        self.assertEqual(got.status_code, 200)
+        self.assertTrue(got.json()["cached"])
+        self.assertEqual(got.json()["anchors"], {"q1_f1": [321, 655], "q1_f2": [5, 995]})
+
 
 if __name__ == "__main__":
     unittest.main()

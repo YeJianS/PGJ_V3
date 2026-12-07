@@ -23,7 +23,11 @@ from .answer_key import (
     render_teacher_review_markdown,
     validate_answer_key,
 )
-from .drafter import draft_answer_key_from_blank_page, materialize_question_figures
+from .drafter import (
+    draft_answer_key_from_blank_page,
+    materialize_question_figures,
+    normalize_blank_image_bytes,
+)
 from .collector_feedback import grade_summary, question_numbers, student_verdicts
 from .service import build_exception_list
 from .storage import PGJStore, UNASSIGNED_WORKBOOK_ID
@@ -88,6 +92,10 @@ class BatchOverrideBody(BaseModel):
 class AnswerKeyApproveBody(BaseModel):
     answer_key: dict[str, Any]
     approve: bool = False
+
+
+class SlotAnchorsUpdateBody(BaseModel):
+    anchors: dict[str, list[float]]
 
 
 class ReassignAnswerKeyBody(BaseModel):
@@ -974,6 +982,33 @@ def create_app(
             raise HTTPException(status_code=404, detail="空白原页图文件缺失")
         return Response(p.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
+    def _slot_anchors_context(
+        workbook_id: str, page: int
+    ) -> tuple[dict[str, Any], str | None, Path | None, list[str], Path | None]:
+        ak = store.get_answer_key(workbook_id, page)
+        if not ak:
+            raise HTTPException(status_code=404, detail="答案表不存在")
+        blank_sha = ak.get("blank_photo_sha256") or ak.get("draft_meta", {}).get("source_sha256")
+        if not blank_sha:
+            return ak, None, None, [], None
+        p = store.photo_path(str(blank_sha))
+        if not p.is_file():
+            return ak, str(blank_sha), None, [], None
+        all_fids = [
+            str(f.get("field_id", ""))
+            for q in ak.get("questions", [])
+            for f in q.get("fields", [])
+            if f.get("field_id")
+        ]
+        if not all_fids:
+            return ak, str(blank_sha), p, [], None
+        fids_sig = hashlib.sha256(",".join(all_fids).encode("utf-8")).hexdigest()[:10]
+        safe_wb = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in workbook_id)
+        cache_dir = store.data_dir / "highlights"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cache_file = cache_dir / f"ak_anchors_{safe_wb}_p{page}_{str(blank_sha)[:12]}_{fids_sig}.json"
+        return ak, str(blank_sha), p, all_fids, cache_file
+
     @app.get("/api/answer-keys/{page}/slot-anchors")
     def get_answer_key_slot_anchors(
         page: int,
@@ -982,30 +1017,11 @@ def create_app(
         refresh: bool = False,
     ) -> dict[str, Any]:
         require_teacher(request)
-        ak = store.get_answer_key(workbook_id, page)
-        if not ak:
-            raise HTTPException(status_code=404, detail="答案表不存在")
-        blank_sha = ak.get("blank_photo_sha256") or ak.get("draft_meta", {}).get("source_sha256")
-        if not blank_sha:
+        ak, _blank_sha, p, all_fids, cache_file = _slot_anchors_context(workbook_id, page)
+        if p is None:
             return {"anchors": {}, "has_blank": False}
-        p = store.photo_path(str(blank_sha))
-        if not p.is_file():
-            return {"anchors": {}, "has_blank": False}
-
-        all_fids = [
-            str(f.get("field_id", ""))
-            for q in ak.get("questions", [])
-            for f in q.get("fields", [])
-            if f.get("field_id")
-        ]
-        if not all_fids:
+        if not all_fids or cache_file is None:
             return {"anchors": {}, "has_blank": True}
-
-        fids_sig = hashlib.sha256(",".join(all_fids).encode("utf-8")).hexdigest()[:10]
-        safe_wb = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in workbook_id)
-        cache_dir = store.data_dir / "highlights"
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        cache_file = cache_dir / f"ak_anchors_{safe_wb}_p{page}_{str(blank_sha)[:12]}_{fids_sig}.json"
 
         if not refresh and cache_file.is_file():
             try:
@@ -1018,13 +1034,59 @@ def create_app(
         try:
             anchors, _ = locate_blank_page_slots(get_vlm(), p, ak)
             if anchors:
-                cache_file.write_text(
-                    json.dumps({"anchors": anchors}, ensure_ascii=False),
-                    encoding="utf-8",
-                )
+                tmp = cache_file.with_suffix(".tmp")
+                tmp.write_text(json.dumps({"anchors": anchors}, ensure_ascii=False), encoding="utf-8")
+                tmp.replace(cache_file)
             return {"anchors": anchors, "has_blank": True, "cached": False}
         except Exception as exc:
             return {"anchors": {}, "has_blank": True, "error": str(exc)}
+
+    @app.put("/api/answer-keys/{page}/slot-anchors")
+    def update_answer_key_slot_anchors(
+        page: int,
+        body: SlotAnchorsUpdateBody,
+        request: Request,
+        workbook_id: str = "WB-G2A-2025",
+    ) -> dict[str, Any]:
+        require_teacher(request)
+        _ak, _blank_sha, p, all_fids, cache_file = _slot_anchors_context(workbook_id, page)
+        if p is None:
+            raise HTTPException(status_code=404, detail="未关联空白原页图")
+        if not all_fids or cache_file is None:
+            return {"anchors": {}, "has_blank": True, "saved": False}
+
+        valid_set = set(all_fids)
+        merged: dict[str, list[int]] = {}
+        if cache_file.is_file():
+            try:
+                existing = json.loads(cache_file.read_text(encoding="utf-8"))
+                if isinstance(existing.get("anchors"), dict):
+                    for k, v in existing["anchors"].items():
+                        if k in valid_set and isinstance(v, (list, tuple)) and len(v) >= 2:
+                            merged[k] = [
+                                max(5, min(995, int(round(float(v[0]))))),
+                                max(5, min(995, int(round(float(v[1]))))),
+                            ]
+            except Exception:
+                pass
+
+        for fid, pt in body.anchors.items():
+            if fid not in valid_set or not isinstance(pt, (list, tuple)) or len(pt) < 2:
+                continue
+            try:
+                x = max(5, min(995, int(round(float(pt[0])))))
+                y = max(5, min(995, int(round(float(pt[1])))))
+            except (TypeError, ValueError):
+                continue
+            merged[fid] = [x, y]
+
+        tmp = cache_file.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps({"anchors": merged, "manual_edited": True}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        tmp.replace(cache_file)
+        return {"anchors": merged, "has_blank": True, "saved": True}
 
     @app.get("/api/answer-keys/figures/{figure_sha}.jpg")
     def get_answer_key_figure(figure_sha: str, request: Request) -> Response:
@@ -1075,10 +1137,23 @@ def create_app(
         raw = await file.read()
         if not raw:
             raise HTTPException(status_code=422, detail="上传文件为空")
-        blank_sha, saved_path = store.store_photo_bytes(raw)
-        return _save_blank_placeholder_and_enqueue_draft(
+        if len(raw) > 25 * 1024 * 1024:
+            raise HTTPException(status_code=422, detail="图片文件过大（上限 25MB），请压缩后重试")
+        try:
+            norm_bytes, img_meta = normalize_blank_image_bytes(raw)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        blank_sha, saved_path = store.store_photo_bytes(norm_bytes)
+        res = _save_blank_placeholder_and_enqueue_draft(
             workbook_id, int(page), str(blank_sha), saved_path, auto_draft=True
         )
+        res["image_meta"] = img_meta
+        if img_meta.get("low_resolution"):
+            res["image_warning"] = (
+                f"上传图片分辨率偏低（{img_meta['original_width']}×{img_meta['original_height']}），"
+                "可能影响小字或插图识别，建议使用清晰原图"
+            )
+        return res
 
     @app.put("/api/answer-keys/{page}")
     def update_or_approve_answer_key(

@@ -20,7 +20,7 @@ from .time_utils import beijing_now_iso
 from pathlib import Path
 from typing import Any
 
-from PIL import Image
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .answer_key import SCHEMA_VERSION, CurriculumCatalog, is_grade_two, validate_answer_key
 from .vlm import CallUsage, VLMClient
@@ -96,20 +96,86 @@ def _clamp_figure_box(box: Any) -> list[int] | None:
     return [x0, y0, x1, y1]
 
 
+def _open_oriented_rgb(image_path: Path) -> Image.Image:
+    """Open an image file, apply EXIF orientation, and composite transparency onto white."""
+    with Image.open(image_path) as raw_img:
+        img = ImageOps.exif_transpose(raw_img)
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            rgba = img.convert("RGBA")
+            bg = Image.new("RGB", rgba.size, (255, 255, 255))
+            bg.paste(rgba, mask=rgba.getchannel("A"))
+            return bg
+        return img.convert("RGB")
+
+
+def normalize_blank_image_bytes(
+    raw: bytes,
+    *,
+    max_dim: int = 2400,
+    quality: int = 92,
+    low_res_short_edge: int = 800,
+) -> tuple[bytes, dict[str, Any]]:
+    """Validate and normalize a teacher-uploaded blank page image to upright standard JPEG.
+
+    - Applies EXIF orientation so phone photos match browser display and VLM coordinates.
+    - Composites transparent PNG/WebP onto a white background.
+    - Caps the longest edge to max_dim while preserving aspect ratio.
+    - Flags low-resolution uploads so UI can show a non-blocking warning.
+    """
+    if not raw:
+        raise ValueError("上传文件为空")
+    try:
+        with Image.open(io.BytesIO(raw)) as raw_img:
+            img = ImageOps.exif_transpose(raw_img)
+            orig_w, orig_h = img.size
+            if orig_w < 16 or orig_h < 16:
+                raise ValueError("图片尺寸过小，无法作为底页使用")
+            if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                rgba = img.convert("RGBA")
+                rgb = Image.new("RGB", rgba.size, (255, 255, 255))
+                rgb.paste(rgba, mask=rgba.getchannel("A"))
+            else:
+                rgb = img.convert("RGB")
+    except ValueError:
+        raise
+    except (UnidentifiedImageError, OSError) as exc:
+        raise ValueError("无法解析上传的图片，请上传 JPG、PNG 或 WebP 格式的清晰图片") from exc
+
+    w, h = rgb.size
+    resized = False
+    if max(w, h) > max_dim:
+        scale = max_dim / max(w, h)
+        rgb = rgb.resize((max(1, int(round(w * scale))), max(1, int(round(h * scale)))), Image.Resampling.LANCZOS)
+        w, h = rgb.size
+        resized = True
+
+    buf = io.BytesIO()
+    rgb.save(buf, format="JPEG", quality=quality, optimize=True)
+    low_res = min(orig_w, orig_h) < low_res_short_edge
+    meta = {
+        "original_width": orig_w,
+        "original_height": orig_h,
+        "width": w,
+        "height": h,
+        "resized": resized,
+        "low_resolution": low_res,
+    }
+    return buf.getvalue(), meta
+
+
 def _crop_box_jpeg(image_path: Path, box_1000: list[int], pad_ratio: float = 0.03) -> bytes:
     """Crop a 0..1000 normalized box from image_path as JPEG bytes."""
-    with Image.open(image_path) as img:
-        rgb = img.convert("RGB")
-        w, h = rgb.size
-        x0, y0, x1, y1 = box_1000
-        px0 = max(0, int((x0 / 1000.0 - pad_ratio) * w))
-        py0 = max(0, int((y0 / 1000.0 - pad_ratio) * h))
-        px1 = min(w, int((x1 / 1000.0 + pad_ratio) * w))
-        py1 = min(h, int((y1 / 1000.0 + pad_ratio) * h))
-        cropped = rgb.crop((px0, py0, px1, py1))
-        buf = io.BytesIO()
-        cropped.save(buf, format="JPEG", quality=92)
-        return buf.getvalue()
+    rgb = _open_oriented_rgb(image_path)
+    w, h = rgb.size
+    x0, y0, x1, y1 = box_1000
+    px0 = max(0, int((x0 / 1000.0 - pad_ratio) * w))
+    py0 = max(0, int((y0 / 1000.0 - pad_ratio) * h))
+    px1 = min(w, int((x1 / 1000.0 + pad_ratio) * w))
+    py1 = min(h, int((y1 / 1000.0 + pad_ratio) * h))
+    cropped = rgb.crop((px0, py0, px1, py1))
+    buf = io.BytesIO()
+    cropped.save(buf, format="JPEG", quality=92)
+    return buf.getvalue()
 
 
 def materialize_question_figures(
@@ -127,42 +193,40 @@ def materialize_question_figures(
     if not blank_image_path.is_file():
         return 0
     count = 0
-    with Image.open(blank_image_path) as img:
-        rgb = img.convert("RGB")
-        w, h = rgb.size
-        for q in answer_key.get("questions", []):
-            raw_box = q.pop("figure_box", None)
-            box = _clamp_figure_box(raw_box)
-            if box is None:
-                continue
-            x0, y0, x1, y1 = box
-            px0 = max(0, int((x0 / 1000.0 - pad_ratio) * w))
-            py0 = max(0, int((y0 / 1000.0 - pad_ratio) * h))
-            px1 = min(w, int((x1 / 1000.0 + pad_ratio) * w))
-            py1 = min(h, int((y1 / 1000.0 + pad_ratio) * h))
-            if px1 - px0 < 16 or py1 - py0 < 16:
-                continue
-            cropped = rgb.crop((px0, py0, px1, py1))
-            buf = io.BytesIO()
-            cropped.save(buf, format="JPEG", quality=92)
-            fig_sha, _ = store.store_photo_bytes(buf.getvalue())
-            q["figure_sha256"] = fig_sha
-            q["figure_url"] = f"/api/answer-keys/figures/{fig_sha}.jpg"
-            count += 1
+    rgb = _open_oriented_rgb(blank_image_path)
+    w, h = rgb.size
+    for q in answer_key.get("questions", []):
+        raw_box = q.pop("figure_box", None)
+        box = _clamp_figure_box(raw_box)
+        if box is None:
+            continue
+        x0, y0, x1, y1 = box
+        px0 = max(0, int((x0 / 1000.0 - pad_ratio) * w))
+        py0 = max(0, int((y0 / 1000.0 - pad_ratio) * h))
+        px1 = min(w, int((x1 / 1000.0 + pad_ratio) * w))
+        py1 = min(h, int((y1 / 1000.0 + pad_ratio) * h))
+        if px1 - px0 < 16 or py1 - py0 < 16:
+            continue
+        cropped = rgb.crop((px0, py0, px1, py1))
+        buf = io.BytesIO()
+        cropped.save(buf, format="JPEG", quality=92)
+        fig_sha, _ = store.store_photo_bytes(buf.getvalue())
+        q["figure_sha256"] = fig_sha
+        q["figure_url"] = f"/api/answer-keys/figures/{fig_sha}.jpg"
+        count += 1
     return count
 
 
 def _prepare_blank_image_bytes(image_path: Path, max_dim: int = 2000) -> bytes:
-    """Convert blank scan (often large PNG) to high-quality JPEG capped at max_dim for API upload."""
-    with Image.open(image_path) as img:
-        rgb = img.convert("RGB")
-        w, h = rgb.size
-        if max(w, h) > max_dim:
-            scale = max_dim / max(w, h)
-            rgb = rgb.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
-        buf = io.BytesIO()
-        rgb.save(buf, format="JPEG", quality=90)
-        return buf.getvalue()
+    """Convert blank scan (often large PNG) to high-quality upright JPEG capped at max_dim for API upload."""
+    rgb = _open_oriented_rgb(image_path)
+    w, h = rgb.size
+    if max(w, h) > max_dim:
+        scale = max_dim / max(w, h)
+        rgb = rgb.resize((max(1, int(round(w * scale))), max(1, int(round(h * scale)))), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    rgb.save(buf, format="JPEG", quality=90)
+    return buf.getvalue()
 
 
 _SAFE_EXPR_RE = re.compile(r"^[\d+\-*/()\s]+$")
