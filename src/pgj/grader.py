@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .answer_key import default_ordered_factors
-from .canonical import normalize_choice_answer, parse_integer_answer, spelling
+from .canonical import matches_with_pinyin, normalize_choice_answer, parse_integer_answer, spelling
 
 GRADE_TWO_CONVENTIONS = (
     "小学二年级数学作业判分惯例（以下惯例优先级高于 scoring_basis 中的过严字样）：\n"
@@ -47,6 +47,9 @@ def grade_deterministic(
         rule_id = rule["rule_id"]
         kind = rule["kind"]
         fids = rule["field_ids"]
+
+        if kind == "skip":
+            continue
 
         if kind == "integer":
             assert len(fids) == 1, f"Expected single field_id for integer rule {rule_id}"
@@ -158,6 +161,16 @@ def grade_deterministic(
                         kind=kind,
                         verdict="correct",
                         reason="choice_match",
+                        source="deterministic",
+                        canonical_value=text,
+                    )
+                elif any(matches_with_pinyin(text, str(a)) for a in rule.get("accepted", []) if str(a).strip()):
+                    judgments[fid] = FieldJudgment(
+                        field_id=fid,
+                        rule_id=rule_id,
+                        kind=kind,
+                        verdict="correct",
+                        reason="choice_pinyin_match",
                         source="deterministic",
                         canonical_value=text,
                     )

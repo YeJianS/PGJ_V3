@@ -95,13 +95,16 @@ def transcribe_page(
         temperature=0.0,
         max_tokens=4096,
     )
-    expected_fids = {f["field_id"] for q in answer_key["questions"] for f in q["fields"]}
+    skip_fids = {fid for r in answer_key["rules"] if r.get("kind") == "skip" for fid in r["field_ids"]}
+    expected_fids = {f["field_id"] for q in answer_key["questions"] for f in q["fields"] if f["field_id"] not in skip_fids}
     raw_fields = _extract_fields_dict(resp.parsed_json, expected_fids)
 
     transcriptions: dict[str, dict[str, Any]] = {}
     for q in answer_key["questions"]:
         for f in q["fields"]:
             fid = f["field_id"]
+            if fid in skip_fids:
+                continue
             raw = raw_fields.get(fid, {})
             if not isinstance(raw, dict):
                 raw = {"status": "unclear", "literal": str(raw)}
@@ -193,6 +196,7 @@ def grade_submission(
     image_path: Path,
     answer_key: dict[str, Any],
     enable_local_reread: bool = False,
+    enable_blank_reread: bool = False,
     enable_thinking: bool = False,
     grader_client: VLMClient | None = None,
 ) -> dict[str, Any]:
@@ -282,6 +286,69 @@ def grade_submission(
             for fid, jd in det2.items():
                 if jd.kind in ("integer", "choice"):
                     final_judgments[fid] = jd
+
+    # 3b. Targeted reread for blank/unclear short slots (catches missed handwriting inside diagram boxes)
+    if enable_blank_reread:
+        rule_by_fid_tmp = {fid: r for r in answer_key["rules"] for fid in r["field_ids"]}
+        field_meta_by_id = {
+            f["field_id"]: (q.get("title", ""), f.get("prompt_label", ""))
+            for q in answer_key["questions"]
+            for f in q["fields"]
+        }
+        blank_targets: list[str] = []
+        for fid, jd in final_judgments.items():
+            if jd.kind not in ("integer", "choice"):
+                continue
+            rule = rule_by_fid_tmp.get(fid, {})
+            if jd.kind == "choice" and not [a for a in rule.get("accepted", []) if str(a).strip()]:
+                continue
+            if final_trs.get(fid, {}).get("status") in ("blank", "unclear"):
+                blank_targets.append(fid)
+
+        if 1 <= len(blank_targets) <= 8:
+            lines = [
+                f"第 {answer_key['page']} 页中有以下 {len(blank_targets)} 个空号在初读时被判为空白或看不清，"
+                "请专门仔细检查这些空在图中的实际位置（特别是插图、小动物圆盘四周、方框、表格内的浅色铅笔手写字），"
+                "仅原样转写真实手写笔迹；若确实未写则仍填 blank，绝不猜测或替学生算答案："
+            ]
+            for fid in blank_targets:
+                qtitle, plbl = field_meta_by_id.get(fid, ("", ""))
+                desc = f"{plbl}" if plbl else qtitle[:40]
+                lines.append(f"- {fid}：{desc}")
+            reread_resp = client.call_json(
+                system_prompt=LOCAL_REREAD_SYSTEM,
+                user_text="\n".join(lines),
+                image_bytes=image_path.read_bytes(),
+                enable_thinking=enable_thinking,
+                temperature=0.0,
+                max_tokens=1024,
+            )
+            reread_fields = _extract_fields_dict(reread_resp.parsed_json, set(blank_targets))
+            reread_calls.append(
+                {
+                    "question_id": "blank_reread",
+                    "target_fields": blank_targets,
+                    "prompt_version": LOCAL_REREAD_PROMPT_VERSION,
+                    "model": reread_resp.model,
+                    "input_sha256": reread_resp.input_sha256,
+                    "usage": asdict(reread_resp.usage),
+                    "fields": reread_fields,
+                }
+            )
+            changed_blank = False
+            for fid in blank_targets:
+                lf = reread_fields.get(fid)
+                if isinstance(lf, dict):
+                    st = str(lf.get("status", "unclear"))
+                    lit = str(lf.get("literal", "")).strip()
+                    if st == "written" and lit:
+                        final_trs[fid] = {"status": "written", "literal": lit}
+                        changed_blank = True
+            if changed_blank:
+                det_b, _ = grade_deterministic(answer_key, final_trs)
+                for fid in blank_targets:
+                    if fid in det_b:
+                        final_judgments[fid] = det_b[fid]
 
     # 4. Structured per-field records (ready for Phase 3 analytics from day 1)
     rule_by_fid = {fid: r for r in answer_key["rules"] for fid in r["field_ids"]}

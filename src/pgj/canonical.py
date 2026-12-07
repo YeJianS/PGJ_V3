@@ -6,6 +6,8 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from pypinyin import Style, pinyin as _pypinyin
+
 _CHINESE_DIGITS = {
     "零": 0,
     "〇": 0,
@@ -164,3 +166,79 @@ def normalize_choice_answer(status: str, literal: str) -> tuple[str, str]:
     if not cleaned:
         return "blank", ""
     return "text", cleaned
+
+
+_CJK_RE = re.compile(r"[\u3400-\u9fff]")
+_LATIN_RE = re.compile(r"[a-zA-Z\u00c0-\u024f\u1e00-\u1eff]")
+_PAREN_STRIP_RE = re.compile(r"[()（）]")
+
+
+def _strip_pinyin_tones(text: str) -> str:
+    """Convert accented pinyin vowels (e.g. ǎ, ē, ǖ) to plain ASCII lowercase."""
+    out: list[str] = []
+    for ch in text:
+        if ch in "üǖǘǚǜÜǕǗǙǛ":
+            out.append("v")
+            continue
+        decomp = unicodedata.normalize("NFKD", ch)
+        base = "".join(c for c in decomp if unicodedata.category(c) != "Mn")
+        out.append(base.lower() if base.isascii() else base)
+    return "".join(out)
+
+
+def _hanzi_pinyin_variants(ch: str) -> set[str]:
+    """Return normalized toneless pinyin variants for a single CJK character."""
+    raw = _pypinyin(ch, style=Style.NORMAL, heteronym=True, errors="ignore")
+    variants: set[str] = set()
+    if raw and raw[0]:
+        for py in raw[0]:
+            norm = _strip_pinyin_tones(py)
+            if norm:
+                variants.add(norm)
+                if "v" in norm:
+                    variants.add(norm.replace("v", "u"))
+    return variants
+
+
+def matches_with_pinyin(student_text: str, expected_text: str) -> bool:
+    """Match primary-school Chinese answers allowing pinyin substitution for unknown Hanzi.
+
+    Strict safety guarantees:
+    - Any Hanzi actually written by the student must match the exact expected Hanzi
+      (wrong homophone Hanzi like '瞬时针' for '顺时针' is rejected).
+    - Pinyin matching only activates when expected contains CJK and student contains
+      Latin/pinyin letters (never affects pure letter/digit choices like 'A' vs 'D').
+    - Also tolerates stray parentheses (e.g. '(科技)城' -> '科技城') when expected has none.
+    """
+    exp = spelling(expected_text)
+    stu = spelling(student_text)
+    if not exp or not stu:
+        return False
+    if not _PAREN_STRIP_RE.search(exp):
+        stu = _PAREN_STRIP_RE.sub("", stu)
+    if stu == exp:
+        return True
+    if not (_CJK_RE.search(exp) and _LATIN_RE.search(stu)):
+        return False
+
+    stu_norm = re.sub(r"[^a-z\u3400-\u9fff0-9]", "", _strip_pinyin_tones(stu))
+    if not stu_norm:
+        return False
+
+    # DP over expected characters: each expected CJK char matches either itself or its pinyin
+    reachable: set[int] = {0}
+    n = len(stu_norm)
+    for ch in exp:
+        if _CJK_RE.fullmatch(ch):
+            tokens = {ch} | _hanzi_pinyin_variants(ch)
+        else:
+            tokens = {_strip_pinyin_tones(ch)}
+        nxt: set[int] = set()
+        for pos in reachable:
+            for tok in tokens:
+                if tok and stu_norm.startswith(tok, pos):
+                    nxt.add(pos + len(tok))
+        if not nxt:
+            return False
+        reachable = nxt
+    return n in reachable

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import unittest
 
-from pgj.canonical import normalize_text, parse_chinese_integer, parse_integer_answer
+from pgj.answer_key import SCHEMA_VERSION, build_transcription_checklist, validate_answer_key
+from pgj.canonical import matches_with_pinyin, normalize_text, parse_chinese_integer, parse_integer_answer
 from pgj.evaluator import evaluate_field, summarize_metrics
 from pgj.grader import grade_deterministic
 
@@ -106,6 +107,69 @@ class CanonicalAndGraderTests(unittest.TestCase):
         self.assertEqual(summary["decision_rate"]["denominator"], 2)
         self.assertEqual(summary["confirmed_error_rate"]["numerator"], 1)
         self.assertEqual(summary["guards_failed"], ["P45-R03:q2-f7"])
+
+    def test_pinyin_choice_matching_and_skip_rules(self) -> None:
+        # Positive pinyin & stray parenthesis cases from real Grade-2 homework
+        self.assertTrue(matches_with_pinyin("shun时针", "顺时针"))
+        self.assertTrue(matches_with_pinyin("kē jì chéng", "科技城"))
+        self.assertTrue(matches_with_pinyin("图书guǎn", "图书馆"))
+        self.assertTrue(matches_with_pinyin("(科技)城", "科技城"))
+        self.assertTrue(matches_with_pinyin("lǜ色", "绿色"))
+        self.assertTrue(matches_with_pinyin("lv色", "绿色"))
+        # Negative safety cases: wrong Hanzi or wrong choice MUST stay rejected
+        self.assertFalse(matches_with_pinyin("瞬时针", "顺时针"))
+        self.assertFalse(matches_with_pinyin("少馆", "少年宫"))
+        self.assertFalse(matches_with_pinyin("逆时针", "顺时针"))
+        self.assertFalse(matches_with_pinyin("A", "D"))
+        self.assertFalse(matches_with_pinyin("东", "西"))
+
+        ak = {
+            "schema": SCHEMA_VERSION,
+            "page": 14,
+            "status": "teacher_approved",
+            "questions": [
+                {
+                    "question_id": "q11",
+                    "title": "填空",
+                    "fields": [
+                        {"field_id": "q11_f1", "prompt_label": "科技城", "slot_kind": "choice"},
+                        {"field_id": "q11_f2", "prompt_label": "图书馆", "slot_kind": "choice"},
+                        {"field_id": "q11_f3", "prompt_label": "少年宫", "slot_kind": "choice"},
+                    ],
+                },
+                {
+                    "question_id": "q12",
+                    "title": "画图",
+                    "fields": [
+                        {"field_id": "q12_f1", "prompt_label": "标出⊙", "slot_kind": "skip"},
+                    ],
+                },
+            ],
+            "rules": [
+                {"rule_id": "r1", "field_ids": ["q11_f1"], "kind": "choice", "accepted": ["科技城"]},
+                {"rule_id": "r2", "field_ids": ["q11_f2"], "kind": "choice", "accepted": ["图书馆"]},
+                {"rule_id": "r3", "field_ids": ["q11_f3"], "kind": "choice", "accepted": ["少年宫"]},
+                {"rule_id": "r4", "field_ids": ["q12_f1"], "kind": "skip", "basis": "作图题暂不批改"},
+            ],
+        }
+        self.assertEqual(validate_answer_key(ak), [])
+        checklist = build_transcription_checklist(ak)
+        self.assertIn("q11_f1", checklist)
+        self.assertNotIn("q12_f1", checklist)
+
+        judgments, pending = grade_deterministic(
+            ak,
+            {
+                "q11_f1": {"status": "written", "literal": "kē jì chéng"},
+                "q11_f2": {"status": "written", "literal": "图书guǎn"},
+                "q11_f3": {"status": "written", "literal": "少馆"},
+            },
+        )
+        self.assertEqual(pending, [])
+        self.assertEqual(judgments["q11_f1"].verdict, "correct")
+        self.assertEqual(judgments["q11_f2"].verdict, "correct")
+        self.assertEqual(judgments["q11_f3"].verdict, "incorrect")
+        self.assertNotIn("q12_f1", judgments)
 
 
 if __name__ == "__main__":

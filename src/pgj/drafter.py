@@ -45,8 +45,9 @@ STRUCTURE_SYSTEM_PROMPT = (
     "3. 判法 kind 仅允许三种：\n"
     "   - integer：单格填写确定整数（口算、括号填数、看图数数、尺子读数），给出整数 expected（若为确定整数区间也可给 expected_min 与 expected_max）和简短 basis。\n"
     "   - choice：单格填写固定文字/符号/乘法口诀/选项，给出 accepted 数组和简短 basis。\n"
-    "   - open_question：需要列式解答的应用题、看图解答题，或无唯一固定数值的实测/开放填空（如“用步测教室的长和宽”“填出不同的算式”），先给出简短占位 basis 和布尔值 requires_solution："
-    "需要写算式或解答步骤的应用题设 requires_solution=true；只需直接填数/画图/实测的开放填空必须设 requires_solution=false。\n"
+    "   - open_question：需要列式解答的应用题、看图解答题，或无唯一固定数值的实测/开放文字填空（如“用步测教室的长和宽”“填出不同的算式”），先给出简短占位 basis 和布尔值 requires_solution："
+    "需要写算式或解答步骤的应用题设 requires_solution=true；只需直接填数/文字的开放填空必须设 requires_solution=false。\n"
+    "   - skip：作图题、在图中画符号/标位置（如“用⊙标出位置”“画一条5厘米线段”“连一连”等），当前阶段暂不纳入批改，设 kind=\"skip\"，basis 写简短说明（如“作图题暂不批改”）。\n"
     "   - 【硬性要求】每一条 integer 或 choice 规则的 field_ids 必须严格只有 1 个空号！严禁把多个空合并进同一条 integer 或 choice 规则（例如 4 个勾选括号必须拆成 4 条独立 choice 规则，应画√的 accepted 写 [\"√\",\"✓\"]，不应画√应留空的 accepted 写 []；图形的 3 条边长必须拆成 3 条独立 integer 规则）。\n"
     "4. 仅输出合法 JSON，顶层结构严格为：\n"
     "{\n"
@@ -456,6 +457,8 @@ def draft_answer_key_from_blank_page(
                 req_sol = bool(r.get("requires_solution", True))
                 item["requires_solution"] = req_sol
                 item["ordered_factors"] = bool(grade2 and req_sol)
+            elif kind == "skip":
+                item["basis"] = str(r.get("basis") or "作图题，暂不批改")
             cleaned_rules.append(item)
 
     rule_by_id = {r["rule_id"]: r for r in cleaned_rules}

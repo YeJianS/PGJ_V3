@@ -25,14 +25,15 @@ from PIL import Image, ImageDraw
 from .drafter import _prepare_blank_image_bytes
 from .vlm import VLMClient
 
-LOCATOR_PROMPT_VERSION = "display-locator-v2"
+LOCATOR_PROMPT_VERSION = "display-locator-v3"
 
 LOCATOR_SYSTEM_PROMPT = (
     "你是小学数学作业图片的【局部题目显示定位助手】。\n"
-    "给定一张学生作业照片、一道大题的自然中文描述以及该大题中需要教师复核的目标小题，"
-    "请返回在整张图片中的归一化坐标（整数范围 0 到 1000，格式为 [xmin, ymin, xmax, ymax]）：\n"
-    "1. question_box: 只框住这一道大题本身的紧凑区域（包含本题题干、表格和本题学生手写区，严禁把页面上其他无关大题框进来！）。\n"
-    "2. focus_boxes: 每个目标空号对应的具体小题算式与学生手写答案的紧凑小框。\n"
+    "给定一张学生作业照片、一道大题的题号与题干描述以及需要教师复核的目标小题，"
+    "请先在图中精确定位该题的印刷题号和题干文字（严禁与页面上下其他题号混淆！），"
+    "再返回在整张图片中的归一化坐标（整数范围 0 到 1000，左上角为 [0,0]，右下角为 [1000,1000]，严格按 [xmin, ymin, xmax, ymax] 顺序）：\n"
+    "1. question_box: 框住这一道大题本身的完整区域（包含本题题号、题干、配图、表格和本题学生手写区，不要框进其他无关大题）。\n"
+    "2. focus_boxes: 每个目标空号对应的具体小题算式/填空处与学生手写答案的小框（必须落在 question_box 内部）。\n"
     "仅输出合法 JSON：{\"question_box\": [xmin, ymin, xmax, ymax], \"focus_boxes\": {\"<field_id>\": [xmin, ymin, xmax, ymax]}}。"
 )
 
@@ -213,7 +214,7 @@ def _build_focus_crop_box(
     focus_boxes: dict[str, list[int]],
     question_box: list[int] | None = None,
 ) -> list[int] | None:
-    """Build a close-up crop box tightly centered on the target sub-question(s) with safe margin."""
+    """Build a close-up crop box centered on the target sub-question(s) with generous safety margin."""
     if not focus_boxes:
         return question_box
     f_x0 = min(fb[0] for fb in focus_boxes.values())
@@ -223,23 +224,26 @@ def _build_focus_crop_box(
     fw = max(1, f_x1 - f_x0)
     fh = max(1, f_y1 - f_y0)
 
-    pad_x = max(45, min(90, int(round(fw * 0.25))))
-    pad_y = max(32, min(70, int(round(fh * 0.60))))
+    pad_x = max(70, min(130, int(round(fw * 0.30))))
+    pad_y = max(85, min(150, int(round(fh * 1.10))))
 
     cx0 = max(0, f_x0 - pad_x)
     cy0 = max(0, f_y0 - pad_y)
     cx1 = min(1000, f_x1 + pad_x)
     cy1 = min(1000, f_y1 + pad_y)
 
-    # Softly clamp to question_box + small margin if available, without ever clipping focus_box
+    min_h = 200
+    if (cy1 - cy0) < min_h:
+        mid_y = (cy0 + cy1) // 2
+        cy0 = max(0, mid_y - min_h // 2)
+        cy1 = min(1000, cy0 + min_h)
+        cy0 = max(0, cy1 - min_h)
+
     if question_box is not None:
         safe = 18
         cx0 = max(cx0, min(f_x0 - safe, question_box[0] - 20))
-        cy0 = max(cy0, min(f_y0 - safe, question_box[1] - 20))
         cx1 = min(cx1, max(f_x1 + safe, question_box[2] + 20))
-        cy1 = min(cy1, max(f_y1 + safe, question_box[3] + 20))
-        cx0, cy0 = max(0, cx0), max(0, cy0)
-        cx1, cy1 = min(1000, cx1), min(1000, cy1)
+        cx0, cx1 = max(0, cx0), min(1000, cx1)
 
     return [cx0, cy0, cx1, cy1]
 

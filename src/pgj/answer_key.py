@@ -158,6 +158,8 @@ def validate_answer_key(
         elif kind == "open_question":
             if not str(r.get("basis", "")).strip():
                 errors.append(f"open_question rule {rid} must provide non-empty basis")
+        elif kind == "skip":
+            pass
         else:
             errors.append(f"rule {rid} has unsupported kind {kind!r}")
 
@@ -187,7 +189,9 @@ def build_transcription_checklist(ak: dict[str, Any]) -> str:
     rule_kind_by_fid = {fid: r["kind"] for r in ak["rules"] for fid in r["field_ids"]}
 
     for q_idx, q in enumerate(ak["questions"], start=1):
-        fids = q["fields"]
+        fids = [f for f in q["fields"] if rule_kind_by_fid.get(f["field_id"]) != "skip"]
+        if not fids:
+            continue
         title = q.get("title", "")
         layout_hint = q.get("layout_hint", "")
         header = f"\n大题 {q_idx}（{q['question_id']}，共 {len(fids)} 空）"

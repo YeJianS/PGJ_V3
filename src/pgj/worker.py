@@ -324,7 +324,12 @@ class GradingWorker:
         self.store.upsert_capture_page(**capture_page, status="processing")
         try:
             run = grade_submission(
-                client, submission_id=page_id, image_path=img_path, answer_key=ak, enable_local_reread=False,
+                client,
+                submission_id=page_id,
+                image_path=img_path,
+                answer_key=ak,
+                enable_local_reread=False,
+                enable_blank_reread=True,
             )
             self.store.save_submission(
                 submission_id=page_id, teacher_id=teacher_id, class_id=class_id, student_id=student_id, run=run,

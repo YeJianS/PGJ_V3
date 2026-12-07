@@ -1314,6 +1314,15 @@
         if (!String(r.basis || "").trim()) r.basis = "按实际作答情况判定，符合题意即可。";
         r.requires_solution = false;
         r.ordered_factors = false;
+      } else if (targetKind === "skip") {
+        r.kind = "skip";
+        delete r.expected;
+        delete r.expected_min;
+        delete r.expected_max;
+        delete r.accepted;
+        delete r.requires_solution;
+        delete r.ordered_factors;
+        if (!String(r.basis || "").trim()) r.basis = "作图题，暂不批改";
       } else if (targetKind === "integer") {
         r.kind = "integer";
         delete r.requires_solution;
@@ -1484,6 +1493,20 @@
               `;
             }
 
+            if (r.kind === "skip") {
+              const subStem = (f.question_text || f.prompt_label || "").trim();
+              const fidTag = `<span class="wb-fid">${esc(fids.join(" + "))}</span>`;
+              return `
+                <div class="wb-open" style="grid-column:1 / -1;opacity:0.72;background:#f8fafc;" ${hoverAttrs}>
+                  ${subStem ? `<div class="wb-subq-stem">${esc(subStem)} ${fidTag}</div>` : ""}
+                  <div class="basis-lbl">
+                    <span>已忽略（作图题，暂不纳入批改与审核）</span>
+                    <button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','open_question')">恢复为开放题</button>
+                  </div>
+                </div>
+              `;
+            }
+
             const subStem = (f.question_text || "").trim();
             const fallbackLbl = (f.prompt_label || "").trim();
             const ordChecked = typeof r.ordered_factors === "boolean" ? r.ordered_factors : (isGrade2 && !!r.requires_solution);
@@ -1491,12 +1514,13 @@
             const toIntBtn = canToInt
               ? `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','integer')" title="切换为固定数字或数字区间（如 15-20）快速精确判分">转数字/区间</button>`
               : `<button type="button" class="wb-mode-btn" onclick="splitOpenRule('${esc(r.rule_id)}')" title="拆回为各自独立的单空规则">拆回独立空</button>`;
+            const toSkipBtn = `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','skip')" title="作图题等暂不纳入批改与审核">设为忽略</button>`;
             const fidTag = `<span class="wb-fid">${esc(fids.join(" + "))}</span>`;
             return `
               <div class="wb-open" style="grid-column:1 / -1;" ${hoverAttrs}>
                 ${subStem ? `<div class="wb-subq-stem">${esc(subStem)} ${fidTag}</div>` : (fallbackLbl ? `<div class="wb-subq-stem">${esc(fallbackLbl)} ${fidTag}</div>` : "")}
                 ${_renderTagBar([r.rule_id], r.knowledge_ids || [], r.competency_ids || [])}
-                <div class="basis-lbl"><span>参考解答 / 判分要点（将发给模型判定）：</span>${toIntBtn}</div>
+                <div class="basis-lbl"><span>参考解答 / 判分要点（将发给模型判定）：</span><span>${toIntBtn} ${toSkipBtn}</span></div>
                 <textarea data-open-rule-id="${esc(r.rule_id)}">${esc(r.basis || "")}</textarea>
                 <div style="margin-top:6px;display:flex;gap:14px;font-size:12px;">
                   <label><input type="checkbox" data-req-sol="${esc(r.rule_id)}" ${r.requires_solution ? "checked" : ""} /> 须写出算式</label>
