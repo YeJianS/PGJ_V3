@@ -16,7 +16,7 @@ from PIL import Image
 from pgj.answer_key import SCHEMA_VERSION
 from pgj.storage import PGJStore
 from pgj.vlm import CallUsage, VLMResponse
-from pgj.worker import GradingWorker
+from pgj.worker import GradingWorker, has_teacher_red_ink
 
 # Allow importing scripts/import_legacy_data.py in tests
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
@@ -238,6 +238,25 @@ class WorkerAndMigrationTests(unittest.TestCase):
             self.assertEqual(by_id["evt-prefix-share-p1"]["detected_prefix"], "练习")
             self.assertEqual(by_id["evt-prefix-share-p2"]["workbook_id"], "2S-SX-JDLX")
             self.assertEqual(by_id["evt-prefix-share-p2"]["student_id"], "stu28")
+
+    def test_has_teacher_red_ink_blocks_pencil_false_archive(self) -> None:
+        from PIL import ImageDraw
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pencil_path = Path(tmp) / "pencil.jpg"
+            im_pencil = Image.new("RGB", (800, 1000), (240, 240, 238))
+            draw = ImageDraw.Draw(im_pencil)
+            draw.line([(100, 100), (300, 300)], fill=(70, 70, 70), width=6)
+            im_pencil.save(pencil_path, format="JPEG")
+            self.assertFalse(has_teacher_red_ink(pencil_path))
+
+            red_path = Path(tmp) / "red.jpg"
+            im_red = Image.new("RGB", (800, 1000), (240, 240, 238))
+            draw_r = ImageDraw.Draw(im_red)
+            for y in range(100, 800, 100):
+                draw_r.line([(120, y), (220, y + 30)], fill=(215, 35, 35), width=8)
+            im_red.save(red_path, format="JPEG")
+            self.assertTrue(has_teacher_red_ink(red_path))
 
 
 if __name__ == "__main__":

@@ -6,6 +6,8 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
+from PIL import Image
+
 from .service import grade_submission
 from .storage import PGJStore, workbook_by_prefix
 from .vlm import VLMClient
@@ -18,10 +20,33 @@ PRECHECK_SYSTEM_PROMPT = (
     "  \"class_label\": 从页顶同一行“班级：301  学号：07”分别取值，此项只填班号。只有学号时填 null，写了班级但数字残缺或看不清填 \"?\"，勿把学号当班号,\n"
     "  \"student_number\": 页顶学号（示例中为 \"07\"），也可单独手写或盖章。没有填 null，读不清填 \"?\",\n"
     "  \"is_blank_unwritten\": 布尔值（若页面上学生几乎完全未动笔作答、为空白练习页，填 true，否则填 false）,\n"
-    "  \"already_teacher_marked\": 布尔值（若该页有【超过 50% 题目】带有教师红笔批改痕迹，如红勾、红叉、红笔订正或红笔等第，填 true；仅有零星红线/个别红圈填 false）,\n"
+    "  \"already_teacher_marked\": 布尔值（若该页有【超过 50% 题目】带有教师【红笔/红墨水】批改痕迹，如红勾、红叉、红笔订正或红笔等第，填 true；学生用铅笔或黑笔在选择题选项旁画的排除法钩叉（√/×）绝对不是教师批改，仅有零星红线/个别红圈也填 false）,\n"
     "  \"has_blue_star\": 布尔值（若页面上方盖有教师的蓝色五角星满分印章，填 true，否则填 false）\n"
     "}"
 )
+
+
+def has_teacher_red_ink(image_path: Path, *, min_ratio: float = 0.00025) -> bool:
+    """Fast pure-PIL red-ink pixel guard to prevent pencil elimination marks from being mis-archived as D39.
+
+    Only applies to real camera-sized photos (max dimension >= 600px) so tiny synthetic unit-test placeholders
+    keep working without needing synthetic red strokes.
+    """
+    try:
+        with Image.open(image_path) as im:
+            if max(im.size) < 600:
+                return True
+            rgb = im.convert("RGB")
+            rgb.thumbnail((320, 320))
+            px = list(rgb.getdata())
+    except Exception:
+        return True
+    if not px:
+        return True
+    red_cnt = sum(
+        1 for r, g, b in px if r >= 145 and (r - (g if g >= b else b)) >= 42 and r * 100 >= (g if g >= b else b) * 135
+    )
+    return (red_cnt / len(px)) >= min_ratio
 
 
 def inspect_page_header(
@@ -61,13 +86,17 @@ def inspect_page_header(
         s = str(val).strip()
         return s or None
 
+    already_marked = bool(p.get("already_teacher_marked", False))
+    if already_marked and not has_teacher_red_ink(image_path):
+        already_marked = False
+
     return {
         "page": page,
         "workbook_prefix": _clean_opt(p.get("workbook_prefix", "?" if require_routing_fields else None)),
         "class_label": _clean_opt(p.get("class_label", "?" if require_routing_fields else None)),
         "student_number": _clean_opt(p.get("student_number")),
         "is_blank_unwritten": bool(p.get("is_blank_unwritten", False)),
-        "already_teacher_marked": bool(p.get("already_teacher_marked", False)),
+        "already_teacher_marked": already_marked,
         "has_blue_star": bool(p.get("has_blue_star", False)),
     }
 

@@ -280,13 +280,27 @@
             <h2 id="dash-title">班级作业学情数据大屏</h2>
             <div style="font-size:12px;color:#94a3b8;margin-top:4px;">基于原样转写与课标知识点实时统计 · 支持教室大屏讲评</div>
           </div>
-          <div style="display:flex;align-items:center;gap:10px;">
-            <select id="dash-class-select" onchange="loadSummary(this.value)" style="padding:7px 10px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#f8fafc;font-size:13px;"></select>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <select id="dash-class-select" onchange="loadSummary(this.value, '__latest__')" style="padding:7px 10px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#f8fafc;font-size:13px;"></select>
+            <select id="dash-page-select" onchange="loadSummary($('dash-class-select').value, this.value)" style="padding:7px 10px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#f8fafc;font-size:13px;"></select>
             <button class="btn-dark" id="dash-fullscreen-btn">全屏大屏讲评</button>
           </div>
         </div>
 
         <div id="summary-metrics" class="dash-kpis"></div>
+
+        <div class="dash-panel" id="page-roster-panel" style="margin-bottom:16px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+            <h3 id="page-roster-title" style="margin:0;">当页全班批改统计表</h3>
+            <div id="page-roster-filters" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+          </div>
+          <div id="page-roster-table" style="overflow-x:auto;max-height:560px;overflow-y:auto;"></div>
+        </div>
+
+        <div class="dash-panel" style="margin-bottom:16px;">
+          <h3>分页批改总览表（点击页码可切换当页）</h3>
+          <div id="page-summary-table" style="overflow-x:auto;"></div>
+        </div>
 
         <div class="dash-grid">
           <div class="dash-panel" style="margin-bottom:0;">
@@ -310,15 +324,10 @@
           <div id="error-detail-table" style="overflow-x:auto;"></div>
         </div>
 
-        <div class="dash-panel">
+        <div class="dash-panel" style="margin-bottom:0;">
           <h3>学生维度学情统计（全对表扬榜 & 重点关注学生）</h3>
           <div id="student-praise-bar" style="margin-bottom:12px;"></div>
           <div id="student-stats-table" style="overflow-x:auto;"></div>
-        </div>
-
-        <div class="dash-panel" style="margin-bottom:0;">
-          <h3>分页批改总览表</h3>
-          <div id="page-summary-table" style="overflow-x:auto;"></div>
         </div>
       </div>
     </section>
@@ -1722,11 +1731,88 @@
       `;
     }
 
-    async function loadSummary(forcedClassId = null) {
+    let _lastPageRosterRows = [];
+    let _pageRosterFilter = "all";
+
+    function renderPageRosterTable() {
+      const rows = _lastPageRosterRows || [];
+      const counts = {
+        all: rows.length,
+        attention: rows.filter(r => r.status === "incorrect" || r.status === "uncertain").length,
+        clean: rows.filter(r => r.status === "clean").length,
+        missing: rows.filter(r => r.status === "missing").length,
+      };
+      const filterDefs = [
+        ["all", `全班 (${counts.all})`],
+        ["attention", `有错/待定 (${counts.attention})`],
+        ["clean", `全对 (${counts.clean})`],
+        ["missing", `未交 (${counts.missing})`],
+      ];
+      $("page-roster-filters").innerHTML = filterDefs.map(([k, lbl]) =>
+        `<button type="button" class="btn-dark" style="${_pageRosterFilter === k ? "background:#2563eb;border-color:#3b82f6;color:#fff;" : ""}" onclick="setPageRosterFilter('${k}')">${esc(lbl)}</button>`
+      ).join("");
+
+      const filtered = rows.filter(r => {
+        if (_pageRosterFilter === "attention") return r.status === "incorrect" || r.status === "uncertain";
+        if (_pageRosterFilter === "clean") return r.status === "clean";
+        if (_pageRosterFilter === "missing") return r.status === "missing";
+        return true;
+      });
+      if (!filtered.length) {
+        $("page-roster-table").innerHTML = `<div style="color:#94a3b8;padding:8px 0;">当前筛选下无学生记录。</div>`;
+        return;
+      }
+      const statusBadge = st => {
+        if (st === "clean") return `<span style="padding:2px 8px;border-radius:99px;background:rgba(74,222,128,0.16);color:#4ade80;font-weight:700;font-size:12px;">全对</span>`;
+        if (st === "incorrect") return `<span style="padding:2px 8px;border-radius:99px;background:rgba(251,113,133,0.18);color:#fda4af;font-weight:700;font-size:12px;">有错</span>`;
+        if (st === "uncertain") return `<span style="padding:2px 8px;border-radius:99px;background:rgba(251,191,36,0.18);color:#fcd34d;font-weight:700;font-size:12px;">待定</span>`;
+        return `<span style="padding:2px 8px;border-radius:99px;background:rgba(148,163,184,0.16);color:#94a3b8;font-size:12px;">未交</span>`;
+      };
+      $("page-roster-table").innerHTML = `
+        <table class="dash-table">
+          <thead>
+            <tr>
+              <th style="width:14%;">学号姓名</th>
+              <th style="width:9%;">状态</th>
+              <th style="width:15%;">正确率</th>
+              <th style="width:14%;">对 / 错 / 待定</th>
+              <th style="width:36%;">主要错题</th>
+              <th style="width:12%;">原图</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filtered.map(r => {
+              const accPct = r.accuracy == null ? null : Math.round(r.accuracy * 100);
+              const barColor = accPct === 100 ? "#4ade80" : (accPct >= 90 ? "#38bdf8" : "#fb7185");
+              return `
+                <tr>
+                  <td><strong>${esc(r.student_label)}</strong></td>
+                  <td>${statusBadge(r.status)}</td>
+                  <td>${accPct == null ? `<span style="color:#64748b;">—</span>` : `
+                    <div style="display:flex;align-items:center;gap:6px;">
+                      <div class="bar-track" style="flex:1;height:8px;"><div style="height:100%;width:${accPct}%;background:${barColor};border-radius:99px;"></div></div>
+                      <span style="min-width:36px;color:${barColor};font-weight:700;font-size:12px;">${accPct}%</span>
+                    </div>`}
+                  </td>
+                  <td>${r.status === "missing" ? `<span style="color:#64748b;">—</span>` : `<span style="color:#4ade80;">${r.correct_fields}</span> / <span style="color:${r.incorrect_fields ? "#fb7185" : "#64748b"};font-weight:700;">${r.incorrect_fields}</span> / <span style="color:${r.uncertain_fields ? "#fbbf24" : "#64748b"};">${r.uncertain_fields}</span>`}</td>
+                  <td style="font-size:12px;color:#cbd5e1;">${r.status === "missing" ? `<span style="color:#64748b;">未检测到提交</span>` : (esc((r.wrong_questions || []).join("；")) || `<span style="color:#4ade80;">全部正确</span>`)}</td>
+                  <td>${r.photo_url ? `<button type="button" class="btn-dark" style="padding:3px 8px;font-size:12px;" onclick="openPreviewModal('${esc(r.photo_url)}','${esc(r.student_label)} · 作业原图')">看原图</button>` : `<span style="color:#64748b;">—</span>`}</td>
+                </tr>
+              `;
+            }).join("")}
+          </tbody>
+        </table>
+      `;
+    }
+    window.setPageRosterFilter = f => { _pageRosterFilter = f; renderPageRosterTable(); };
+
+    async function loadSummary(forcedClassId = null, forcedPage = null) {
       const { classes } = await api("/api/classes");
       const sel = $("dash-class-select");
+      const pageSel = $("dash-page-select");
       if (!classes.length) {
         if (sel) sel.innerHTML = "";
+        if (pageSel) pageSel.innerHTML = "";
         $("error-bar-chart").textContent = "暂无班级数据。";
         return;
       }
@@ -1737,11 +1823,43 @@
         sel.innerHTML = classes.map(c => `<option value="${esc(c.id)}" ${c.id === chosenId ? "selected" : ""}>${esc(c.name)}</option>`).join("");
       }
       const curClass = classes.find(c => c.id === chosenId) || classes[0];
-      const s = await api(`/api/classes/${encodeURIComponent(curClass.id)}/summary`);
+
+      // Determine target page: default to latest page on first load / class switch
+      let pageParam = "";
+      if (forcedPage && forcedPage !== "__latest__" && forcedPage !== "all") {
+        pageParam = `?page=${encodeURIComponent(forcedPage)}`;
+      } else if (forcedPage === null && pageSel && pageSel.value && pageSel.value !== "all") {
+        pageParam = `?page=${encodeURIComponent(pageSel.value)}`;
+      }
+      let s = await api(`/api/classes/${encodeURIComponent(curClass.id)}/summary${pageParam}`);
+      const availPages = s.available_pages || [];
+      if (!pageParam && forcedPage !== "all" && s.latest_page != null) {
+        s = await api(`/api/classes/${encodeURIComponent(curClass.id)}/summary?page=${encodeURIComponent(s.latest_page)}`);
+      }
+      const activePage = s.selected_page;
+      if (pageSel) {
+        const opts = [
+          ...availPages.slice().reverse().map(p => `<option value="${p}" ${activePage === p ? "selected" : ""}>第 ${p} 页（当页）</option>`),
+          `<option value="all" ${activePage == null ? "selected" : ""}>全部页汇总</option>`,
+        ];
+        pageSel.innerHTML = opts.join("");
+      }
+
       const m = s.teacher_burden_metrics;
       const cleanPct = m.total_submissions ? Math.round(m.clean_submissions / m.total_submissions * 100) : 0;
 
-      $("dash-title").textContent = `${curClass.name} · 作业学情数据大屏`;
+      $("dash-title").textContent = activePage != null
+        ? `${curClass.name} · 第 ${activePage} 页批改统计与报告`
+        : `${curClass.name} · 全册作业学情数据大屏`;
+
+      if (activePage != null && (s.page_roster_rows || []).length) {
+        $("page-roster-panel").classList.remove("hidden");
+        $("page-roster-title").textContent = `第 ${activePage} 页 · 全班批改统计表`;
+        _lastPageRosterRows = s.page_roster_rows || [];
+        renderPageRosterTable();
+      } else {
+        $("page-roster-panel").classList.add("hidden");
+      }
       $("summary-metrics").innerHTML = `
         <div class="dash-kpi"><div><div class="k-lbl">已批作业份数</div><div class="k-val">${m.total_submissions}</div></div></div>
         <div class="dash-kpi"><div><div class="k-lbl">全对免看率（${m.clean_submissions}/${m.total_submissions}）</div><div class="k-val green">${cleanPct}%</div></div>${renderDonutSvg(cleanPct)}</div>
@@ -1878,7 +1996,7 @@
         </table>
       ` : `<div style="color:#94a3b8;">暂无学生维度统计。</div>`;
 
-      // Per-page summary table
+      // Per-page summary table (clickable to switch active page)
       const ps = s.page_stats || [];
       $("page-summary-table").innerHTML = ps.length ? `
         <table class="dash-table">
@@ -1887,8 +2005,8 @@
           </thead>
           <tbody>
             ${ps.map(p => `
-              <tr>
-                <td><strong>第 ${p.page} 页</strong></td>
+              <tr style="cursor:pointer;" onclick="loadSummary('${esc(curClass.id)}','${p.page}')" title="点击查看第 ${p.page} 页全班明细">
+                <td><strong style="color:#38bdf8;">第 ${p.page} 页</strong></td>
                 <td>${p.submissions}</td>
                 <td>${p.clean}</td>
                 <td style="color:#4ade80;font-weight:600;">${p.submissions ? (p.clean / p.submissions * 100).toFixed(1) : "0.0"}%</td>

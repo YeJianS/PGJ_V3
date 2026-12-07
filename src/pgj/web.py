@@ -703,7 +703,10 @@ def create_app(
         allowed = {c["id"] for c in _visible_classes(teacher)}
         if class_id not in allowed:
             raise HTTPException(status_code=403, detail="无权查看该班级")
-        subs = store.list_submissions_for_teacher(teacher["id"], class_id=class_id, page=page, is_admin=is_admin)
+        all_subs = store.list_submissions_for_teacher(teacher["id"], class_id=class_id, page=None, is_admin=is_admin)
+        available_pages = sorted({int(s["page"]) for s in all_subs})
+        latest_page = int(all_subs[0]["page"]) if all_subs else None
+        subs = [s for s in all_subs if int(s["page"]) == page] if page is not None else all_subs
         exc = build_exception_list(_effective_runs_with_overrides(subs))
         cat = CurriculumCatalog.load("curriculum-g2a.json")
 
@@ -914,10 +917,83 @@ def create_app(
             )
         student_stats.sort(key=lambda x: (-x["incorrect_fields"], -x["uncertain_fields"], x["student_number"] or x["student_label"]))
 
+        # Build full-class per-page roster rows (for first-screen single-page grading overview table)
+        page_roster_rows: list[dict[str, Any]] = []
+        if page is not None:
+            latest_sub_by_stu: dict[str, dict[str, Any]] = {}
+            for sub in subs:
+                sid = str(sub.get("student_id") or "")
+                if sid and sid not in latest_sub_by_stu:
+                    latest_sub_by_stu[sid] = sub
+            roster = store.list_students_for_class(class_id, include_inactive=False)
+            for st in roster:
+                sid = str(st["id"])
+                seat = str(st.get("seat_no") or "")
+                sname = str(st.get("name") or "")
+                slabel = f"{seat}号 {sname}".strip() if seat else sname
+                sub = latest_sub_by_stu.get(sid)
+                if not sub:
+                    page_roster_rows.append(
+                        {
+                            "student_id": sid,
+                            "student_number": seat,
+                            "student_name": sname,
+                            "student_label": slabel,
+                            "status": "missing",
+                            "total_fields": 0,
+                            "correct_fields": 0,
+                            "incorrect_fields": 0,
+                            "uncertain_fields": 0,
+                            "accuracy": None,
+                            "wrong_questions": [],
+                            "submission_id": None,
+                            "photo_url": None,
+                        }
+                    )
+                    continue
+                ovs = store.get_overrides_map(sub["id"])
+                pg = int(sub["page"])
+                tot_f = inc_f = unc_f = 0
+                w_qs: list[str] = []
+                for fid, rec in sub["run"]["records"].items():
+                    if rec["status"] == "blank":
+                        continue
+                    tot_f += 1
+                    eff_v = ovs[fid]["teacher_verdict"] if fid in ovs else rec["verdict"]
+                    meta = field_meta.get((pg, fid), {})
+                    if eff_v == "incorrect":
+                        inc_f += 1
+                        w_qs.append(meta.get("question_text", f"第{pg}页·{fid}"))
+                    elif eff_v == "uncertain":
+                        unc_f += 1
+                ok_f = max(0, tot_f - inc_f - unc_f)
+                row_status = "incorrect" if inc_f > 0 else ("uncertain" if unc_f > 0 else "clean")
+                page_roster_rows.append(
+                    {
+                        "student_id": sid,
+                        "student_number": seat,
+                        "student_name": sname,
+                        "student_label": slabel,
+                        "status": row_status,
+                        "total_fields": tot_f,
+                        "correct_fields": ok_f,
+                        "incorrect_fields": inc_f,
+                        "uncertain_fields": unc_f,
+                        "accuracy": round(ok_f / tot_f, 4) if tot_f else 1.0,
+                        "wrong_questions": w_qs[:4],
+                        "submission_id": sub["id"],
+                        "photo_url": f"/api/submissions/{sub['id']}/photo",
+                    }
+                )
+
         return {
             "class_id": class_id,
+            "selected_page": page,
+            "latest_page": latest_page,
+            "available_pages": available_pages,
             "teacher_burden_metrics": exc["teacher_burden_metrics"],
             "page_stats": [page_stats[p] for p in sorted(page_stats)],
+            "page_roster_rows": page_roster_rows,
             "top_error_fields": top_error_fields,
             "top_error_knowledge": top_error_knowledge,
             "top_error_competencies": top_error_competencies,
