@@ -762,6 +762,14 @@
         const items = onlyUnrev ? g.items.filter(it => !it.teacher_verdict) : g.items;
         if (!items.length) continue;
         const batchPayload = encodeURIComponent(JSON.stringify(items.map(it => ({ submission_id: it.submission_id, field_id: it.field_id }))));
+        const confirmable = items
+          .map(it => ({
+            submission_id: it.submission_id,
+            field_id: it.field_id,
+            verdict: it.effective_verdict || it.teacher_verdict || it.machine_verdict,
+          }))
+          .filter(x => x.verdict === "correct" || x.verdict === "incorrect");
+        const confirmPayload = encodeURIComponent(JSON.stringify(confirmable));
         const qHead = `第 ${g.page} 页 · ${g.question_title || "作业题"}${g.prompt_label ? " · " + g.prompt_label : ""}`;
         blocks.push(`
           <div class="group-box">
@@ -774,6 +782,7 @@
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 <button class="btn ok" onclick="batchOverride('${batchPayload}','correct')">本组全对 (${items.length})</button>
                 <button class="btn err" onclick="batchOverride('${batchPayload}','incorrect')">本组全错 (${items.length})</button>
+                <button class="btn" ${confirmable.length ? `onclick="batchConfirmCurrent('${confirmPayload}')"` : "disabled"} title="按每项当前已有的对/错判定写入人工确认（不含待定项），确认后在「仅看尚未人工确认的项」中自动隐藏">确认当前 (${confirmable.length})</button>
               </div>
             </div>
             <div class="group-items">
@@ -843,6 +852,27 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ items, verdict, note: "同题批量核定" }),
       });
+      await loadExceptions();
+    };
+
+    window.batchConfirmCurrent = async (encodedItems) => {
+      const items = JSON.parse(decodeURIComponent(encodedItems));
+      const correctItems = items.filter(x => x.verdict === "correct").map(({ submission_id, field_id }) => ({ submission_id, field_id }));
+      const incorrectItems = items.filter(x => x.verdict === "incorrect").map(({ submission_id, field_id }) => ({ submission_id, field_id }));
+      if (correctItems.length) {
+        await api("/api/review/batch-override", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items: correctItems, verdict: "correct", note: "确认当前判定" }),
+        });
+      }
+      if (incorrectItems.length) {
+        await api("/api/review/batch-override", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items: incorrectItems, verdict: "incorrect", note: "确认当前判定" }),
+        });
+      }
       await loadExceptions();
     };
 
