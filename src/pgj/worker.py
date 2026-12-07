@@ -14,7 +14,7 @@ PRECHECK_SYSTEM_PROMPT = (
     "你是小学作业本页面预检助手。请快速观察这张作业照片，仅输出合法 JSON：\n"
     "{\n"
     "  \"page\": 印刷页码整数（如 45、54，无法看清填 null）,\n"
-    "  \"workbook_prefix\": 只读印刷页码前的手写册名（如“经典”）。无前缀填 null，有字但读不清填 \"?\"，勿据印刷内容猜册名,\n"
+    "  \"workbook_prefix\": 只读页面左下角或右下角印刷页码前的手写册名（如“练习”“精典”“经典”，铅笔或水笔所写都要仔细看）。无手写前缀填 null，有字但读不清填 \"?\"，勿据印刷内容猜册名,\n"
     "  \"class_label\": 从页顶同一行“班级：301  学号：07”分别取值，此项只填班号。只有学号时填 null，写了班级但数字残缺或看不清填 \"?\"，勿把学号当班号,\n"
     "  \"student_number\": 页顶学号（示例中为 \"07\"），也可单独手写或盖章。没有填 null，读不清填 \"?\",\n"
     "  \"is_blank_unwritten\": 布尔值（若页面上学生几乎完全未动笔作答、为空白练习页，填 true，否则填 false）,\n"
@@ -24,11 +24,24 @@ PRECHECK_SYSTEM_PROMPT = (
 )
 
 
-def inspect_page_header(client: VLMClient, image_path: Path, *, require_routing_fields: bool = False) -> dict[str, Any]:
+def inspect_page_header(
+    client: VLMClient,
+    image_path: Path,
+    *,
+    require_routing_fields: bool = False,
+    known_prefixes: list[str] | None = None,
+) -> dict[str, Any]:
     """Single-call precheck: page, workbook prefix, class, student no, blank, >50% red marks, blue star."""
+    prefix_hint = ""
+    if known_prefixes:
+        tags = "、".join(f"“{t}”" for t in known_prefixes)
+        prefix_hint = f"本设备可选的手写作业本前缀有：{tags}（通常写在左下角或右下角印刷页码左侧，请仔细辨认浅色铅笔字；若页码旁确实无手写字则填 null）。"
     resp = client.call_json(
         system_prompt=PRECHECK_SYSTEM_PROMPT,
-        user_text="请识别本页的印刷页码、页码前手写作业本前缀、顶部手写班级与学号、是否为空白未做页、是否超过50%题目已有教师红笔批改，以及上方是否有蓝色五角星章。",
+        user_text=(
+            "请识别本页的印刷页码、页码前手写作业本前缀、顶部手写班级与学号、是否为空白未做页、"
+            "是否超过50%题目已有教师红笔批改，以及上方是否有蓝色五角星章。" + prefix_hint
+        ),
         image_bytes=image_path.read_bytes(),
         enable_thinking=False,
         temperature=0.0,
@@ -384,22 +397,50 @@ class GradingWorker:
         class_owner_map = {str(c["id"]): str(c["teacher_id"]) for c in allowed_classes if c.get("teacher_id")}
         has_unlabeled_default = any(c["unlabeled_default"] for c in allowed_classes)
 
+        known_prefixes: list[str] = []
+        seen_prefixes: set[str] = set()
+        for c in allowed_classes:
+            for wb in self.store.get_class_workbooks(str(c["id"])):
+                tag = str(wb.get("prefix_tag") or "").strip()
+                if tag and tag not in seen_prefixes:
+                    seen_prefixes.add(tag)
+                    known_prefixes.append(tag)
+
         try:
             client = self.vlm_factory()
-            # Pass 1: Precheck all pages in the same spread so sibling pages can share handwritten class & student no
+            # Pass 1: Precheck all pages in the same spread so sibling pages can share handwritten class, student no & workbook prefix
             headers: list[tuple[int, str, dict[str, Any] | None]] = []
             for idx, sha in enumerate(shas, start=1):
                 img_path = self.store.photo_path(sha)
                 if not img_path.is_file():
                     headers.append((idx, sha, None))
                 else:
-                    headers.append((idx, sha, inspect_page_header(client, img_path, require_routing_fields=has_unlabeled_default)))
+                    headers.append(
+                        (
+                            idx,
+                            sha,
+                            inspect_page_header(
+                                client,
+                                img_path,
+                                require_routing_fields=has_unlabeled_default,
+                                known_prefixes=known_prefixes or None,
+                            ),
+                        )
+                    )
 
             labels = {h["class_label"] for _, _, h in headers if h and h["class_label"]}
             numbers = {h["student_number"] for _, _, h in headers if h and h["student_number"]}
+            prefixes = {h["workbook_prefix"] for _, _, h in headers if h and h["workbook_prefix"]}
+            clear_prefixes = {p for p in prefixes if p != "?"}
             same_student = len(labels) <= 1 and len(numbers) <= 1
             shared_class = next(iter(labels), None) if same_student else None
             shared_student = next(iter(numbers), None) if same_student else None
+            if len(clear_prefixes) == 1:
+                shared_prefix: str | None = next(iter(clear_prefixes))
+            elif len(prefixes) == 1:
+                shared_prefix = next(iter(prefixes))
+            else:
+                shared_prefix = None
 
             statuses: list[str] = []
             for idx, sha, h in headers:
@@ -423,10 +464,12 @@ class GradingWorker:
 
                 eff_class_label = h["class_label"] or shared_class
                 eff_student_no = h["student_number"] or shared_student
+                raw_prefix = h["workbook_prefix"]
+                eff_prefix = raw_prefix if raw_prefix not in (None, "?") else (shared_prefix or raw_prefix)
                 eff_class_id = self.store.match_class_label(allowed_classes, eff_class_label)
                 eff_teacher_id = class_owner_map.get(eff_class_id, teacher_id) if eff_class_id else teacher_id
                 eff_wb = (
-                    self.store.resolve_workbook_for_class(eff_class_id, h["workbook_prefix"])
+                    self.store.resolve_workbook_for_class(eff_class_id, eff_prefix)
                     if eff_class_id
                     else None
                 )
@@ -451,7 +494,7 @@ class GradingWorker:
                         status="archived_marked",
                         detected_class=eff_class_label,
                         detected_student_no=eff_student_no,
-                        detected_prefix=h["workbook_prefix"],
+                        detected_prefix=eff_prefix,
                         has_blue_star=h["has_blue_star"],
                     )
                     statuses.append("archived_marked")
@@ -472,7 +515,7 @@ class GradingWorker:
                         status="skipped_blank",
                         detected_class=eff_class_label,
                         detected_student_no=eff_student_no,
-                        detected_prefix=h["workbook_prefix"],
+                        detected_prefix=eff_prefix,
                         has_blue_star=False,
                     )
                     statuses.append("skipped_blank")
@@ -491,7 +534,7 @@ class GradingWorker:
                     photo_sha256=sha,
                     detected_class=eff_class_label,
                     detected_student_no=eff_student_no,
-                    detected_prefix=h["workbook_prefix"],
+                    detected_prefix=eff_prefix,
                     has_blue_star=h["has_blue_star"],
                 )
                 statuses.append(st)

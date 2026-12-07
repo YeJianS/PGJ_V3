@@ -32,8 +32,10 @@ def _jpeg_bytes() -> bytes:
 class _SequenceVLM:
     def __init__(self, payloads: list[dict[str, Any]]) -> None:
         self._payloads = list(payloads)
+        self.calls: list[dict[str, Any]] = []
 
     def call_json(self, **kwargs: Any) -> VLMResponse:
+        self.calls.append(kwargs)
         p = self._payloads.pop(0)
         return VLMResponse(
             parsed_json=p,
@@ -174,6 +176,68 @@ class WorkerAndMigrationTests(unittest.TestCase):
             grant = store.verify_device_token(dev_token)
             self.assertIsNotNone(grant)
             self.assertEqual(grant["class_id"], "c205")
+
+    def test_worker_shares_workbook_prefix_across_spread_and_passes_known_prefixes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PGJStore(Path(tmp))
+            store.create_teacher(teacher_id="t1", username="t1", display_name="张", password="pw")
+            store.upsert_workbook(
+                workbook_id="2S-SX-KTZYB", name="二上课堂作业本", grade=2, curriculum_file="curriculum-g2a.json", prefix_tag=""
+            )
+            store.upsert_workbook(
+                workbook_id="2S-SX-JDLX", name="二上精典练习", grade=2, curriculum_file="curriculum-g2a.json", prefix_tag="练习"
+            )
+            store.create_class(class_id="c205", teacher_id="t1", name="205", workbook_id="2S-SX-KTZYB")
+            store.set_class_workbooks("c205", ["2S-SX-KTZYB", "2S-SX-JDLX"], default_workbook_id="2S-SX-KTZYB")
+            store.add_student(student_id="stu28", class_id="c205", seat_no="28", name="小陈")
+            for pno in (13, 14):
+                store.save_answer_key(
+                    {
+                        "schema": SCHEMA_VERSION,
+                        "workbook_id": "2S-SX-JDLX",
+                        "page": pno,
+                        "status": "teacher_approved",
+                        "questions": [
+                            {"question_id": "q1", "title": "填空", "fields": [{"field_id": "q1_f1", "prompt_label": "1", "slot_kind": "integer"}]}
+                        ],
+                        "rules": [{"rule_id": "r1", "field_ids": ["q1_f1"], "kind": "integer", "expected": 10, "basis": "10"}],
+                    },
+                    approved_by="t1",
+                )
+
+            img = _jpeg_bytes()
+            store.record_capture_event(
+                event_id="evt-prefix-share",
+                teacher_id="t1",
+                class_id="c205",
+                device_id="d1",
+                captured_at="2026-12-07T11:50:00+08:00",
+                roster_sha256="r",
+                original_bytes=img,
+                page_bytes_list=[img, img],
+            )
+            vlm = _SequenceVLM(
+                [
+                    {"page": 13, "workbook_prefix": None, "class_label": "205", "student_number": "28", "already_teacher_marked": False},
+                    {"page": 14, "workbook_prefix": "练习", "class_label": None, "student_number": None, "already_teacher_marked": False},
+                    {"fields": {"q1_f1": {"status": "written", "literal": "10"}}},
+                    {"fields": {"q1_f1": {"status": "written", "literal": "10"}}},
+                ]
+            )
+            worker = GradingWorker(store, lambda: vlm)
+            self.assertTrue(worker.process_one())
+
+            # Known prefix hint was passed to precheck prompt
+            self.assertIn("练习", vlm.calls[0]["user_text"])
+            self.assertIn("练习", vlm.calls[1]["user_text"])
+            # Both left (p13) and right (p14) pages inherited '练习' -> 2S-SX-JDLX and graded!
+            self.assertEqual(store.get_capture_event("evt-prefix-share", class_id="c205")["status"], "graded")
+            pages = store.list_capture_pages(teacher_id="t1", status_filter="all")["items"]
+            by_id = {p["id"]: p for p in pages}
+            self.assertEqual(by_id["evt-prefix-share-p1"]["workbook_id"], "2S-SX-JDLX")
+            self.assertEqual(by_id["evt-prefix-share-p1"]["detected_prefix"], "练习")
+            self.assertEqual(by_id["evt-prefix-share-p2"]["workbook_id"], "2S-SX-JDLX")
+            self.assertEqual(by_id["evt-prefix-share-p2"]["student_id"], "stu28")
 
 
 if __name__ == "__main__":
