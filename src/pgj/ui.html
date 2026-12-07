@@ -1621,6 +1621,9 @@
       renderWorkbookSheet();
       $("ak-status").textContent = `第 ${currentAk.page} 页已保存（状态：${res.status === "teacher_approved" ? "已审核发布" : "草稿"}）`;
       loadAnswerKeys();
+      if (approve) {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
     }
 
     async function deleteCurrentAk() {
