@@ -1501,6 +1501,17 @@ def create_app(
         question = next((q for q in scan_questions(sub) if q["question_id"] == question_id), None)
         field_states = student_verdicts(sub["run"], {k: v["teacher_verdict"] for k, v in sub["overrides"].items()})
         targets = question_targets(question, sub["run"]["records"], field_states) if question else []
+        # Keep cropping even after teacher overrides a field to 'correct'
+        if field_id and field_id in sub["run"]["records"] and not any(t["field_id"] == field_id for t in targets):
+            f_meta = next((f for f in (question.get("fields") or []) if f.get("field_id") == field_id), {}) if question else {}
+            rec = sub["run"]["records"][field_id]
+            targets = list(targets) + [
+                {
+                    "field_id": field_id,
+                    "prompt_label": str(f_meta.get("prompt_label") or ""),
+                    "literal": str(rec.get("literal") or ""),
+                }
+            ]
         if not targets:
             return Response(photo.read_bytes(), media_type="image/jpeg")
         boxes = scan_boxes.get(photo, submission_id, question_id, question.get("title", ""), targets, wait=True)

@@ -14,6 +14,7 @@ import io
 import json
 import re
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict
@@ -131,9 +132,17 @@ class ScanBoxCache:
             if job is None:
                 if path.exists():
                     try:
-                        return json.loads(path.read_text(encoding="utf-8")).get("boxes", {})
+                        cached = json.loads(path.read_text(encoding="utf-8"))
                     except (OSError, ValueError):
-                        return {}
+                        cached = {}
+                    # Recover from stale pending marker left by an interrupted process
+                    if cached.get("state") == "pending":
+                        try:
+                            path.unlink(missing_ok=True)
+                        except OSError:
+                            return {}
+                    else:
+                        return cached.get("boxes", {})
                 # Older teacher highlights use immutable capture/page IDs and store boxes directly.
                 if all(re.fullmatch(r"[\w-]+", name) for name in (submission_id, question_id)):
                     legacy = self.directory / f"{submission_id}_{question_id}_boxes.json"
@@ -150,6 +159,17 @@ class ScanBoxCache:
                     with path.open("x", encoding="utf-8") as marker:
                         marker.write('{"state":"pending"}')
                 except FileExistsError:
+                    if not wait:
+                        return {}
+                    # Another worker/process just started locating; wait briefly for result
+                    for _ in range(40):
+                        time.sleep(0.25)
+                        try:
+                            cached = json.loads(path.read_text(encoding="utf-8"))
+                            if cached.get("state") != "pending":
+                                return cached.get("boxes", {})
+                        except (OSError, ValueError):
+                            pass
                     return {}
                 job = self.pool.submit(self._locate, path, photo, question_id, title, targets)
                 self.jobs[path] = job
@@ -161,7 +181,15 @@ class ScanBoxCache:
                 boxes, meta = locate_question_and_exceptions(
                     self.make_client(), photo, question_id=qid, question_title=title, targets=targets,
                 )
-                result = {"state": "complete", "boxes": boxes, "call": meta}
+                # Bounded single retry if VLM returned empty/unparseable boxes
+                if not boxes.get("question_box") and not boxes.get("focus_boxes"):
+                    boxes, meta = locate_question_and_exceptions(
+                        self.make_client(), photo, question_id=qid, question_title=title, targets=targets,
+                    )
+                if not boxes.get("question_box") and not boxes.get("focus_boxes"):
+                    result = {"state": "failed", "error": "empty_boxes", "boxes": {}, "call": meta}
+                else:
+                    result = {"state": "complete", "boxes": boxes, "call": meta}
             except Exception as exc:
                 # A timeout can still incur costs. Refreshing the screen must not resubmit it.
                 boxes = {}
