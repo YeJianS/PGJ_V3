@@ -30,6 +30,9 @@ class CanonicalAndGraderTests(unittest.TestCase):
         self.assertEqual(parse_integer_answer("written", "91").value, 91)
         self.assertEqual(parse_integer_answer("written", "=16").value, 16)
         self.assertEqual(parse_integer_answer("written", "4×8=32").value, 32)
+        # Grade-3 numeric coding answers (8-digit and 18-digit codes)
+        self.assertEqual(parse_integer_answer("written", "19943080").value, 19943080)
+        self.assertEqual(parse_integer_answer("written", "350500196412126092").value, 350500196412126092)
         # Invalid calculation must NOT be projected as an integer
         self.assertEqual(parse_integer_answer("written", "3×9=39").state, "unparsed")
         self.assertEqual(parse_integer_answer("unclear", "8?").state, "unclear")

@@ -24,7 +24,7 @@ _CHINESE_DIGITS = {
 }
 
 _CALCULATION_RE = re.compile(r"([0-9]{1,6})([+×÷-])([0-9]{1,6})=([0-9]{1,6})")
-_INT_RE = re.compile(r"^[+-]?[0-9]{1,6}$")
+_INT_RE = re.compile(r"^[+-]?[0-9]{1,18}$")
 _CN_NUM_RE = re.compile(r"^[零〇一二两三四五六七八九十百]+$")
 
 
