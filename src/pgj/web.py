@@ -996,7 +996,7 @@ def create_app(
                         "submissions": [
                             {
                                 "id": s["id"],
-                                "created_at": s["created_at"],
+                                "created_at": s.get("created_at") or (s.get("run") or {}).get("created_at") or "",
                                 "photo_url": f"/api/submissions/{s['id']}/photo",
                             }
                             for s in stu_subs
