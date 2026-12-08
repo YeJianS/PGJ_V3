@@ -1825,7 +1825,7 @@
               const accPct = r.accuracy == null ? null : Math.round(r.accuracy * 100);
               const barColor = accPct === 100 ? "#4ade80" : (accPct >= 90 ? "#38bdf8" : "#fb7185");
               const dupBadge = (r.submission_count || 0) > 1
-                ? `<span style="margin-left:4px;padding:1px 6px;border-radius:99px;background:rgba(245,158,11,0.22);color:#fcd34d;font-size:11px;font-weight:700;" title="该学号当页有 ${r.submission_count} 份提交，可能有其他同学被误识别成此学号">重复×${r.submission_count}</span>`
+                ? `<button type="button" onclick="openReassignModal('${esc(r.student_id)}')" style="margin-left:4px;padding:1px 6px;border-radius:99px;border:1px solid rgba(245,158,11,0.5);background:rgba(245,158,11,0.22);color:#fcd34d;font-size:11px;font-weight:700;cursor:pointer;" title="点击查看全部 ${r.submission_count} 份原图并改绑学号">重复×${r.submission_count}</button>`
                 : "";
               const actionHtml = r.photo_url
                 ? `<div style="display:flex;gap:5px;flex-wrap:wrap;">
@@ -1928,6 +1928,7 @@
       try {
         const res = await api(`/api/submissions/${encodeURIComponent(checked.value)}/reassign`, {
           method: "POST",
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ student_id: targetStu, include_sibling_pages: includeSibs }),
         });
         document.getElementById("reassign-student-modal")?.remove();
