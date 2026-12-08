@@ -1439,6 +1439,34 @@
           cols = Math.min(3, Number(q.layout_cols));
         }
 
+        const rawTitle = (q.title || "").trim();
+        const titleText = /^[\*＊]?\d+[\.．、]/.test(rawTitle) ? rawTitle : `${qi + 1}. ${rawTitle || ("第 " + (qi + 1) + " 题")}`;
+        const _normStemCmp = s => String(s || "").replace(/\{\{slot\}\}/g, "").replace(/^[\*＊]?\d+[\.．、\s]+/, "").replace(/[\s()（）\[\]【】:,：，.。、_“”"'?？]/g, "");
+
+        // When a non-editing question has exactly 1 short slot whose template duplicates the title,
+        // fold the inline answer input + actions directly into the top title to avoid printing the stem twice.
+        let inlineTitleHtml = null;
+        if (!editStemMode && orderedItems.length === 1 && orderedItems[0].itemType === "short") {
+          const { f, r } = orderedItems[0];
+          const tpl = (f.display_template || "").trim();
+          const normTitle = _normStemCmp(titleText);
+          const normTpl = _normStemCmp(tpl);
+          if (tpl.includes("{{slot}}") && normTitle && normTpl && (normTitle === normTpl || normTpl.includes(normTitle) || normTitle.includes(normTpl))) {
+            const val = r.kind === "integer" ? _formatIntegerRuleVal(r) : (r.accepted || []).join(" / ");
+            const ph = r.kind === "integer" ? "整数或区间如15-20" : "多项用/分隔";
+            const wPx = _calcInputPx(val, r.kind);
+            const inputHtml = `<input class="wb-inline-input" style="width:${wPx}px;" oninput="autoResizeSlotInput(this)" data-rule-id="${esc(r.rule_id)}" data-kind="${esc(r.kind)}" value="${esc(val)}" placeholder="${ph}" />`;
+            const fidBadge = `<span class="wb-fid" title="内部空号（悬停可对照左侧原图）">${esc(f.field_id)}</span>`;
+            const toOpenBtn = `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','open_question')" title="切换为「开放判分」并编辑模型判分提示语">转开放</button>`;
+            const hoverAttrs = `data-slot-fids="${esc(f.field_id)}" onmouseenter="highlightFieldPair(['${esc(f.field_id)}'],true)" onmouseleave="highlightFieldPair(['${esc(f.field_id)}'],false)"`;
+            const sIdx = tpl.indexOf("{{slot}}");
+            const before = tpl.slice(0, sIdx);
+            const after = tpl.slice(sIdx + "{{slot}}".length).replace(/\{\{slot\}\}/g, "( )");
+            const tip = r.basis ? `备注说明（固定判分不发模型）：${r.basis}` : "固定答案/区间精确判分";
+            inlineTitleHtml = `<div class="wb-q-title" style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;" title="${esc(tip)}" ${hoverAttrs}><span>${esc(before)}${inputHtml}${esc(after)}</span><span class="wb-slot-actions" style="margin-left:auto;">${fidBadge}${toOpenBtn}</span></div>`;
+          }
+        }
+
         let body = "";
         if (editStemMode) {
           body += `<div style="margin:4px 0 8px 14px;"><input data-q-stem="${esc(q.question_id)}" value="${esc(q.stem || "")}" placeholder="大题公共题干（可选）" style="width:100%;padding:5px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;" /></div>`;
@@ -1460,7 +1488,7 @@
           </div>`;
         }
 
-        if (orderedItems.length) {
+        if (orderedItems.length && !inlineTitleHtml) {
           const qFieldMap = Object.fromEntries((q.fields || []).map(x => [x.field_id, x]));
           body += `<div class="wb-grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr));">` + orderedItems.map((it, idx) => {
             const { f, r, itemType } = it;
@@ -1555,11 +1583,15 @@
               : `<button type="button" class="wb-mode-btn" onclick="splitOpenRule('${esc(r.rule_id)}')" title="拆回为各自独立的单空规则">拆回独立空</button>`;
             const toSkipBtn = `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','skip')" title="作图题等暂不纳入批改与审核">设为忽略</button>`;
             const fidTag = `<span class="wb-fid">${esc(fids.join(" + "))}</span>`;
+            const dupTitleStem = orderedItems.length === 1 && subStem && _normStemCmp(subStem) === _normStemCmp(titleText);
+            const subStemHtml = dupTitleStem
+              ? ""
+              : (subStem ? `<div class="wb-subq-stem">${esc(subStem)} ${fidTag}</div>` : (fallbackLbl ? `<div class="wb-subq-stem">${esc(fallbackLbl)} ${fidTag}</div>` : ""));
             return `
               <div class="wb-open" style="grid-column:1 / -1;" ${hoverAttrs}>
-                ${subStem ? `<div class="wb-subq-stem">${esc(subStem)} ${fidTag}</div>` : (fallbackLbl ? `<div class="wb-subq-stem">${esc(fallbackLbl)} ${fidTag}</div>` : "")}
-                ${_renderTagBar([r.rule_id], r.knowledge_ids || [], r.competency_ids || [])}
-                <div class="basis-lbl"><span>参考解答 / 判分要点（将发给模型判定）：</span><span>${toIntBtn} ${toSkipBtn}</span></div>
+                ${subStemHtml}
+                ${orderedItems.length > 1 ? _renderTagBar([r.rule_id], r.knowledge_ids || [], r.competency_ids || []) : ""}
+                <div class="basis-lbl"><span>参考解答 / 判分要点（将发给模型判定）：${dupTitleStem ? ` ${fidTag}` : ""}</span><span>${toIntBtn} ${toSkipBtn}</span></div>
                 <textarea data-open-rule-id="${esc(r.rule_id)}">${esc(r.basis || "")}</textarea>
                 <div style="margin-top:6px;display:flex;gap:14px;font-size:12px;">
                   <label><input type="checkbox" data-req-sol="${esc(r.rule_id)}" ${r.requires_solution ? "checked" : ""} /> 须写出算式</label>
@@ -1570,11 +1602,9 @@
           }).join("") + `</div>`;
         }
 
-        const rawTitle = (q.title || "").trim();
-        const titleText = /^[\*＊]?\d+[\.．、]/.test(rawTitle) ? rawTitle : `${qi + 1}. ${rawTitle || ("第 " + (qi + 1) + " 题")}`;
         const titleHtml = editStemMode
           ? `<input data-q-title="${esc(q.question_id)}" value="${esc(rawTitle)}" style="width:100%;padding:5px 8px;font-size:15px;font-weight:700;border:1px solid var(--accent);border-radius:6px;margin-bottom:6px;" />`
-          : `<div class="wb-q-title">${esc(titleText)}</div>`;
+          : (inlineTitleHtml || `<div class="wb-q-title">${esc(titleText)}</div>`);
         return `
           <div class="wb-question">
             ${titleHtml}
