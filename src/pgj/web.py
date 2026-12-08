@@ -714,7 +714,27 @@ def create_app(
         latest_page = int(all_subs[0]["page"]) if all_subs else None
         subs = [s for s in all_subs if int(s["page"]) == page] if page is not None else all_subs
         exc = build_exception_list(_effective_runs_with_overrides(subs))
-        cat = CurriculumCatalog.load("curriculum-g2a.json")
+        wbs_by_id = {w["id"]: w for w in store.list_workbooks()}
+        cur_files: list[str] = []
+        for wb_id in {
+            *(str(s.get("workbook_id") or "") for s in subs),
+            *(str(wb.get("id") or "") for wb in store.get_class_workbooks(class_id)),
+        }:
+            cf = str(wbs_by_id.get(wb_id, {}).get("curriculum_file") or "").strip()
+            if cf and cf not in cur_files:
+                cur_files.append(cf)
+        if "curriculum-g2a.json" not in cur_files:
+            cur_files.append("curriculum-g2a.json")
+        merged_kp: dict[str, str] = {}
+        merged_comp: dict[str, str] = {}
+        for cf in reversed(cur_files):
+            try:
+                loaded = CurriculumCatalog.load(cf)
+                merged_kp.update(loaded.knowledge)
+                merged_comp.update(loaded.competencies)
+            except FileNotFoundError:
+                continue
+        cat = CurriculumCatalog(version="merged", knowledge=merged_kp, competencies=merged_comp)
 
         # Per-page, per-field, and per-student statistics
         students_map = store.get_students_map(teacher["id"], is_admin=is_admin)
