@@ -117,6 +117,12 @@ class RequeuePageBody(BaseModel):
     page: int
 
 
+class ReassignSubmissionBody(BaseModel):
+    student_id: str
+    class_id: str | None = None
+    include_sibling_pages: bool = True
+
+
 class WorkbookBody(BaseModel):
     id: str = Field(min_length=1, max_length=64)
     name: str = Field(min_length=1, max_length=120)
@@ -920,18 +926,19 @@ def create_app(
         # Build full-class per-page roster rows (for first-screen single-page grading overview table)
         page_roster_rows: list[dict[str, Any]] = []
         if page is not None:
-            latest_sub_by_stu: dict[str, dict[str, Any]] = {}
+            subs_by_stu: dict[str, list[dict[str, Any]]] = defaultdict(list)
             for sub in subs:
                 sid = str(sub.get("student_id") or "")
-                if sid and sid not in latest_sub_by_stu:
-                    latest_sub_by_stu[sid] = sub
+                if sid:
+                    subs_by_stu[sid].append(sub)
             roster = store.list_students_for_class(class_id, include_inactive=False)
             for st in roster:
                 sid = str(st["id"])
                 seat = str(st.get("seat_no") or "")
                 sname = str(st.get("name") or "")
                 slabel = f"{seat}号 {sname}".strip() if seat else sname
-                sub = latest_sub_by_stu.get(sid)
+                stu_subs = subs_by_stu.get(sid) or []
+                sub = stu_subs[0] if stu_subs else None
                 if not sub:
                     page_roster_rows.append(
                         {
@@ -948,6 +955,8 @@ def create_app(
                             "wrong_questions": [],
                             "submission_id": None,
                             "photo_url": None,
+                            "submission_count": 0,
+                            "submissions": [],
                         }
                     )
                     continue
@@ -983,6 +992,15 @@ def create_app(
                         "wrong_questions": w_qs[:4],
                         "submission_id": sub["id"],
                         "photo_url": f"/api/submissions/{sub['id']}/photo",
+                        "submission_count": len(stu_subs),
+                        "submissions": [
+                            {
+                                "id": s["id"],
+                                "created_at": s["created_at"],
+                                "photo_url": f"/api/submissions/{s['id']}/photo",
+                            }
+                            for s in stu_subs
+                        ],
                     }
                 )
 
@@ -1556,6 +1574,34 @@ def create_app(
             teacher_note=body.note,
             reviewed_by=teacher["username"],
         )
+
+    @app.post("/api/submissions/{submission_id}/reassign")
+    def reassign_submission(
+        submission_id: str,
+        body: ReassignSubmissionBody,
+        request: Request,
+    ) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        is_admin = bool(teacher.get("is_admin"))
+        sub = store.get_submission(submission_id, teacher_id=teacher["id"], is_admin=is_admin)
+        if not sub:
+            raise HTTPException(status_code=404, detail="作业记录不存在")
+        target_class_id = body.class_id or str(sub["class_id"])
+        allowed_cls = {c["id"] for c in _visible_classes(teacher)}
+        if target_class_id not in allowed_cls:
+            raise HTTPException(status_code=403, detail="无权指定该班级")
+        try:
+            res = store.reassign_submission_student(
+                submission_id,
+                new_student_id=body.student_id,
+                new_class_id=target_class_id,
+                include_sibling_pages=body.include_sibling_pages,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not res:
+            raise HTTPException(status_code=404, detail="作业记录不存在")
+        return res
 
     # --- Teacher: Capture Exception Inbox (Unrecognized / Awaiting Answer Key / Archived) ---
     @app.get("/api/capture-pages")

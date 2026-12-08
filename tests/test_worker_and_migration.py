@@ -258,6 +258,126 @@ class WorkerAndMigrationTests(unittest.TestCase):
             im_red.save(red_path, format="JPEG")
             self.assertTrue(has_teacher_red_ink(red_path))
 
+    def test_shared_device_unknown_class_inbox_and_prefix_routing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PGJStore(Path(tmp))
+            store.create_teacher(teacher_id="t_cy", username="cy", display_name="陈", password="pw")
+            store.create_teacher(teacher_id="t_zyj", username="zyj", display_name="郑", password="pw")
+            store.upsert_workbook(
+                workbook_id="2S-SX-KTZYB", name="二上课堂作业本", grade=2, curriculum_file="curriculum-g2a.json", prefix_tag=""
+            )
+            store.upsert_workbook(
+                workbook_id="3S-SX-JDLX", name="三上精典练习", grade=3, curriculum_file="curriculum-g2a.json", prefix_tag="精典"
+            )
+            store.create_class(class_id="c205", teacher_id="t_cy", name="205", workbook_id="2S-SX-KTZYB")
+            store.create_class(class_id="c301", teacher_id="t_zyj", name="301", workbook_id="3S-SX-JDLX")
+            store.create_class(class_id="c302", teacher_id="t_zyj", name="302", workbook_id="3S-SX-JDLX")
+            store.set_class_workbooks("c205", ["2S-SX-KTZYB"], default_workbook_id="2S-SX-KTZYB")
+            store.set_class_workbooks("c301", ["3S-SX-JDLX"], default_workbook_id="3S-SX-JDLX")
+            store.set_class_workbooks("c302", ["3S-SX-JDLX"], default_workbook_id="3S-SX-JDLX")
+            store.add_student(student_id="stu301_11", class_id="c301", seat_no="11", name="十一")
+            raw_tok = store.issue_device_token(
+                device_id="dev-shared",
+                teacher_id="t_cy",
+                class_id="c205",
+                allowed_class_ids=["c205", "c301", "c302"],
+                unlabeled_class_id="c205",
+            )
+            tok_info = store.verify_device_token(raw_tok)
+            assert tok_info is not None
+            import hashlib
+            tok_hash = hashlib.sha256(raw_tok.encode("utf-8")).hexdigest()
+
+            img = _jpeg_bytes()
+            store.record_capture_event(
+                event_id="evt-prefix-nocls",
+                teacher_id="t_cy",
+                class_id="c205",
+                device_id="dev-shared",
+                device_token_hash=tok_hash,
+                captured_at="2026-12-08T13:44:00+08:00",
+                roster_sha256="r",
+                original_bytes=img,
+                page_bytes_list=[img],
+            )
+            vlm = _SequenceVLM(
+                [
+                    {"page": 46, "workbook_prefix": "精典", "class_label": None, "student_number": "11", "already_teacher_marked": False},
+                ]
+            )
+            worker = GradingWorker(store, lambda: vlm)
+            self.assertTrue(worker.process_one())
+
+            # Because c205 does not own '精典' and both c301 & c302 own '精典', it becomes unknown_class (not c205 unknown_workbook)
+            inbox_zyj = store.list_capture_pages("t_zyj", status_filter="actionable", is_admin=False)
+            self.assertEqual(inbox_zyj["actionable_count"], 1)
+            cp = inbox_zyj["items"][0]
+            self.assertEqual(cp["status"], "unknown_class")
+            self.assertIsNone(cp["class_id"])
+
+            # Teacher t_zyj can view and resolve it into c301, transferring ownership to t_zyj
+            resolved = store.resolve_capture_page(
+                cp["id"],
+                teacher_id="t_zyj",
+                is_admin=False,
+                class_id="c301",
+                student_id="stu301_11",
+                workbook_id="3S-SX-JDLX",
+                page=46,
+            )
+            assert resolved is not None
+            self.assertEqual(resolved["teacher_id"], "t_zyj")
+            self.assertEqual(resolved["class_id"], "c301")
+            self.assertEqual(resolved["status"], "requeued")
+
+    def test_reassign_submission_student_syncs_sibling_pages(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PGJStore(Path(tmp))
+            store.create_teacher(teacher_id="t_zyj", username="zyj", display_name="郑", password="pw")
+            store.create_class(class_id="c301", teacher_id="t_zyj", name="301", workbook_id="3S-SX-JDLX")
+            store.add_student(student_id="stu06", class_id="c301", seat_no="06", name="六号")
+            store.add_student(student_id="stu46", class_id="c301", seat_no="46", name="四十六号")
+            img = _jpeg_bytes()
+            sha1, _ = store.store_photo_bytes(img)
+            sha2, _ = store.store_photo_bytes(img)
+            for idx, (pg, sha) in enumerate([(46, sha1), (47, sha2)], start=1):
+                sid = f"evt-dup-p{idx}"
+                store.save_submission(
+                    submission_id=sid,
+                    teacher_id="t_zyj",
+                    class_id="c301",
+                    student_id="stu06",
+                    run={
+                        "workbook_id": "3S-SX-JDLX",
+                        "page": pg,
+                        "frozen_inputs": {"photo_sha256": sha},
+                        "records": {},
+                    },
+                )
+                store.upsert_capture_page(
+                    page_id=sid,
+                    event_id="evt-dup",
+                    position=idx,
+                    teacher_id="t_zyj",
+                    class_id="c301",
+                    workbook_id="3S-SX-JDLX",
+                    page=pg,
+                    student_id="stu06",
+                    photo_sha256=sha,
+                    status="graded",
+                    submission_id=sid,
+                )
+
+            res = store.reassign_submission_student(
+                "evt-dup-p1",
+                new_student_id="stu46",
+                include_sibling_pages=True,
+            )
+            assert res is not None
+            self.assertEqual(sorted(res["updated_submission_ids"]), ["evt-dup-p1", "evt-dup-p2"])
+            self.assertEqual(store.get_submission("evt-dup-p1", teacher_id="t_zyj")["student_id"], "stu46")
+            self.assertEqual(store.get_submission("evt-dup-p2", teacher_id="t_zyj")["student_id"], "stu46")
+
 
 if __name__ == "__main__":
     unittest.main()

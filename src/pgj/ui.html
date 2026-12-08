@@ -1771,6 +1771,7 @@
         attention: rows.filter(r => r.status === "incorrect" || r.status === "uncertain").length,
         clean: rows.filter(r => r.status === "clean").length,
         missing: rows.filter(r => r.status === "missing").length,
+        duplicate: rows.filter(r => (r.submission_count || 0) > 1).length,
       };
       const filterDefs = [
         ["all", `全班 (${counts.all})`],
@@ -1778,14 +1779,23 @@
         ["clean", `全对 (${counts.clean})`],
         ["missing", `未交 (${counts.missing})`],
       ];
-      $("page-roster-filters").innerHTML = filterDefs.map(([k, lbl]) =>
-        `<button type="button" class="btn-dark" style="${_pageRosterFilter === k ? "background:#2563eb;border-color:#3b82f6;color:#fff;" : ""}" onclick="setPageRosterFilter('${k}')">${esc(lbl)}</button>`
-      ).join("");
+      if (counts.duplicate > 0) {
+        filterDefs.push(["duplicate", `重复提交 (${counts.duplicate})`]);
+      } else if (_pageRosterFilter === "duplicate") {
+        _pageRosterFilter = "all";
+      }
+      $("page-roster-filters").innerHTML = filterDefs.map(([k, lbl]) => {
+        const activeStyle = _pageRosterFilter === k
+          ? "background:#2563eb;border-color:#3b82f6;color:#fff;"
+          : (k === "duplicate" ? "border-color:#f59e0b;color:#fcd34d;" : "");
+        return `<button type="button" class="btn-dark" style="${activeStyle}" onclick="setPageRosterFilter('${k}')">${esc(lbl)}</button>`;
+      }).join("");
 
       const filtered = rows.filter(r => {
         if (_pageRosterFilter === "attention") return r.status === "incorrect" || r.status === "uncertain";
         if (_pageRosterFilter === "clean") return r.status === "clean";
         if (_pageRosterFilter === "missing") return r.status === "missing";
+        if (_pageRosterFilter === "duplicate") return (r.submission_count || 0) > 1;
         return true;
       });
       if (!filtered.length) {
@@ -1802,21 +1812,30 @@
         <table class="dash-table">
           <thead>
             <tr>
-              <th style="width:14%;">学号姓名</th>
+              <th style="width:16%;">学号姓名</th>
               <th style="width:9%;">状态</th>
-              <th style="width:15%;">正确率</th>
-              <th style="width:14%;">对 / 错 / 待定</th>
-              <th style="width:36%;">主要错题</th>
-              <th style="width:12%;">原图</th>
+              <th style="width:14%;">正确率</th>
+              <th style="width:13%;">对 / 错 / 待定</th>
+              <th style="width:32%;">主要错题</th>
+              <th style="width:16%;">原图 / 改学号</th>
             </tr>
           </thead>
           <tbody>
             ${filtered.map(r => {
               const accPct = r.accuracy == null ? null : Math.round(r.accuracy * 100);
               const barColor = accPct === 100 ? "#4ade80" : (accPct >= 90 ? "#38bdf8" : "#fb7185");
+              const dupBadge = (r.submission_count || 0) > 1
+                ? `<span style="margin-left:4px;padding:1px 6px;border-radius:99px;background:rgba(245,158,11,0.22);color:#fcd34d;font-size:11px;font-weight:700;" title="该学号当页有 ${r.submission_count} 份提交，可能有其他同学被误识别成此学号">重复×${r.submission_count}</span>`
+                : "";
+              const actionHtml = r.photo_url
+                ? `<div style="display:flex;gap:5px;flex-wrap:wrap;">
+                     <button type="button" class="btn-dark" style="padding:3px 8px;font-size:12px;" onclick="openPreviewModal('${esc(r.photo_url)}','${esc(r.student_label)} · 作业原图')">看原图</button>
+                     <button type="button" class="btn-dark" style="padding:3px 8px;font-size:12px;color:#93c5fd;border-color:#1e3a8a;" onclick="openReassignModal('${esc(r.student_id)}')">改学号</button>
+                   </div>`
+                : `<span style="color:#64748b;">—</span>`;
               return `
                 <tr>
-                  <td><strong>${esc(r.student_label)}</strong></td>
+                  <td><strong>${esc(r.student_label)}</strong>${dupBadge}</td>
                   <td>${statusBadge(r.status)}</td>
                   <td>${accPct == null ? `<span style="color:#64748b;">—</span>` : `
                     <div style="display:flex;align-items:center;gap:6px;">
@@ -1826,7 +1845,7 @@
                   </td>
                   <td>${r.status === "missing" ? `<span style="color:#64748b;">—</span>` : `<span style="color:#4ade80;">${r.correct_fields}</span> / <span style="color:${r.incorrect_fields ? "#fb7185" : "#64748b"};font-weight:700;">${r.incorrect_fields}</span> / <span style="color:${r.uncertain_fields ? "#fbbf24" : "#64748b"};">${r.uncertain_fields}</span>`}</td>
                   <td style="font-size:12px;color:#cbd5e1;">${r.status === "missing" ? `<span style="color:#64748b;">未检测到提交</span>` : (esc((r.wrong_questions || []).join("；")) || `<span style="color:#4ade80;">全部正确</span>`)}</td>
-                  <td>${r.photo_url ? `<button type="button" class="btn-dark" style="padding:3px 8px;font-size:12px;" onclick="openPreviewModal('${esc(r.photo_url)}','${esc(r.student_label)} · 作业原图')">看原图</button>` : `<span style="color:#64748b;">—</span>`}</td>
+                  <td>${actionHtml}</td>
                 </tr>
               `;
             }).join("")}
@@ -1835,6 +1854,89 @@
       `;
     }
     window.setPageRosterFilter = f => { _pageRosterFilter = f; renderPageRosterTable(); };
+
+    window.openReassignModal = (studentId) => {
+      const rows = _lastPageRosterRows || [];
+      const row = rows.find(r => r.student_id === studentId);
+      if (!row || !(row.submissions || []).length) return;
+      const subs = row.submissions;
+      const oldModal = document.getElementById("reassign-student-modal");
+      if (oldModal) oldModal.remove();
+
+      const stuOpts = rows
+        .slice()
+        .sort((a, b) => (a.status === "missing" ? 0 : 1) - (b.status === "missing" ? 0 : 1) || String(a.student_number).localeCompare(String(b.student_number)))
+        .map(st => {
+          const tag = st.status === "missing" ? "（未交）" : (st.student_id === studentId ? "（当前）" : "");
+          return `<option value="${esc(st.student_id)}" ${st.student_id === studentId ? "disabled" : ""}>${esc(st.student_label)}${tag}</option>`;
+        })
+        .join("");
+
+      const subsHtml = subs.map((s, idx) => {
+        const ts = (s.created_at || "").replace("T", " ").slice(5, 19);
+        return `
+          <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid #334155;border-radius:6px;margin-bottom:6px;cursor:pointer;background:#0f172a;">
+            <span style="display:flex;align-items:center;gap:6px;font-size:13px;color:#e2e8f0;">
+              <input type="radio" name="reassign-sub-id" value="${esc(s.id)}" ${idx === 0 ? "checked" : ""}>
+              第 ${idx + 1} 份（${esc(ts)}）
+            </span>
+            <button type="button" class="btn-dark" style="padding:2px 8px;font-size:12px;" onclick="event.preventDefault();openPreviewModal('${esc(s.photo_url)}','${esc(row.student_label)} · 第${idx + 1}份原图')">看原图</button>
+          </label>
+        `;
+      }).join("");
+
+      const modal = document.createElement("div");
+      modal.id = "reassign-student-modal";
+      modal.style.cssText = "position:fixed;inset:0;background:rgba(15,23,42,0.72);z-index:9998;display:flex;align-items:center;justify-content:center;padding:16px;";
+      modal.innerHTML = `
+        <div style="background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:12px;max-width:440px;width:100%;padding:18px;box-shadow:0 20px 50px rgba(0,0,0,0.5);">
+          <div style="font-size:16px;font-weight:700;margin-bottom:10px;">修正归属学号（当前：${esc(row.student_label)}）</div>
+          <div style="font-size:12px;color:#94a3b8;margin-bottom:10px;">直接改绑已有批改结果，不重新调用模型、不产生额外费用。</div>
+          <div style="margin-bottom:10px;">
+            <div style="font-size:12px;color:#cbd5e1;margin-bottom:4px;">选择要改绑的作业原图：</div>
+            ${subsHtml}
+          </div>
+          <div style="margin-bottom:10px;">
+            <label style="display:block;font-size:12px;color:#cbd5e1;margin-bottom:4px;">改绑为本班哪位学生：</label>
+            <select id="reassign-target-stu" style="width:100%;padding:8px;border-radius:6px;background:#0f172a;color:#f8fafc;border:1px solid #475569;font-size:13px;">
+              <option value="">请选择目标学生...</option>
+              ${stuOpts}
+            </select>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#cbd5e1;margin-bottom:14px;cursor:pointer;">
+            <input type="checkbox" id="reassign-include-siblings" checked>
+            同时改绑同一次双页拍摄的另一页（如 P46+P47）
+          </label>
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" class="btn-dark" onclick="document.getElementById('reassign-student-modal')?.remove()">取消</button>
+            <button type="button" class="btn primary" onclick="submitReassignStudent()">确认改绑</button>
+          </div>
+        </div>
+      `;
+      modal.addEventListener("click", e => { if (e.target === modal) modal.remove(); });
+      document.body.appendChild(modal);
+    };
+
+    window.submitReassignStudent = async () => {
+      const checked = document.querySelector('input[name="reassign-sub-id"]:checked');
+      const targetStu = $("reassign-target-stu")?.value;
+      const includeSibs = Boolean($("reassign-include-siblings")?.checked);
+      if (!checked || !targetStu) {
+        alert("请先选择目标学生");
+        return;
+      }
+      try {
+        const res = await api(`/api/submissions/${encodeURIComponent(checked.value)}/reassign`, {
+          method: "POST",
+          body: JSON.stringify({ student_id: targetStu, include_sibling_pages: includeSibs }),
+        });
+        document.getElementById("reassign-student-modal")?.remove();
+        alert(`已改绑给 ${res.student_seat_no}号 ${res.student_name}（共更新 ${res.updated_submission_ids.length} 页）`);
+        await loadSummary();
+      } catch (e) {
+        alert("改绑失败：" + e.message);
+      }
+    };
 
     async function loadSummary(forcedClassId = null, forcedPage = null) {
       const { classes } = await api("/api/classes");

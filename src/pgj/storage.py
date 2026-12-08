@@ -1782,7 +1782,7 @@ class PGJStore:
                 "student_id, photo_sha256, status, detected_class, detected_student_no, detected_prefix, "
                 "has_blue_star, force_unmarked, error_message, submission_id, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(id) DO UPDATE SET class_id=excluded.class_id, workbook_id=excluded.workbook_id, "
+                "ON CONFLICT(id) DO UPDATE SET teacher_id=excluded.teacher_id, class_id=excluded.class_id, workbook_id=excluded.workbook_id, "
                 "page=excluded.page, student_id=excluded.student_id, status=excluded.status, "
                 "detected_class=excluded.detected_class, detected_student_no=excluded.detected_student_no, "
                 "detected_prefix=excluded.detected_prefix, has_blue_star=excluded.has_blue_star, "
@@ -1812,6 +1812,52 @@ class PGJStore:
             )
         return {"id": page_id, "status": status, "updated_at": now}
 
+    def _shared_device_ids_for_teacher(self, conn: sqlite3.Connection, teacher_id: str) -> list[str]:
+        """Return active device_ids whose allowed classes include any class owned by teacher_id."""
+        owned_class_ids = {
+            str(r["id"])
+            for r in conn.execute("SELECT id FROM classes WHERE teacher_id = ?", (teacher_id,)).fetchall()
+        }
+        if not owned_class_ids:
+            return []
+        rows = conn.execute(
+            "SELECT device_id, class_id, allowed_class_ids_json FROM device_tokens WHERE revoked = 0"
+        ).fetchall()
+        shared: list[str] = []
+        seen: set[str] = set()
+        for r in rows:
+            dev_id = str(r["device_id"])
+            if dev_id in seen:
+                continue
+            allowed = {str(r["class_id"])}
+            try:
+                for cid in json.loads(r["allowed_class_ids_json"] or "[]"):
+                    allowed.add(str(cid))
+            except Exception:
+                pass
+            if allowed & owned_class_ids:
+                seen.add(dev_id)
+                shared.append(dev_id)
+        return shared
+
+    def _capture_page_scope_sql(
+        self, conn: sqlite3.Connection, teacher_id: str
+    ) -> tuple[str, list[Any]]:
+        """SQL predicate + params for capture_pages visible to a non-admin teacher.
+
+        Includes pages owned by the teacher AND 'unknown_class' pages uploaded by any
+        multi-class capture device authorized for one of this teacher's classes.
+        """
+        shared_devices = self._shared_device_ids_for_teacher(conn, teacher_id)
+        if not shared_devices:
+            return "teacher_id = ?", [teacher_id]
+        dev_ph = ",".join("?" for _ in shared_devices)
+        sql = (
+            "(teacher_id = ? OR (status = 'unknown_class' AND event_id IN "
+            f"(SELECT event_id FROM capture_events WHERE device_id IN ({dev_ph}))))"
+        )
+        return sql, [teacher_id, *shared_devices]
+
     def list_capture_pages(
         self,
         teacher_id: str,
@@ -1825,9 +1871,10 @@ class PGJStore:
                     "SELECT status, COUNT(*) as cnt FROM capture_pages GROUP BY status"
                 ).fetchall()
             else:
+                scope_sql, scope_params = self._capture_page_scope_sql(conn, teacher_id)
                 counts_rows = conn.execute(
-                    "SELECT status, COUNT(*) as cnt FROM capture_pages WHERE teacher_id = ? GROUP BY status",
-                    (teacher_id,),
+                    f"SELECT status, COUNT(*) as cnt FROM capture_pages WHERE {scope_sql} GROUP BY status",
+                    scope_params,
                 ).fetchall()
             counts = {r["status"]: int(r["cnt"]) for r in counts_rows}
             actionable_count = sum(counts.get(st, 0) for st in ACTIONABLE_CAPTURE_STATUSES)
@@ -1842,9 +1889,9 @@ class PGJStore:
                     ).fetchall()
                 else:
                     rows = conn.execute(
-                        f"SELECT * FROM capture_pages WHERE teacher_id = ? AND status IN ({placeholders}) "
+                        f"SELECT * FROM capture_pages WHERE {scope_sql} AND status IN ({placeholders}) "
                         "ORDER BY updated_at DESC LIMIT 200",
-                        [teacher_id, *ACTIONABLE_CAPTURE_STATUSES],
+                        [*scope_params, *ACTIONABLE_CAPTURE_STATUSES],
                     ).fetchall()
             elif status_filter == "all":
                 if is_admin:
@@ -1853,8 +1900,8 @@ class PGJStore:
                     ).fetchall()
                 else:
                     rows = conn.execute(
-                        "SELECT * FROM capture_pages WHERE teacher_id = ? ORDER BY updated_at DESC LIMIT 200",
-                        (teacher_id,),
+                        f"SELECT * FROM capture_pages WHERE {scope_sql} ORDER BY updated_at DESC LIMIT 200",
+                        scope_params,
                     ).fetchall()
             else:
                 if is_admin:
@@ -1865,9 +1912,9 @@ class PGJStore:
                     ).fetchall()
                 else:
                     rows = conn.execute(
-                        "SELECT * FROM capture_pages WHERE teacher_id = ? AND status = ? "
+                        f"SELECT * FROM capture_pages WHERE {scope_sql} AND status = ? "
                         "ORDER BY updated_at DESC LIMIT 200",
-                        (teacher_id, status_filter),
+                        [*scope_params, status_filter],
                     ).fetchall()
         items = []
         for r in rows:
@@ -1893,9 +1940,10 @@ class PGJStore:
                     (page_id,),
                 ).fetchone()
             else:
+                scope_sql, scope_params = self._capture_page_scope_sql(conn, teacher_id)
                 row = conn.execute(
-                    "SELECT * FROM capture_pages WHERE id = ? AND teacher_id = ?",
-                    (page_id, teacher_id),
+                    f"SELECT * FROM capture_pages WHERE id = ? AND {scope_sql}",
+                    [page_id, *scope_params],
                 ).fetchone()
         if not row:
             return None
@@ -1933,35 +1981,99 @@ class PGJStore:
                 cls_row = conn.execute("SELECT teacher_id FROM classes WHERE id = ?", (new_cls,)).fetchone()
                 if cls_row and cls_row["teacher_id"]:
                     target_teacher_id = str(cls_row["teacher_id"])
-            if is_admin:
-                conn.execute(
-                    "UPDATE capture_pages SET teacher_id=?, class_id=?, student_id=?, workbook_id=?, page=?, "
-                    "force_unmarked=?, status='requeued', error_message='', updated_at=? "
-                    "WHERE id=?",
-                    (target_teacher_id, new_cls, new_stu, new_wb, new_pg, 1 if new_force else 0, now, page_id),
-                )
-            else:
-                conn.execute(
-                    "UPDATE capture_pages SET class_id=?, student_id=?, workbook_id=?, page=?, "
-                    "force_unmarked=?, status='requeued', error_message='', updated_at=? "
-                    "WHERE id=? AND teacher_id=?",
-                    (new_cls, new_stu, new_wb, new_pg, 1 if new_force else 0, now, page_id, teacher_id),
-                )
-        return self.get_capture_page(page_id, teacher_id=teacher_id, is_admin=is_admin)
+            conn.execute(
+                "UPDATE capture_pages SET teacher_id=?, class_id=?, student_id=?, workbook_id=?, page=?, "
+                "force_unmarked=?, status='requeued', error_message='', updated_at=? "
+                "WHERE id=?",
+                (target_teacher_id, new_cls, new_stu, new_wb, new_pg, 1 if new_force else 0, now, page_id),
+            )
+        return self.get_capture_page(page_id, teacher_id=target_teacher_id if not is_admin else teacher_id, is_admin=is_admin)
 
     def discard_capture_page(self, page_id: str, *, teacher_id: str, is_admin: bool = False) -> bool:
+        cur = self.get_capture_page(page_id, teacher_id=teacher_id, is_admin=is_admin)
+        if not cur:
+            return False
         with self._conn() as conn:
-            if is_admin:
-                cur = conn.execute(
-                    "UPDATE capture_pages SET status='discarded', updated_at=? WHERE id=?",
-                    (beijing_now_iso(), page_id),
+            cur_upd = conn.execute(
+                "UPDATE capture_pages SET status='discarded', updated_at=? WHERE id=?",
+                (beijing_now_iso(), page_id),
+            )
+            return cur_upd.rowcount == 1
+
+    def reassign_submission_student(
+        self,
+        submission_id: str,
+        *,
+        new_student_id: str,
+        new_class_id: str | None = None,
+        include_sibling_pages: bool = True,
+    ) -> dict[str, Any] | None:
+        """Reassign a graded submission (and optionally its sibling spread pages) to another student without re-grading."""
+        with self._conn() as conn:
+            sub = conn.execute(
+                "SELECT id, teacher_id, class_id, student_id, page FROM submissions WHERE id = ?",
+                (submission_id,),
+            ).fetchone()
+            if not sub:
+                return None
+            target_class_id = new_class_id or str(sub["class_id"])
+            cls_row = conn.execute(
+                "SELECT id, teacher_id FROM classes WHERE id = ?", (target_class_id,)
+            ).fetchone()
+            if not cls_row:
+                raise ValueError("目标班级不存在")
+            stu_row = conn.execute(
+                "SELECT id, class_id, seat_no, name FROM students WHERE id = ?",
+                (new_student_id,),
+            ).fetchone()
+            if not stu_row or str(stu_row["class_id"]) != target_class_id:
+                raise ValueError("目标学生不属于所选班级")
+
+            target_teacher_id = str(cls_row["teacher_id"])
+            old_student_id = sub["student_id"]
+            sub_ids: list[str] = [submission_id]
+            cp_ids: list[str] = []
+
+            cp = conn.execute(
+                "SELECT id, event_id FROM capture_pages WHERE submission_id = ?",
+                (submission_id,),
+            ).fetchone()
+            if cp:
+                if include_sibling_pages and cp["event_id"]:
+                    sibs = conn.execute(
+                        "SELECT id, submission_id, student_id FROM capture_pages WHERE event_id = ?",
+                        (cp["event_id"],),
+                    ).fetchall()
+                    for s in sibs:
+                        if s["id"] == cp["id"] or (old_student_id is not None and s["student_id"] == old_student_id):
+                            cp_ids.append(str(s["id"]))
+                            if s["submission_id"] and str(s["submission_id"]) not in sub_ids:
+                                sub_ids.append(str(s["submission_id"]))
+                else:
+                    cp_ids.append(str(cp["id"]))
+
+            now = beijing_now_iso()
+            sub_ph = ",".join("?" for _ in sub_ids)
+            conn.execute(
+                f"UPDATE submissions SET teacher_id = ?, class_id = ?, student_id = ? WHERE id IN ({sub_ph})",
+                [target_teacher_id, target_class_id, new_student_id, *sub_ids],
+            )
+            if cp_ids:
+                cp_ph = ",".join("?" for _ in cp_ids)
+                conn.execute(
+                    f"UPDATE capture_pages SET teacher_id = ?, class_id = ?, student_id = ?, updated_at = ? "
+                    f"WHERE id IN ({cp_ph})",
+                    [target_teacher_id, target_class_id, new_student_id, now, *cp_ids],
                 )
-            else:
-                cur = conn.execute(
-                    "UPDATE capture_pages SET status='discarded', updated_at=? WHERE id=? AND teacher_id=?",
-                    (beijing_now_iso(), page_id, teacher_id),
-                )
-            return cur.rowcount == 1
+        return {
+            "submission_id": submission_id,
+            "updated_submission_ids": sub_ids,
+            "updated_capture_page_ids": cp_ids,
+            "class_id": target_class_id,
+            "student_id": new_student_id,
+            "student_seat_no": str(stu_row["seat_no"]),
+            "student_name": str(stu_row["name"]),
+        }
 
     def requeue_awaiting_answer_key(
         self,

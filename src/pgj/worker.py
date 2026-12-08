@@ -501,12 +501,33 @@ class GradingWorker:
                 raw_prefix = h["workbook_prefix"]
                 eff_prefix = raw_prefix if raw_prefix not in (None, "?") else (shared_prefix or raw_prefix)
                 eff_class_id = self.store.match_class_label(allowed_classes, eff_class_label)
-                eff_teacher_id = class_owner_map.get(eff_class_id, teacher_id) if eff_class_id else teacher_id
                 eff_wb = (
                     self.store.resolve_workbook_for_class(eff_class_id, eff_prefix)
                     if eff_class_id
                     else None
                 )
+                # When class label is missing and fallback unlabeled_default class does not own the
+                # detected workbook prefix (e.g. '精典'), route by prefix within allowed_classes
+                # instead of misfiling into the unlabeled_default class as unknown_workbook.
+                if (
+                    not eff_class_label
+                    and eff_class_id
+                    and eff_prefix
+                    and eff_prefix != "?"
+                    and eff_wb is None
+                ):
+                    prefix_matches: list[tuple[str, str]] = []
+                    for c in allowed_classes:
+                        cid = str(c["id"])
+                        wb_match = self.store.resolve_workbook_for_class(cid, eff_prefix)
+                        if wb_match:
+                            prefix_matches.append((cid, wb_match))
+                    if len(prefix_matches) == 1:
+                        eff_class_id, eff_wb = prefix_matches[0]
+                    elif len(prefix_matches) > 1:
+                        eff_class_id = None
+                        eff_wb = None
+                eff_teacher_id = class_owner_map.get(eff_class_id, teacher_id) if eff_class_id else teacher_id
                 eff_stu_id = (
                     self.store.find_student_by_seat_no(eff_class_id, eff_student_no)
                     if eff_class_id
