@@ -16,7 +16,7 @@ from .vlm import VLMClient, crop_question_region
 
 GRADING_RUN_SCHEMA = "pgj-v3-grading-run-v1"
 WHOLE_PAGE_PROMPT_VERSION = "whole-page-v2"
-OPEN_GRADER_PROMPT_VERSION = "open-grader-v2"
+OPEN_GRADER_PROMPT_VERSION = "open-grader-v3"
 LOCAL_REREAD_PROMPT_VERSION = "local-reread-v2"
 
 WHOLE_PAGE_SYSTEM = (
@@ -50,7 +50,8 @@ LOCAL_REREAD_SYSTEM = (
 OPEN_GRADER_SYSTEM = (
     "你是小学二年级数学独立阅卷员。你【看不到图片】，只根据学生的文字转写和评分依据进行严谨判分。\n"
     f"{GRADE_TWO_CONVENTIONS}\n"
-    "仅输出合法 JSON：{\"judgments\": {\"<rule_id>\": {\"verdict\": \"correct|incorrect|uncertain\", \"reason\": \"简短理由\"}}}。"
+    "每条规则请先在 reason 中简短核对算式、因数顺序、数值结果和必答结论是否正确，再给出与 reason 完全一致的 verdict。\n"
+    "仅输出合法 JSON：{\"judgments\": {\"<rule_id>\": {\"reason\": \"简短核对理由\", \"verdict\": \"correct|incorrect|uncertain\"}}}。"
 )
 
 

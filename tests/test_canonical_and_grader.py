@@ -4,8 +4,19 @@ from __future__ import annotations
 
 import unittest
 
-from pgj.answer_key import SCHEMA_VERSION, build_transcription_checklist, validate_answer_key
-from pgj.canonical import matches_with_pinyin, normalize_text, parse_chinese_integer, parse_integer_answer
+from pgj.answer_key import (
+    SCHEMA_VERSION,
+    build_transcription_checklist,
+    disambiguate_single_slot_labels,
+    validate_answer_key,
+)
+from pgj.canonical import (
+    matches_choice_symbol,
+    matches_with_pinyin,
+    normalize_text,
+    parse_chinese_integer,
+    parse_integer_answer,
+)
 from pgj.evaluator import evaluate_field, summarize_metrics
 from pgj.grader import grade_deterministic
 
@@ -173,6 +184,116 @@ class CanonicalAndGraderTests(unittest.TestCase):
         self.assertEqual(judgments["q11_f2"].verdict, "correct")
         self.assertEqual(judgments["q11_f3"].verdict, "incorrect")
         self.assertNotIn("q12_f1", judgments)
+
+    def test_choice_symbol_normalization_for_judgement_questions(self) -> None:
+        self.assertTrue(matches_choice_symbol("X", {"×", "✗"}))
+        self.assertTrue(matches_choice_symbol("x", {"×"}))
+        self.assertTrue(matches_choice_symbol("✘", {"×", "✗"}))
+        self.assertTrue(matches_choice_symbol("✔", {"√", "✓"}))
+        # Safety: must not leak across tick/cross or affect letter choices
+        self.assertFalse(matches_choice_symbol("X", {"√", "✓"}))
+        self.assertFalse(matches_choice_symbol("√", {"×", "✗"}))
+        self.assertFalse(matches_choice_symbol("X", {"A", "C"}))
+
+        ak = {
+            "rules": [
+                {"rule_id": "r1", "kind": "choice", "field_ids": ["q1_f1"], "accepted": ["×", "✗"]},
+                {"rule_id": "r2", "kind": "choice", "field_ids": ["q1_f2"], "accepted": ["×", "✗"]},
+                {"rule_id": "r3", "kind": "choice", "field_ids": ["q1_f3"], "accepted": ["√", "✓"]},
+                {"rule_id": "r4", "kind": "choice", "field_ids": ["q1_f4"], "accepted": ["A"]},
+            ]
+        }
+        judgments, pending = grade_deterministic(
+            ak,
+            {
+                "q1_f1": {"status": "written", "literal": "X"},
+                "q1_f2": {"status": "written", "literal": "√"},
+                "q1_f3": {"status": "written", "literal": "✔"},
+                "q1_f4": {"status": "written", "literal": "X"},
+            },
+        )
+        self.assertEqual(pending, [])
+        self.assertEqual(judgments["q1_f1"].verdict, "correct")
+        self.assertEqual(judgments["q1_f1"].reason, "choice_symbol_match")
+        self.assertEqual(judgments["q1_f2"].verdict, "incorrect")
+        self.assertEqual(judgments["q1_f3"].verdict, "correct")
+        self.assertEqual(judgments["q1_f4"].verdict, "incorrect")
+
+    def test_open_question_ordered_factors_inferred_from_basis(self) -> None:
+        ak = {
+            "page": 50,
+            "rules": [
+                {
+                    "rule_id": "r14",
+                    "kind": "open_question",
+                    "field_ids": ["q3_2_f1"],
+                    "requires_solution": True,
+                    "basis": "碰碰车每次9元、2次，按每份数在前9×2=18元。",
+                },
+                {
+                    "rule_id": "r15",
+                    "kind": "open_question",
+                    "field_ids": ["q3_3_f1"],
+                    "requires_solution": True,
+                    "ordered_factors": False,
+                    "basis": "按每份数在前9×2=18元（已显式关闭顺序要求）。",
+                },
+            ],
+        }
+        _, pending = grade_deterministic(
+            ak,
+            {
+                "q3_2_f1": {"status": "written", "literal": "2×9=18"},
+                "q3_3_f1": {"status": "written", "literal": "2×9=18"},
+            },
+        )
+        by_rid = {p["rule_id"]: p for p in pending}
+        self.assertTrue(by_rid["r14"]["ordered_factors"])
+        self.assertFalse(by_rid["r15"]["ordered_factors"])
+
+    def test_multi_blank_prompt_label_validation_and_disambiguation(self) -> None:
+        ak = {
+            "schema": SCHEMA_VERSION,
+            "page": 14,
+            "status": "draft",
+            "questions": [
+                {
+                    "question_id": "q11",
+                    "title": "11. 根据右图填空。",
+                    "fields": [
+                        {
+                            "field_id": "q11_f6",
+                            "prompt_label": "⑤科技城的（ ）面有学校",
+                            "display_template": "⑤科技城的({{slot}})面有学校和",
+                            "slot_kind": "choice",
+                        },
+                        {
+                            "field_id": "q11_f7",
+                            "prompt_label": "⑤科技城的（ ）面有学校和（ ）",
+                            "display_template": "{{slot}}。",
+                            "slot_kind": "choice",
+                        },
+                    ],
+                }
+            ],
+            "rules": [
+                {"rule_id": "r8", "field_ids": ["q11_f6"], "kind": "choice", "accepted": ["西"]},
+                {"rule_id": "r9", "field_ids": ["q11_f7"], "kind": "choice", "accepted": ["图书馆"]},
+            ],
+        }
+        errs = validate_answer_key(ak)
+        self.assertTrue(any("q11_f7" in e and "multiple empty blanks" in e for e in errs))
+
+        # Non-mutating checklist generation already disambiguates legacy stored keys
+        checklist = build_transcription_checklist(ak)
+        self.assertIn("q11_f7（口诀/文字空）：⑤科技城的___面有学校和（ ）", checklist)
+        self.assertEqual(ak["questions"][0]["fields"][1]["prompt_label"], "⑤科技城的（ ）面有学校和（ ）")
+
+        # Explicit disambiguation fixes the key in-place so validation passes
+        changed = disambiguate_single_slot_labels(ak)
+        self.assertEqual(changed, 1)
+        self.assertEqual(ak["questions"][0]["fields"][1]["prompt_label"], "⑤科技城的___面有学校和（ ）")
+        self.assertEqual(validate_answer_key(ak), [])
 
 
 if __name__ == "__main__":

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = "pgj-v3-answer-key-v1"
 CURRICULUM_DIR = Path(__file__).parent / "curriculum"
+_EMPTY_BLANK_RE = re.compile(r"[（(]\s*[)）]")
 
 
 def is_grade_two(
@@ -84,6 +86,66 @@ def format_integer_expected(rule: dict[str, Any]) -> str:
     if _is_strict_int(exp):
         return str(exp)
     return ""
+
+
+def _disambiguate_prompt_label(
+    label: str,
+    prev_labels: list[str],
+    display_template: str = "",
+) -> str:
+    """Keep only one empty blank placeholder in a single-slot prompt_label."""
+    matches = list(_EMPTY_BLANK_RE.finditer(label))
+    if len(matches) <= 1:
+        return label
+    lead = label[: matches[0].start()].strip()
+    prior_same = 0
+    for prev in prev_labels:
+        if len(lead) >= 2 and prev.startswith(lead):
+            prior_same += 1
+        elif len(prev) >= 4 and len(label) >= 4 and prev[:4] == label[:4]:
+            prior_same += 1
+    if prior_same > 0:
+        target_idx = min(prior_same, len(matches) - 1)
+    elif display_template.strip().startswith("{{slot}}"):
+        target_idx = len(matches) - 1
+    else:
+        target_idx = 0
+
+    parts: list[str] = []
+    pos = 0
+    for idx, m in enumerate(matches):
+        parts.append(label[pos : m.start()])
+        parts.append(m.group(0) if idx == target_idx else "___")
+        pos = m.end()
+    parts.append(label[pos:])
+    return "".join(parts)
+
+
+def disambiguate_single_slot_labels(ak: dict[str, Any]) -> int:
+    """Disambiguate single-slot integer/choice prompt_labels that contain multiple empty blanks."""
+    single_slot_fids = {
+        r["field_ids"][0]
+        for r in ak.get("rules", [])
+        if r.get("kind") in ("integer", "choice") and len(r.get("field_ids", [])) == 1
+    }
+    changed = 0
+    for q in ak.get("questions", []):
+        prev_labels: list[str] = []
+        for f in q.get("fields", []):
+            fid = f.get("field_id", "")
+            raw_lbl = str(f.get("prompt_label", ""))
+            if fid in single_slot_fids and raw_lbl:
+                fixed = _disambiguate_prompt_label(
+                    raw_lbl,
+                    prev_labels,
+                    str(f.get("display_template", "")),
+                )
+                if fixed != raw_lbl:
+                    f["prompt_label"] = fixed
+                    changed += 1
+            if raw_lbl:
+                prev_labels.append(raw_lbl)
+    return changed
 
 
 def validate_answer_key(
@@ -171,6 +233,21 @@ def validate_answer_key(
                 if comp not in catalog.competencies:
                     errors.append(f"rule {rid} references unknown competency_id {comp!r}")
 
+    single_slot_fids = {
+        r["field_ids"][0]
+        for r in rules
+        if r.get("kind") in ("integer", "choice") and len(r.get("field_ids", [])) == 1
+    }
+    for q in questions:
+        for f in q.get("fields", []) or []:
+            fid = f.get("field_id", "")
+            if fid in single_slot_fids:
+                lbl = str(f.get("prompt_label", ""))
+                if len(_EMPTY_BLANK_RE.findall(lbl)) > 1:
+                    errors.append(
+                        f"field {fid} prompt_label contains multiple empty blanks; disambiguate to 1 blank"
+                    )
+
     expected_set = set(seen_fids)
     covered_set = set(covered_fids)
     if expected_set != covered_set:
@@ -203,6 +280,7 @@ def build_transcription_checklist(ak: dict[str, Any]) -> str:
 
         # If V3 answer key has prompt_label, use pure text checklist (zero coordinates)
         if any("prompt_label" in f for f in fids):
+            prev_labels: list[str] = []
             for f in fids:
                 fid = f["field_id"]
                 kind = f.get("slot_kind") or rule_kind_by_fid.get(fid, "unknown")
@@ -211,7 +289,18 @@ def build_transcription_checklist(ak: dict[str, Any]) -> str:
                     if kind == "open_question"
                     else ("口诀/文字空" if kind == "choice" else "数字空")
                 )
-                label = f.get("prompt_label", "")
+                raw_label = str(f.get("prompt_label", ""))
+                label = (
+                    _disambiguate_prompt_label(
+                        raw_label,
+                        prev_labels,
+                        str(f.get("display_template", "")),
+                    )
+                    if kind in ("integer", "choice") and raw_label
+                    else raw_label
+                )
+                if raw_label:
+                    prev_labels.append(raw_label)
                 lines.append(f"  - {fid}（{tag}）：{label}" if label else f"  - {fid}（{tag}）")
         else:
             # Backward-compatible layout rows for Phase 0 extracted keys

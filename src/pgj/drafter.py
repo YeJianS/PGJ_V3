@@ -22,7 +22,13 @@ from typing import Any
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from .answer_key import SCHEMA_VERSION, CurriculumCatalog, is_grade_two, validate_answer_key
+from .answer_key import (
+    SCHEMA_VERSION,
+    CurriculumCatalog,
+    disambiguate_single_slot_labels,
+    is_grade_two,
+    validate_answer_key,
+)
 from .vlm import CallUsage, VLMClient
 
 DRAFTER_PROMPT_VERSION = "drafter-v4-decoupled"
@@ -38,7 +44,8 @@ STRUCTURE_SYSTEM_PROMPT = (
     "   - 若某道大题带有插图、示意图、情景图或配图表格，仅在大题级可选提供 figure_box: [xmin, ymin, xmax, ymax]（0..1000 归一化坐标），"
     "用于系统裁剪原题配图（不参与判分）。无插图则省略。\n"
     "   - 为每个学生作答空分配唯一空号（如 q1_f1, q1_f2...），必须提供：\n"
-    "     * prompt_label：简短纯文字题面（不含答案，如“9×4=”、“( )×9=54”；若是看图填物品长度/数量，尽量写出具体物品名称，如“铅笔长( )个□”、“美工刀长( )个□”，不要笼统写“第三件物品”）；\n"
+    "     * prompt_label：简短纯文字题面（不含答案，如“9×4=”、“( )×9=54”；若是看图填物品长度/数量，尽量写出具体物品名称，如“铅笔长( )个□”、“美工刀长( )个□”，不要笼统写“第三件物品”）；"
+    "【硬性要求】每个单空 field 的 prompt_label 最多只能包含 1 个空括号 ( ) / （ ）！若一句话含多个空（如“科技城的（ ）面有学校和（ ）”），必须把非当前空替换为 ___ 或只截取当前空半句（如“科技城的___面有学校和（ ）”），严禁把多个空括号同时放进一个单空的 prompt_label！\n"
     "     * display_template：原版式填空模板，用 {{slot}} 标记填空框位置（如“9×4={{slot}}”、“({{slot}})×9=54”）；"
     "【硬性要求】每个单空 field 的 display_template 只能包含 1 个 {{slot}}！若一句话里有两个空（如“铅笔长( )厘米，橡皮长( )厘米”），必须拆分为两个独立的短模板（如“（1）铅笔长({{slot}})厘米”与“橡皮长({{slot}})厘米”），严禁把整句含两个空重复填进两个 field！\n"
     "     * question_text：若是应用题/解答题或带独立小问文字，填写该小问的完整原题文字。\n"
@@ -572,5 +579,6 @@ def draft_answer_key_from_blank_page(
             "steps": step_logs,
         },
     }
+    disambiguate_single_slot_labels(answer_key)
     errors = validate_answer_key(answer_key, catalog=cat)
     return answer_key, errors

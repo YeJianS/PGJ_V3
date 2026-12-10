@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from .answer_key import (
     CurriculumCatalog,
+    disambiguate_single_slot_labels,
     format_integer_expected,
     render_teacher_review_markdown,
     validate_answer_key,
@@ -1283,6 +1284,7 @@ def create_app(
             ak["workbook_id"] = workbook_id
         ak["status"] = "teacher_approved" if body.approve else "draft"
         cat = _catalog_for_workbook(str(ak.get("workbook_id") or workbook_id or "WB-G2A-2025"))
+        disambiguate_single_slot_labels(ak)
         errors = validate_answer_key(ak, catalog=cat)
         if errors:
             raise HTTPException(status_code=422, detail={"validation_errors": errors})

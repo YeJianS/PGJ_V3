@@ -111,7 +111,7 @@ class VLMClient:
         load_dotenv()
         self.endpoint = endpoint or os.environ["PGJ_VLM_ENDPOINT"]
         self.api_key = api_key or os.environ["PGJ_VLM_API_KEY"]
-        self.model = model or os.environ.get("PGJ_VLM_MODEL", "qwen3-vl-plus")
+        self.model = model or os.environ.get("PGJ_VLM_MODEL", "glm-5.3-flash")
         self.timeout_seconds = timeout_seconds or float(
             os.environ.get("PGJ_VLM_TIMEOUT_SECONDS", "180")
         )

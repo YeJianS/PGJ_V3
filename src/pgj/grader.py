@@ -6,22 +6,34 @@ from dataclasses import dataclass
 from typing import Any
 
 from .answer_key import default_ordered_factors
-from .canonical import matches_with_pinyin, normalize_choice_answer, parse_integer_answer, spelling
+from .canonical import (
+    matches_choice_symbol,
+    matches_with_pinyin,
+    normalize_choice_answer,
+    parse_integer_answer,
+    spelling,
+)
 
 GRADE_TWO_CONVENTIONS = (
-    "小学二年级数学作业判分惯例（以下惯例优先级高于 scoring_basis 中的过严字样）：\n"
+    "小学二年级数学作业判分惯例（以下惯例优先级高于 scoring_basis 中的过严字样，如“须写答语”、封闭列式白名单或对对称图形禁止行列互换）：\n"
     "1. 不强制写“答”字、完整答句或文字解释理由：只要学生写出正确且符合题意的算式、计算结果和必要单位，"
     "省略整段“答：……”或未写文字说明（例如用 5-1=4 已体现“最少”思路），绝不能判 incorrect 或 uncertain！"
-    "但若题目本身要求回答具体项目/选择/次数且学生确实漏答了关键结论，仍须按要求核对。\n"
+    "但若题目本身要求回答具体项目/选择/次数且学生确实漏答了关键结论（如答句写到“玩了”却漏写次数），仍须判 incorrect。\n"
     "2. 单位宽容规则：单位或答句中用拼音代替不会写的汉字不扣分；非单位换算题中，同义或手写/转写易混量词（如“盆”与“盒”、“盒”与“个”）只要算式与结果完全正确，不因单个量词字形差异判错。\n"
-    "3. 允许一切合理的等价解法：scoring_basis 中的列式只是常见示例而非封闭白名单！对于看图计数、分区域/平移重排、分步心算等开放应用题，"
-    "只要学生的算式计算无误、数量关系与图形/题意吻合且最终结果正确（例如花盆图用 7×2+8×2=30、12×2+3×2=30、6×4+6=30、6×5=30、7×6-12=30、3×5-3=12 等），必须判 correct！\n"
-    "4. 因数顺序（如 a×b 与 b×a）：当规则字段 ordered_factors 为 true 时，对单价×数量、每份数×份数明确不对称的情境（如每瓶8元买3瓶须写 8×3，每组3个有4组须写 3×4），写反判 incorrect；"
-    "但对于行列对称的方阵/图形计数（如 6行×7列 与 7列×6行，或 5组×6个 与 6组×5个），按行看或按列看皆可，不得判反！\n"
-    "5. 真错必须拦截：算式计算错误（如 16÷3=6、27÷9=3、7×2+8×2=32、6×4=24 后又写 24-2=22）、数量关系/题意错误（如买3瓶却减优惠）、"
-    "或漏掉题目要求的其中一步关键计算/结论，必须判 incorrect。需要列式但完全没有算式绝不能判 correct。\n"
+    "3. 允许合理的等价解法（前提是最终结果与数量关系完全正确）：scoring_basis 中的列式只是常见示例而非封闭白名单，对于看图计数、分区域/平移重排、分步心算等开放应用题，"
+    "只要最终数值结果与标准答案完全一致、且学生的分区/平移算式合理可行（例如花盆图用 7×2+8×2=30、12×2+3×2=30、6×4+6=30、6×5=30、5×6=30、7×6-12=30、6×7-12=30、3×5-3=12 等），必须判 correct；"
+    "绝不能把最终结果错误（如应得18却算出20）或包含错误/无关中间算式的作答当成等价解法！\n"
+    "4. 因数顺序（如 a×b 与 b×a）：当规则字段 ordered_factors 为 true，或 scoring_basis 中明确写明“每份数在前”“每份数×份数”等顺序要求时，"
+    "对单价×数量、每份数×份数明确不对称的情境（如每瓶8元买3瓶须写 8×3、每次9元玩2次须写 9×2、每组3个有4组须写 3×4），写反（如 2×9=18）必须判 incorrect；"
+    "但对于行列对称的方阵/图形计数（如 6行×7列 与 7列×6行，或 5组×6个 与 6组×5个），按行看或按列看皆可，不得判反。\n"
+    "5. 真错必须拦截：算式计算错误（如 16÷3=6、27÷9=3、7×2+8×2=32、6×4=24 后又写 24-2=22）、数量关系/题意错误（如本应求 18÷6=3 却写 48-18=30、买3瓶却减优惠）、"
+    "结果错误、或漏掉题目要求的其中一步关键计算/结论，必须判 incorrect。严禁脑补学生未写出的正确算式，也严禁把错误算式或无关字词自行圆成正确。需要列式但完全没有算式绝不能判 correct。\n"
     "6. 若转写内容为空、明显残缺或确实无法判断是否符合题意，判 uncertain。"
 )
+
+
+def _basis_requires_ordered_factors(basis: str) -> bool:
+    return any(kw in basis for kw in ("每份数在前", "每份数×份数", "单价×数量"))
 
 
 @dataclass(frozen=True)
@@ -164,6 +176,16 @@ def grade_deterministic(
                         source="deterministic",
                         canonical_value=text,
                     )
+                elif matches_choice_symbol(text, accepted):
+                    judgments[fid] = FieldJudgment(
+                        field_id=fid,
+                        rule_id=rule_id,
+                        kind=kind,
+                        verdict="correct",
+                        reason="choice_symbol_match",
+                        source="deterministic",
+                        canonical_value=text,
+                    )
                 elif any(matches_with_pinyin(text, str(a)) for a in rule.get("accepted", []) if str(a).strip()):
                     judgments[fid] = FieldJudgment(
                         field_id=fid,
@@ -213,10 +235,14 @@ def grade_deterministic(
                     )
             else:
                 req_sol = bool(rule.get("requires_solution", False))
+                basis_text = str(rule.get("basis", ""))
                 ord_fac = (
                     bool(rule["ordered_factors"])
                     if "ordered_factors" in rule
-                    else default_ordered_factors(answer_key, requires_solution=req_sol)
+                    else (
+                        default_ordered_factors(answer_key, requires_solution=req_sol)
+                        or _basis_requires_ordered_factors(basis_text)
+                    )
                 )
                 pending_open.append(
                     {

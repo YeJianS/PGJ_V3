@@ -171,6 +171,25 @@ def normalize_choice_answer(status: str, literal: str) -> tuple[str, str]:
 _CJK_RE = re.compile(r"[\u3400-\u9fff]")
 _LATIN_RE = re.compile(r"[a-zA-Z\u00c0-\u024f\u1e00-\u1eff]")
 _PAREN_STRIP_RE = re.compile(r"[()（）]")
+_CROSS_MARKS = frozenset({"×", "✗", "✘", "✕"})
+_CROSS_EQUIV = _CROSS_MARKS | frozenset({"X", "x"})
+_TICK_MARKS = frozenset({"√", "✓", "✔"})
+
+
+def matches_choice_symbol(student_text: str, accepted_spellings: set[str]) -> bool:
+    """Match equivalent judgement marks (e.g. ASCII 'X'/'x' for '×'/'✗', '✔' for '√'/'✓').
+
+    Only activates when the rule's accepted set explicitly contains a judgement cross or tick
+    symbol, so letter choices ('A'-'D') or ID check digits are never affected.
+    """
+    sp = spelling(student_text)
+    if not sp:
+        return False
+    if (accepted_spellings & _CROSS_MARKS) and sp in _CROSS_EQUIV:
+        return True
+    if (accepted_spellings & _TICK_MARKS) and sp in _TICK_MARKS:
+        return True
+    return False
 
 
 def _strip_pinyin_tones(text: str) -> str:
