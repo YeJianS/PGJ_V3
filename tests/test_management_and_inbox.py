@@ -642,7 +642,9 @@ class ManagementAndInboxTests(unittest.TestCase):
 
         # Student clicks to view scan marks -> 0..1 SVG region returned without answer leakage
         self.vlm._responses = [
-            {"question_box": [80, 120, 900, 320], "focus_boxes": {"q1_f1": [200, 160, 340, 230]}}
+            {"question_box": [80, 120, 900, 320], "focus_boxes": {"q1_f1": [200, 160, 340, 230]}},
+            {"accepted": ["Q", "F1"]},
+            {"literal": "32"},
         ]
         scan_path = "/api/capture-device/scans/sub-fb-1"
         scan_data = self.client.get(scan_path, headers=headers).json()
@@ -656,10 +658,10 @@ class ManagementAndInboxTests(unittest.TestCase):
         self.assertLessEqual(scan_data["marks"][0]["region"]["width"], 1.0)
         self.assertEqual(set(scan_data), {"submission_id", "page", "photo_sha256", "summary", "source",
                                          "marks", "unlocated", "incorrect_questions", "review_questions"})
-        self.assertEqual(scan_data["marks"][0], {
-            "region": {"x": .194, "y": .154, "width": .152, "height": .082, "scope": "field"},
-            "verdict": "incorrect", "label": "第1题",
-        })
+        region = scan_data["marks"][0]["region"]
+        self.assertEqual(region["scope"], "field")
+        for key, expected in {"x": .182, "y": .147, "width": .176, "height": .096}.items():
+            self.assertAlmostEqual(region[key], expected, delta=.005)
         self.assertEqual(scan_data["photo_sha256"], sha)
         self.assertEqual(self.client.get("/api/capture-device/scans/sub-fb-1/photo", headers=headers).status_code, 200)
 

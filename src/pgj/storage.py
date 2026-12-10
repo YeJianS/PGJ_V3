@@ -1302,8 +1302,8 @@ class PGJStore:
         teacher_note: str,
         reviewed_by: str,
     ) -> dict[str, Any]:
-        if teacher_verdict not in ("correct", "incorrect"):
-            raise ValueError("teacher_verdict must be 'correct' or 'incorrect'")
+        if teacher_verdict not in ("correct", "incorrect", "uncertain"):
+            raise ValueError("invalid review verdict")
         now = beijing_now_iso()
         with self._conn() as conn:
             conn.execute(

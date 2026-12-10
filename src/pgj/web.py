@@ -75,7 +75,7 @@ class SourceSpreadBody(BaseModel):
 
 
 class OverrideBody(BaseModel):
-    verdict: Literal["correct", "incorrect"]
+    verdict: Literal["correct", "incorrect", "uncertain"]
     note: str = Field(default="", max_length=500)
 
 
@@ -368,7 +368,7 @@ def create_app(
             pass
 
     worker = GradingWorker(store, get_vlm)
-    scan_boxes = ScanBoxCache(store.data_dir / "highlights", get_vlm)
+    scan_boxes = ScanBoxCache(store.data_dir / "highlights", vlm_client_factory or VLMClient.for_display_locator)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -1367,7 +1367,7 @@ def create_app(
         students_map = store.get_students_map(teacher["id"], is_admin=is_admin)
         ak_cache: dict[tuple[str, int], dict[str, Any] | None] = {}
         cards: list[dict[str, Any]] = []
-        grouped_by_field: dict[tuple[int, int, int, str, str], dict[str, Any]] = {}
+        grouped_by_field: dict[tuple[int, str, int, int, str, str], dict[str, Any]] = {}
 
         for sub in subs:
             wb, pg = sub["workbook_id"], int(sub["page"])
@@ -1378,9 +1378,10 @@ def create_app(
             stu_label = students_map.get(stu_key, {}).get("label") or stu_key
 
             fid_info: dict[str, dict[str, Any]] = {}
-            if ak:
-                rule_by_fid = {fid: r for r in ak.get("rules", []) for fid in r["field_ids"]}
-                for q_idx, q in enumerate(ak.get("questions", [])):
+            questions = sub["run"].get("display_questions", (ak or {}).get("questions", []))
+            if questions:
+                rule_by_fid = {fid: r for r in (ak or {}).get("rules", []) for fid in r["field_ids"]}
+                for q_idx, q in enumerate(questions):
                     q_display = q.get("title") or f"第 {q_idx + 1} 题"
                     for f_idx, f in enumerate(q.get("fields", [])):
                         fid = f["field_id"]
@@ -1446,7 +1447,7 @@ def create_app(
                     }
                     grouped_sub[info["question_id"]].append(item)
 
-                    gkey = (pg, info["q_idx"], info["f_idx"], info["question_id"], fid)
+                    gkey = (pg, wb, info["q_idx"], info["f_idx"], info["question_id"], fid)
                     if gkey not in grouped_by_field:
                         grouped_by_field[gkey] = {
                             "page": pg,
@@ -1540,7 +1541,9 @@ def create_app(
 
         question = next((q for q in scan_questions(sub) if q["question_id"] == question_id), None)
         field_states = student_verdicts(sub["run"], {k: v["teacher_verdict"] for k, v in sub["overrides"].items()})
-        targets = question_targets(question, sub["run"]["records"], field_states) if question else []
+        if not question or (field_id and not any(f["field_id"] == field_id for f in question["fields"])):
+            return Response(photo.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+        targets = question_targets(question, sub["run"]["records"], field_states)
         # Keep cropping even after teacher overrides a field to 'correct'
         if field_id and field_id in sub["run"]["records"] and not any(t["field_id"] == field_id for t in targets):
             f_meta = next((f for f in (question.get("fields") or []) if f.get("field_id") == field_id), {}) if question else {}
@@ -1560,8 +1563,8 @@ def create_app(
         field_states = {k: "uncertain" if v == "review" else v for k, v in field_states.items()}
 
         focus_to_draw = boxes.get("focus_boxes") or {}
-        if field_id and field_id in focus_to_draw:
-            focus_to_draw = {field_id: focus_to_draw[field_id]}
+        if field_id:
+            focus_to_draw = {field_id: focus_to_draw[field_id]} if field_id in focus_to_draw else {}
         if field_id and state in ("correct", "incorrect", "uncertain"):
             field_states[field_id] = state
 

@@ -788,7 +788,7 @@
             <div class="group-items">
               ${items.map(it => {
                 const eff = it.effective_verdict || it.teacher_verdict || it.machine_verdict;
-                const stateLabel = eff === "correct" ? "对" : (eff === "incorrect" ? "错" : "待核");
+                const stateLabel = eff === "correct" ? "对" : (eff === "incorrect" ? "错" : (it.teacher_verdict ? "无法判定" : "待核"));
                 const qUrl = it.question_highlight_url || it.highlight_url;
                 const litText = (it.literal || "").trim();
                 return `
@@ -804,6 +804,7 @@
                         <button type="button" class="crop-toggle" style="color:var(--muted);" onclick="openPreviewModal('${esc(it.full_photo_url)}','${esc((it.student_label || it.submission_id) + ' · 整页原图')}')" title="查看整页原图">整页↗</button>
                       </div>
                     </div>
+                    ${it.teacher_note ? `<div class="muted">${esc(it.teacher_note)}</div>` : ""}
                     <img class="review-img" src="${it.highlight_url}" alt="错误小题特写" loading="lazy" onclick="openPreviewModal('${esc(it.full_photo_url)}','${esc((it.student_label || it.submission_id) + ' · 整页原图')}')" title="点击弹出整页原图（点空白处关闭）" />
                     <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
                       <button class="btn ${eff === "correct" ? "ok" : ""}" style="padding:5px;" onclick="overrideField('${it.submission_id}','${it.field_id}','correct')">✓ 判对</button>

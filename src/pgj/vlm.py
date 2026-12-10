@@ -117,6 +117,12 @@ class VLMClient:
         )
 
     @classmethod
+    def for_display_locator(cls) -> "VLMClient":
+        load_dotenv()
+        return cls(endpoint=os.getenv("PGJ_LOCATOR_ENDPOINT"), api_key=os.getenv("PGJ_LOCATOR_API_KEY"),
+                   model=os.getenv("PGJ_LOCATOR_MODEL"))
+
+    @classmethod
     def for_drafter(cls) -> "VLMClient":
         """Create a VLMClient for blank-page answer-key drafting (supports MiniMax-M4, GLM-5.3-Flash, or fallback VLM)."""
         load_dotenv()
