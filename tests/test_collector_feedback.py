@@ -4,6 +4,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
+from PIL import Image
+
 from pgj.collector_feedback import grade_summary, question_numbers
 from pgj.storage import PGJStore
 from pgj.time_utils import iso_to_epoch_seconds
@@ -67,7 +69,7 @@ class CollectorFeedbackTests(unittest.TestCase):
     def test_locator_timeout_survives_concurrent_polling_and_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
             photo = Path(tmp) / "fixture.jpg"
-            photo.write_bytes(b"synthetic")
+            Image.new("RGB", (160, 240)).save(photo)
             started, release = threading.Event(), threading.Event()
             def timeout(**_):
                 started.set()

@@ -6,6 +6,7 @@ import base64
 import io
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,8 @@ class _FakeLocatorVLM:
     def call_json(self, **kwargs: Any) -> VLMResponse:
         return VLMResponse(
             parsed_json={
+                "accepted": ["Q", "F1"],
+                "literal": "5",
                 "question_box": [50, 50, 950, 450],
                 "focus_boxes": {"q1_f1": [100, 120, 300, 180]},
             },
@@ -212,6 +215,27 @@ class Phase2WebTests(unittest.TestCase):
         with Image.open(io.BytesIO(hl.content)) as focus_img, Image.open(io.BytesIO(q_hl.content)) as q_img:
             self.assertLess(focus_img.width, q_img.width)
             self.assertLess(focus_img.height, q_img.height)
+
+        # A missing target must never highlight or crop around a neighboring answer.
+        with patch("pgj.web.ScanBoxCache.get", return_value={
+            "question_box": None, "focus_boxes": {"neighbor": [60, 80, 240, 150]},
+        }):
+            fallback = self.client.get(groups[0]["items"][0]["highlight_url"])
+            with Image.open(io.BytesIO(fallback.content)) as full:
+                self.assertEqual(full.size, (300, 400))
+                self.assertLess(max(full.getpixel((50, 50))) - min(full.getpixel((50, 50))), 15)
+        with patch("pgj.web.ScanBoxCache.get", return_value={
+            "question_box": [20, 20, 980, 980], "focus_boxes": {"q1_f1": [100, 120, 300, 180]},
+        }):
+            response = self.client.get(groups[0]["items"][0]["question_highlight_url"])
+            with Image.open(io.BytesIO(response.content)) as question:
+                self.assertEqual(question.size, (300, 400))
+        unsure = self.client.post("/api/submissions/sub-001/fields/q1_f1/override",
+                                  json={"verdict": "uncertain", "note": "两处笔迹重叠"})
+        self.assertEqual(unsure.status_code, 200)
+        reviewed_item = self.client.get("/api/review/exceptions").json()["groups"][0]["items"][0]
+        self.assertEqual(reviewed_item["teacher_verdict"], "uncertain")
+        self.assertEqual(reviewed_item["effective_verdict"], "uncertain")
 
         # Batch override same-question items
         bo = self.client.post(

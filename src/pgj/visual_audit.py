@@ -12,9 +12,9 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import re
 import threading
 import time
+import unicodedata
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict
@@ -26,7 +26,7 @@ from PIL import Image, ImageDraw
 from .drafter import _prepare_blank_image_bytes
 from .vlm import VLMClient
 
-LOCATOR_PROMPT_VERSION = "display-locator-v3"
+LOCATOR_PROMPT_VERSION = "display-locator-v7"
 
 LOCATOR_SYSTEM_PROMPT = (
     "你是小学数学作业图片的【局部题目显示定位助手】。\n"
@@ -63,6 +63,79 @@ def _clamp_box_1000(box: Any) -> list[int] | None:
     return [x0, y0, x1, y1]
 
 
+def _locator_view(image_path: Path, boxes: dict[str, list[int]] | None = None) -> bytes:
+    """Add reference marks on the original image plane, without margins or cropping."""
+    with Image.open(image_path) as source:
+        image = source.convert("RGB")
+    image.thumbnail((1400, 1800))
+    w, h = image.size
+    draw = ImageDraw.Draw(image)
+    if boxes is None:
+        # A coordinate ruler on both axes lets the reader ground each estimate in the photo.
+        for value in range(50, 1000, 50):
+            x, y = round(w * value / 1000), round(h * value / 1000)
+            for iy in range(0, h, 12):
+                draw.point((x, iy), fill="#008398")
+            for ix in range(0, w, 12):
+                draw.point((ix, y), fill="#008398")
+            if value % 100 == 0:
+                for iy in (0, h - 20):
+                    draw.text((x, iy), str(value), fill="#005267", stroke_width=1, stroke_fill="white")
+                for ix in (0, max(0, w - 25)):
+                    draw.text((ix, y), str(value), fill="#005267", stroke_width=1, stroke_fill="white")
+    else:
+        for label, (left, top, right, bottom) in boxes.items():
+            rectangle = (left * w / 1000, top * h / 1000, right * w / 1000, bottom * h / 1000)
+            color = "#006eca" if label == "Q" else "#cc1166"
+            draw.rectangle(rectangle, outline=color, width=max(2, round(w / 500)))
+            draw.text((rectangle[0], max(0, rectangle[1] - 14)), label,
+                      fill=color, stroke_width=1, stroke_fill="white")
+    buf = io.BytesIO()
+    image.save(buf, "JPEG", quality=92)
+    return buf.getvalue()
+
+
+def _confirm_crop_contents(client: VLMClient, photo: Path, boxes: dict[str, list[int]],
+                           targets: list[dict[str, str]]) -> tuple[dict[str, list[int]], dict[str, Any]]:
+    """Independently read only the pixels inside each proposed frame."""
+    literals = {t["field_id"]: str(t.get("literal") or "").strip() for t in targets}
+    verified = {}
+    calls = {}
+    with Image.open(photo) as image:
+        w, h = image.size
+        for fid, (x0, y0, x1, y1) in boxes.items():
+            if not literals.get(fid):
+                continue
+            # Leave room for strokes at the edge of the original proposal.
+            pad_x = max(12, (115 - (x1 - x0)) // 2)
+            pad_y = max(7, (40 - (y1 - y0)) // 2)
+            box = [max(0, x0 - pad_x), max(0, y0 - pad_y),
+                   min(1000, x1 + pad_x), min(1000, y1 + pad_y)]
+            crop = image.crop((box[0] * w // 1000, box[1] * h // 1000,
+                               (box[2] * w + 999) // 1000, (box[3] * h + 999) // 1000)).convert("RGB")
+            if max(crop.size) < 320:
+                scale = min(4, 320 / max(crop.size))
+                crop = crop.resize((round(crop.width * scale), round(crop.height * scale)), Image.Resampling.LANCZOS)
+            crop.thumbnail((1200, 900))
+            buf = io.BytesIO()
+            crop.save(buf, "JPEG", quality=94)
+            result = client.call_json(
+                system_prompt=("只抄录截图内学生实际手写的完整答案，忽略印刷字和算式。"
+                               "没有完整笔迹、字被截断、或混有多项不同答案时返回 null。不得补写。"),
+                user_text='输出 {"literal":"原样手写内容"} 或 {"literal":null}。',
+                image_bytes=buf.getvalue(), temperature=0.0, max_tokens=512,
+            )
+            calls[fid] = {"usage": asdict(result.usage), "input_sha256": result.input_sha256}
+            literal = result.parsed_json.get("literal")
+            if isinstance(literal, str) and _literal_signature(literal) == _literal_signature(literals[fid]):
+                verified[fid] = box
+    return verified, calls
+
+
+def _literal_signature(value: str) -> str:
+    return "".join(unicodedata.normalize("NFKC", value).split()).casefold()
+
+
 def locate_question_and_exceptions(
     client: VLMClient,
     image_path: Path,
@@ -78,14 +151,14 @@ def locate_question_and_exceptions(
     ]
     q_desc = question_title or "目标大题"
     user_text = (
-        f"请紧贴框出【{q_desc}】这一道大题的紧凑区域 question_box（不要包含其他大题），"
-        "以及以下目标小题在整张图中的精确小框 focus_boxes（0..1000 归一化坐标 [xmin, ymin, xmax, ymax]）：\n"
+        f"图中青色刻度表示整页的0到1000坐标。请按印刷题干定位【{question_id} {q_desc}】这一道大题的紧凑区域 question_box（不要包含其他大题），"
+        "以及以下各空实际学生作答的精确小框（包括写到空外的作答，读不清可省略；转写可能错误） focus_boxes（0..1000 归一化坐标 [xmin, ymin, xmax, ymax]）：\n"
         + "\n".join(target_lines)
     )
     resp = client.call_json(
         system_prompt=LOCATOR_SYSTEM_PROMPT,
         user_text=user_text,
-        image_bytes=image_path.read_bytes(),
+        image_bytes=_locator_view(image_path),
         enable_thinking=False,
         temperature=0.0,
         max_tokens=1024,
@@ -100,12 +173,41 @@ def locate_question_and_exceptions(
         if cb is not None:
             focus_boxes[fid] = cb
 
+    if q_box and any(not (q_box[0] <= (b[0] + b[2]) / 2 <= q_box[2]
+                          and q_box[1] <= (b[1] + b[3]) / 2 <= q_box[3]) for b in focus_boxes.values()):
+        q_box = None
     meta = {
         "prompt_version": LOCATOR_PROMPT_VERSION,
         "model": resp.model,
         "input_sha256": resp.input_sha256,
         "usage": asdict(resp.usage),
     }
+    if q_box or focus_boxes:
+        labels = {f"F{i}": t for i, t in enumerate(targets, 1) if t["field_id"] in focus_boxes}
+        overlay = {"Q": q_box} if q_box else {}
+        overlay.update({label: focus_boxes[t["field_id"]] for label, t in labels.items()})
+        check = client.call_json(
+            system_prompt=(
+                "你是作业截图质检员。检查图上实际画出的边框。蓝色Q框必须包含整道指定大题。"
+                "粉色F框必须包住该小题指定空的实际作答或清晰可见的空位。"
+                "框只碰到笔迹、漏掉部分答案、落到相邻行或另一个空，一律不合格。"
+                "逐框核对边界与印刷上下文，看不清就判不合格。仅返回JSON。"
+            ),
+            user_text=(f"目标大题：{q_desc}。各框目标："
+                       + json.dumps({label: t.get("prompt_label", "") for label, t in labels.items()}, ensure_ascii=False)
+                       + '。输出 {"accepted":["Q","F1"]}，只列实际核对合格的标签。'),
+            image_bytes=_locator_view(image_path, overlay),
+            enable_thinking=False, temperature=0.0, max_tokens=512,
+        )
+        accepted = check.parsed_json.get("accepted")
+        accepted = accepted if isinstance(accepted, list) else []
+        q_box = q_box if "Q" in accepted else None
+        focus_boxes = {t["field_id"]: focus_boxes[t["field_id"]]
+                       for label, t in labels.items() if label in accepted}
+        meta["verification"] = {"model": check.model, "usage": asdict(check.usage),
+                                "input_sha256": check.input_sha256}
+    if focus_boxes:
+        focus_boxes, meta["crop_reads"] = _confirm_crop_contents(client, image_path, focus_boxes, targets)
     return {"question_box": q_box, "focus_boxes": focus_boxes}, meta
 
 
@@ -135,26 +237,8 @@ class ScanBoxCache:
                         cached = json.loads(path.read_text(encoding="utf-8"))
                     except (OSError, ValueError):
                         cached = {}
-                    # Recover from stale pending marker left by an interrupted process
-                    if cached.get("state") == "pending":
-                        try:
-                            path.unlink(missing_ok=True)
-                        except OSError:
-                            return {}
-                    else:
-                        return cached.get("boxes", {})
-                # Older teacher highlights use immutable capture/page IDs and store boxes directly.
-                if all(re.fullmatch(r"[\w-]+", name) for name in (submission_id, question_id)):
-                    legacy = self.directory / f"{submission_id}_{question_id}_boxes.json"
-                    if legacy.is_file():
-                        try:
-                            boxes = json.loads(legacy.read_text(encoding="utf-8"))
-                            focus = {t["field_id"]: _clamp_box_1000(boxes["focus_boxes"].get(t["field_id"]))
-                                     for t in targets}
-                            if all(focus.values()):
-                                return {"question_box": _clamp_box_1000(boxes.get("question_box")), "focus_boxes": focus}
-                        except (AttributeError, KeyError, OSError, TypeError, ValueError):
-                            pass
+                    # A pending file can belong to another process or a billed, interrupted request.
+                    return cached.get("boxes", {})
                 try:
                     with path.open("x", encoding="utf-8") as marker:
                         marker.write('{"state":"pending"}')
@@ -181,11 +265,6 @@ class ScanBoxCache:
                 boxes, meta = locate_question_and_exceptions(
                     self.make_client(), photo, question_id=qid, question_title=title, targets=targets,
                 )
-                # Bounded single retry if VLM returned empty/unparseable boxes
-                if not boxes.get("question_box") and not boxes.get("focus_boxes"):
-                    boxes, meta = locate_question_and_exceptions(
-                        self.make_client(), photo, question_id=qid, question_title=title, targets=targets,
-                    )
                 if not boxes.get("question_box") and not boxes.get("focus_boxes"):
                     result = {"state": "failed", "error": "empty_boxes", "boxes": {}, "call": meta}
                 else:
@@ -208,34 +287,6 @@ def scan_region(box: list[int], scope: str) -> dict[str, Any]:
     left, top = max(0, x0 - 6), max(0, y0 - 6)
     return {"x": left / 1000, "y": top / 1000, "width": (min(1000, x1 + 6) - left) / 1000,
             "height": (min(1000, y1 + 6) - top) / 1000, "scope": scope}
-
-
-def _tighten_question_box(
-    question_box: list[int] | None,
-    focus_boxes: dict[str, list[int]],
-) -> list[int] | None:
-    """Prevent accidental full-page crops when focus_boxes are known."""
-    if not focus_boxes:
-        return question_box
-    f_x0 = min(fb[0] for fb in focus_boxes.values())
-    f_y0 = min(fb[1] for fb in focus_boxes.values())
-    f_x1 = max(fb[2] for fb in focus_boxes.values())
-    f_y1 = max(fb[3] for fb in focus_boxes.values())
-
-    # If question_box is missing or suspiciously tall (>62% of full page), tighten around focus boxes
-    if question_box is None or (question_box[3] - question_box[1]) > 620:
-        return [
-            max(0, min(f_x0 - 120, 60)),
-            max(0, f_y0 - 110),
-            min(1000, max(f_x1 + 120, 940)),
-            min(1000, f_y1 + 110),
-        ]
-    return [
-        min(question_box[0], f_x0),
-        min(question_box[1], f_y0),
-        max(question_box[2], f_x1),
-        max(question_box[3], f_y1),
-    ]
 
 
 def _build_focus_crop_box(
@@ -295,7 +346,7 @@ def render_highlighted_question_crop(
     crop_box = (
         _build_focus_crop_box(focus_boxes, question_box)
         if use_focus_crop
-        else _tighten_question_box(question_box, focus_boxes)
+        else question_box
     )
     eff_pad = 0.0 if use_focus_crop else pad_ratio
 
