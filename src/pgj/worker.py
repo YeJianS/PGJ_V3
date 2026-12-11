@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import threading
 from pathlib import Path
 from typing import Any, Callable
@@ -15,14 +16,23 @@ from .vlm import VLMClient
 PRECHECK_SYSTEM_PROMPT = (
     "你是小学作业本页面预检助手。请快速观察这张作业照片，仅输出合法 JSON：\n"
     "{\n"
-    "  \"page\": 印刷页码整数（如 45、54，无法看清填 null）,\n"
+    "  \"page\": 页面最左下角或最右下角的小号黑色印刷页码整数（如 34、45、54；切勿把左上角大号蓝色学号章当成页码，无法看清填 null）,\n"
     "  \"workbook_prefix\": 只读页面左下角或右下角印刷页码附近（左侧、上方或下方）的手写册名（如“练习”“精典”“经典”，铅笔或水笔所写都要仔细看）。无手写册名填 null，有字但读不清填 \"?\"，勿据印刷内容猜册名,\n"
     "  \"class_label\": 从页顶同一行“班级：301  学号：07”分别取值，此项只填班号。只有学号时填 null，写了班级但数字残缺或看不清填 \"?\"，勿把学号当班号,\n"
-    "  \"student_number\": 页顶学号（示例中为 \"07\"），也可单独手写或盖章。没有填 null，读不清填 \"?\",\n"
+    "  \"student_number\": 页顶学号，重点检查左上角或右上角空白处盖印的蓝色/黑色两位数字印章（如 07、28、33、39，无“学号”前缀也属于学号，切勿当成印刷文字忽略），以及手写或带“学号：”前缀的数字。没有填 null，读不清填 \"?\",\n"
     "  \"is_blank_unwritten\": 布尔值（若页面上学生几乎完全未动笔作答、为空白练习页，填 true，否则填 false）,\n"
     "  \"already_teacher_marked\": 布尔值（若该页有【超过 50% 题目】带有教师【红笔/红墨水】批改痕迹，如红勾、红叉、红笔订正或红笔等第，填 true；学生用铅笔或黑笔在选择题选项旁画的排除法钩叉（√/×）绝对不是教师批改，仅有零星红线/个别红圈也填 false）,\n"
     "  \"has_blue_star\": 布尔值（若页面上方盖有教师的蓝色五角星满分印章，填 true，否则填 false）\n"
     "}"
+)
+
+HEADER_STUDENT_NO_SYSTEM_PROMPT = (
+    "你是小学作业本页眉学号识别助手。给定作业本页面顶部的局部特写图，"
+    "请专门找出学生的学号（可能是左上角或右上角空白处盖印的蓝色/黑色两位数字印章，如 07、28、33、39；"
+    "也可能是手写数字或“学号：XX”）。\n"
+    "注意：不要把单元标题序号（如“四”“（一）”）或教材页码（如“教材第55、56页”）当成学号。\n"
+    "仅输出合法 JSON：{\"student_number\": \"学号数字字符串，没有填 null，读不清填 ?\", "
+    "\"class_label\": \"若页眉同时写了班号如 301/205 则填写，否则填 null\"}。"
 )
 
 
@@ -49,6 +59,43 @@ def has_teacher_red_ink(image_path: Path, *, min_ratio: float = 0.00025) -> bool
     return (red_cnt / len(px)) >= min_ratio
 
 
+def _clean_opt_text(val: Any) -> str | None:
+    if val in (None, "", "null", "None"):
+        return None
+    s = str(val).strip()
+    return s or None
+
+
+def _read_header_student_number(client: VLMClient, image_path: Path) -> tuple[str | None, str | None]:
+    """Fallback header-band crop read when whole-page precheck misses a stamped or faint student number."""
+    try:
+        with Image.open(image_path) as im:
+            w, h = im.size
+            if max(w, h) < 600:
+                return None, None
+            crop = im.crop((0, 0, w, max(1, int(round(h * 0.18))))).convert("RGB")
+            crop.thumbnail((1200, 480))
+            buf = io.BytesIO()
+            crop.save(buf, format="JPEG", quality=92)
+            crop_bytes = buf.getvalue()
+    except Exception:
+        return None, None
+
+    try:
+        resp = client.call_json(
+            system_prompt=HEADER_STUDENT_NO_SYSTEM_PROMPT,
+            user_text="请仔细查看页眉左上角、顶部与右上角，识别学生学号（含蓝色/黑色数字印章或手写数字）以及可选班号。",
+            image_bytes=crop_bytes,
+            enable_thinking=False,
+            temperature=0.0,
+            max_tokens=160,
+        )
+    except Exception:
+        return None, None
+    p = resp.parsed_json
+    return _clean_opt_text(p.get("student_number")), _clean_opt_text(p.get("class_label"))
+
+
 def inspect_page_header(
     client: VLMClient,
     image_path: Path,
@@ -64,8 +111,8 @@ def inspect_page_header(
     resp = client.call_json(
         system_prompt=PRECHECK_SYSTEM_PROMPT,
         user_text=(
-            "请识别本页的印刷页码、页码前手写作业本前缀、顶部手写班级与学号、是否为空白未做页、"
-            "是否超过50%题目已有教师红笔批改，以及上方是否有蓝色五角星章。" + prefix_hint
+            "请识别本页的印刷页码、页码前手写作业本前缀、页顶手写或左上角/右上角蓝色/黑色数字印章形式的班级与学号、"
+            "是否为空白未做页、是否超过50%题目已有教师红笔批改，以及上方是否有蓝色五角星章。" + prefix_hint
         ),
         image_bytes=image_path.read_bytes(),
         enable_thinking=False,
@@ -80,22 +127,27 @@ def inspect_page_header(
     elif isinstance(raw_page, str) and raw_page.strip().isdigit():
         page = int(raw_page.strip())
 
-    def _clean_opt(val: Any) -> str | None:
-        if val in (None, "", "null", "None"):
-            return None
-        s = str(val).strip()
-        return s or None
-
     already_marked = bool(p.get("already_teacher_marked", False))
     if already_marked and not has_teacher_red_ink(image_path):
         already_marked = False
 
+    is_blank = bool(p.get("is_blank_unwritten", False))
+    student_number = _clean_opt_text(p.get("student_number"))
+    class_label = _clean_opt_text(p.get("class_label", "?" if require_routing_fields else None))
+
+    if not is_blank and student_number in (None, "?"):
+        hdr_no, hdr_cls = _read_header_student_number(client, image_path)
+        if hdr_no not in (None, "?"):
+            student_number = hdr_no
+        if class_label in (None, "?") and hdr_cls not in (None, "?"):
+            class_label = hdr_cls
+
     return {
         "page": page,
-        "workbook_prefix": _clean_opt(p.get("workbook_prefix", "?" if require_routing_fields else None)),
-        "class_label": _clean_opt(p.get("class_label", "?" if require_routing_fields else None)),
-        "student_number": _clean_opt(p.get("student_number")),
-        "is_blank_unwritten": bool(p.get("is_blank_unwritten", False)),
+        "workbook_prefix": _clean_opt_text(p.get("workbook_prefix", "?" if require_routing_fields else None)),
+        "class_label": class_label,
+        "student_number": student_number,
+        "is_blank_unwritten": is_blank,
         "already_teacher_marked": already_marked,
         "has_blue_star": bool(p.get("has_blue_star", False)),
     }

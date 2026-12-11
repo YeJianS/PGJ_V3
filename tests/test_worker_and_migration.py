@@ -378,6 +378,37 @@ class WorkerAndMigrationTests(unittest.TestCase):
             self.assertEqual(store.get_submission("evt-dup-p1", teacher_id="t_zyj")["student_id"], "stu46")
             self.assertEqual(store.get_submission("evt-dup-p2", teacher_id="t_zyj")["student_id"], "stu46")
 
+    def test_inspect_page_header_fallback_reads_header_crop_on_missing_student_no(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from pgj.worker import inspect_page_header
+
+        with tempfile.TemporaryDirectory() as tmp:
+            photo = Path(tmp) / "real_size.jpg"
+            Image.new("RGB", (800, 1000), (245, 245, 245)).save(photo, format="JPEG")
+            fake = Mock()
+            fake.call_json.side_effect = [
+                # Whole-page precheck misses the blue stamped student number
+                SimpleNamespace(parsed_json={
+                    "page": 34,
+                    "workbook_prefix": None,
+                    "class_label": None,
+                    "student_number": None,
+                    "is_blank_unwritten": False,
+                    "already_teacher_marked": False,
+                    "has_blue_star": False,
+                }),
+                # Header-band crop fallback recovers the stamped student number
+                SimpleNamespace(parsed_json={
+                    "student_number": "39",
+                    "class_label": None,
+                }),
+            ]
+            res = inspect_page_header(fake, photo)
+            self.assertEqual(res["page"], 34)
+            self.assertEqual(res["student_number"], "39")
+            self.assertEqual(fake.call_json.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
