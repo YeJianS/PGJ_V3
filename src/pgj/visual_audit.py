@@ -9,9 +9,11 @@ Colors reflect current verdict/review state:
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import io
 import json
+import re
 import threading
 import time
 import unicodedata
@@ -23,6 +25,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
+from .canonical import normalize_text
 from .drafter import _prepare_blank_image_bytes
 from .vlm import VLMClient
 
@@ -95,24 +98,72 @@ def _locator_view(image_path: Path, boxes: dict[str, list[int]] | None = None) -
     return buf.getvalue()
 
 
+_CROSS_MARKS = frozenset({"×", "✗", "✘", "✕", "✖", "x", "错", "不对", "否"})
+_CHECK_MARKS = frozenset({"√", "✓", "✔", "对", "正确", "是"})
+_WRAPPER_PUNCT_RE = re.compile(r"[\s()（）\[\]【】{}.,，。、:：;；'\"“”‘’]+")
+_NUMBER_TOKEN_RE = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+
+
+def _literal_signature(value: str) -> str:
+    """Normalize a handwritten answer for display-crop verification across common symbol variants."""
+    normalized = normalize_text(unicodedata.normalize("NFKC", value), math=True)
+    compact = _WRAPPER_PUNCT_RE.sub("", normalized).casefold()
+    if compact in _CROSS_MARKS:
+        return "×"
+    if compact in _CHECK_MARKS:
+        return "√"
+    return compact
+
+
+def _crop_read_matches(observed: Any, expected: str) -> bool:
+    """Verify that a crop read is consistent with the page transcription (blocks wrong-slot crops)."""
+    exp = _literal_signature(expected)
+    if not exp:
+        return True
+    if not isinstance(observed, str) or not _literal_signature(observed):
+        # Short 1-2 char marks (e.g. ×, √, single digits) often read as null out of context;
+        # keep the already verification-approved box. Longer answers with empty crop are rejected.
+        return len(exp) <= 2
+    obs = _literal_signature(observed)
+    if obs == exp:
+        return True
+    if (len(obs) >= 2 and obs in exp) or (len(exp) >= 2 and exp in obs):
+        return True
+    if max(len(obs), len(exp)) >= 3 and difflib.SequenceMatcher(None, obs, exp).ratio() >= 0.6:
+        return True
+    obs_nums = _NUMBER_TOKEN_RE.findall(obs)
+    exp_nums = _NUMBER_TOKEN_RE.findall(exp)
+    if obs_nums and exp_nums and obs_nums[-1] == exp_nums[-1] and len(obs_nums[-1]) >= 2:
+        return True
+    return False
+
+
 def _confirm_crop_contents(client: VLMClient, photo: Path, boxes: dict[str, list[int]],
                            targets: list[dict[str, str]]) -> tuple[dict[str, list[int]], dict[str, Any]]:
-    """Independently read only the pixels inside each proposed frame."""
+    """Independently read pixels inside each proposed frame to reject obvious misalignments."""
     literals = {t["field_id"]: str(t.get("literal") or "").strip() for t in targets}
     verified = {}
     calls = {}
     with Image.open(photo) as image:
         w, h = image.size
         for fid, (x0, y0, x1, y1) in boxes.items():
-            if not literals.get(fid):
-                continue
             # Leave room for strokes at the edge of the original proposal.
             pad_x = max(12, (115 - (x1 - x0)) // 2)
             pad_y = max(7, (40 - (y1 - y0)) // 2)
             box = [max(0, x0 - pad_x), max(0, y0 - pad_y),
                    min(1000, x1 + pad_x), min(1000, y1 + pad_y)]
-            crop = image.crop((box[0] * w // 1000, box[1] * h // 1000,
-                               (box[2] * w + 999) // 1000, (box[3] * h + 999) // 1000)).convert("RGB")
+            expected = literals.get(fid, "")
+            if not expected:
+                # Blank/unanswered slot already passed whole-page visual verification.
+                verified[fid] = box
+                continue
+            # Give the reader slightly wider context around the frame so short marks (×/√/digits) remain legible.
+            read_pad_x = max(18, (135 - (x1 - x0)) // 2)
+            read_pad_y = max(12, (54 - (y1 - y0)) // 2)
+            read_box = [max(0, x0 - read_pad_x), max(0, y0 - read_pad_y),
+                        min(1000, x1 + read_pad_x), min(1000, y1 + read_pad_y)]
+            crop = image.crop((read_box[0] * w // 1000, read_box[1] * h // 1000,
+                               (read_box[2] * w + 999) // 1000, (read_box[3] * h + 999) // 1000)).convert("RGB")
             if max(crop.size) < 320:
                 scale = min(4, 320 / max(crop.size))
                 crop = crop.resize((round(crop.width * scale), round(crop.height * scale)), Image.Resampling.LANCZOS)
@@ -120,20 +171,23 @@ def _confirm_crop_contents(client: VLMClient, photo: Path, boxes: dict[str, list
             buf = io.BytesIO()
             crop.save(buf, "JPEG", quality=94)
             result = client.call_json(
-                system_prompt=("只抄录截图内学生实际手写的完整答案，忽略印刷字和算式。"
-                               "没有完整笔迹、字被截断、或混有多项不同答案时返回 null。不得补写。"),
+                system_prompt=("只抄录截图内学生实际手写的答案（含打勾√、打叉×、单个数字、算式或文字），忽略印刷字。"
+                               "只要有手写痕迹就照实写出，不要因字迹潦草或仅有一个符号而返回 null；"
+                               "仅在图内完全没有学生手写笔迹时返回 null。不得编造。"),
                 user_text='输出 {"literal":"原样手写内容"} 或 {"literal":null}。',
                 image_bytes=buf.getvalue(), temperature=0.0, max_tokens=512,
             )
-            calls[fid] = {"usage": asdict(result.usage), "input_sha256": result.input_sha256}
             literal = result.parsed_json.get("literal")
-            if isinstance(literal, str) and _literal_signature(literal) == _literal_signature(literals[fid]):
+            matched = _crop_read_matches(literal, expected)
+            calls[fid] = {
+                "usage": asdict(result.usage),
+                "input_sha256": result.input_sha256,
+                "observed": literal,
+                "matched": matched,
+            }
+            if matched:
                 verified[fid] = box
     return verified, calls
-
-
-def _literal_signature(value: str) -> str:
-    return "".join(unicodedata.normalize("NFKC", value).split()).casefold()
 
 
 def locate_question_and_exceptions(

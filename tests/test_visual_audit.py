@@ -1,0 +1,124 @@
+"""Unit tests for display-only visual_audit crop verification and box retention."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from PIL import Image
+
+from pgj.visual_audit import (
+    _confirm_crop_contents,
+    _crop_read_matches,
+    _literal_signature,
+    locate_question_and_exceptions,
+)
+from pgj.vlm import CallUsage
+
+
+def _fake_vlm_resp(parsed_json: dict) -> SimpleNamespace:
+    return SimpleNamespace(
+        parsed_json=parsed_json,
+        model="mock-vlm",
+        input_sha256="deadbeef",
+        usage=CallUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15, latency_ms=100, estimated_cost_cny=0.0001),
+    )
+
+
+class TestVisualAuditCropMatching(unittest.TestCase):
+    def test_judge_mark_variants_match_and_opposites_reject(self) -> None:
+        for obs in ("×", "✗", "✘", "✕", "✖", "X", "x", "错", "(×)", "（X）"):
+            self.assertTrue(_crop_read_matches(obs, "×"), f"expected {obs!r} to match ×")
+            self.assertTrue(_crop_read_matches(obs, "✗"), f"expected {obs!r} to match ✗")
+        for obs in ("√", "✓", "✔", "对", "（√）"):
+            self.assertTrue(_crop_read_matches(obs, "√"), f"expected {obs!r} to match √")
+        # Opposite judge marks must still be rejected as misalignment.
+        self.assertFalse(_crop_read_matches("√", "×"))
+        self.assertFalse(_crop_read_matches("×", "√"))
+        self.assertEqual(_literal_signature("X"), "×")
+        self.assertEqual(_literal_signature("✓"), "√")
+
+    def test_equation_and_unit_containment_matches(self) -> None:
+        self.assertTrue(_crop_read_matches("16", "2×8=16(颗)"))
+        self.assertTrue(_crop_read_matches("2×8=16", "2×8=16(颗)"))
+        self.assertTrue(_crop_read_matches("16颗", "2×8=16(颗)"))
+        self.assertTrue(_crop_read_matches("2*8=16", "2×8=16(颗)"))
+
+    def test_messy_handwriting_similarity_and_wrong_slot_rejection(self) -> None:
+        # 1-digit difference in a 7-digit messy code still confirms the crop is on the right slot.
+        self.assertTrue(_crop_read_matches("1994368", "1994308"))
+        self.assertTrue(_crop_read_matches("1994 3 0 8", "1994308"))
+        # Completely different numbers indicate misalignment to a neighboring slot.
+        self.assertFalse(_crop_read_matches("2025", "1994308"))
+        self.assertFalse(_crop_read_matches("81", "42"))
+        self.assertFalse(_crop_read_matches("9", "5"))
+
+    def test_null_crop_read_behavior(self) -> None:
+        # Short 1-2 char marks (×/√/single digits) keep the verification-approved box on null.
+        self.assertTrue(_crop_read_matches(None, "×"))
+        self.assertTrue(_crop_read_matches(None, "√"))
+        self.assertTrue(_crop_read_matches(None, "5"))
+        # Long answers with completely empty crop (null) are still rejected as blank/wrong crop.
+        self.assertFalse(_crop_read_matches(None, "1994308"))
+        self.assertFalse(_crop_read_matches("", "2×8=16(颗)"))
+
+    def test_blank_slot_retained_without_extra_crop_vlm_call(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            photo = Path(tmp) / "page.jpg"
+            Image.new("RGB", (600, 800), color="white").save(photo)
+            client = Mock()
+            verified, calls = _confirm_crop_contents(
+                client,
+                photo,
+                {"q1_f1": [100, 100, 220, 160]},
+                [{"field_id": "q1_f1", "literal": ""}],
+            )
+            self.assertIn("q1_f1", verified)
+            self.assertEqual(calls, {})
+            client.call_json.assert_not_called()
+
+    def test_locate_question_and_exceptions_end_to_end(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            photo = Path(tmp) / "page.jpg"
+            Image.new("RGB", (800, 1000), color="white").save(photo)
+            client = Mock()
+            client.call_json.side_effect = [
+                # Step 1: whole-page locate
+                _fake_vlm_resp({
+                    "question_box": [50, 100, 950, 450],
+                    "focus_boxes": {
+                        "q1_f1": [700, 150, 760, 190],
+                        "q1_f2": [700, 230, 760, 270],
+                    },
+                }),
+                # Step 2: whole-page visual verification accepts Q, F1, F2
+                _fake_vlm_resp({"accepted": ["Q", "F1", "F2"]}),
+                # Step 3a: crop read for q1_f1 returns 'X' (variant of '×') -> kept
+                _fake_vlm_resp({"literal": "X"}),
+                # Step 3b: crop read for q1_f2 returns '99' (contradicts '42') -> rejected
+                _fake_vlm_resp({"literal": "99"}),
+            ]
+            boxes, meta = locate_question_and_exceptions(
+                client,
+                photo,
+                question_id="q1",
+                question_title="判断题",
+                targets=[
+                    {"field_id": "q1_f1", "prompt_label": "10. 学号", "literal": "×"},
+                    {"field_id": "q1_f2", "prompt_label": "11. 校验", "literal": "42"},
+                ],
+            )
+            self.assertEqual(boxes["question_box"], [50, 100, 950, 450])
+            self.assertIn("q1_f1", boxes["focus_boxes"])
+            self.assertNotIn("q1_f2", boxes["focus_boxes"])
+            self.assertTrue(meta["crop_reads"]["q1_f1"]["matched"])
+            self.assertEqual(meta["crop_reads"]["q1_f1"]["observed"], "X")
+            self.assertFalse(meta["crop_reads"]["q1_f2"]["matched"])
+            self.assertEqual(meta["crop_reads"]["q1_f2"]["observed"], "99")
+
+
+if __name__ == "__main__":
+    unittest.main()
