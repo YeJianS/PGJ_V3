@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import threading
 from pathlib import Path
 from typing import Any, Callable
@@ -81,8 +82,15 @@ def _read_header_student_number(client: VLMClient, image_path: Path) -> tuple[st
     except Exception:
         return None, None
 
+    fallback_client = client
+    if isinstance(client, VLMClient) and os.getenv("PGJ_LOCATOR_MODEL"):
+        try:
+            fallback_client = VLMClient.for_display_locator()
+        except Exception:
+            fallback_client = client
+
     try:
-        resp = client.call_json(
+        resp = fallback_client.call_json(
             system_prompt=HEADER_STUDENT_NO_SYSTEM_PROMPT,
             user_text="请仔细查看页眉左上角、顶部与右上角，识别学生学号（含蓝色/黑色数字印章或手写数字）以及可选班号。",
             image_bytes=crop_bytes,
