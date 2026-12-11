@@ -1343,23 +1343,38 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"answer_key": ak}
 
-    # --- Teacher: Centralized Exception Review (Grouped by page -> question -> field order) ---
+    # --- Teacher: Centralized Exception Review (Grouped by workbook -> page -> question -> field order) ---
     @app.get("/api/review/exceptions")
     def review_exceptions(
         request: Request,
         class_id: str | None = None,
+        workbook_id: str | None = None,
         page: int | None = None,
         latest_only: bool = False,
     ) -> dict[str, Any]:
         teacher = require_teacher(request)
         is_admin = bool(teacher.get("is_admin"))
-        available_pages = store.list_submission_pages_for_teacher(
+        available_workbooks = store.list_submission_workbooks_for_teacher(
             teacher["id"], class_id=class_id, is_admin=is_admin
+        )
+        wb_meta = {w["id"]: w for w in available_workbooks}
+        wb_order = {w["id"]: idx for idx, w in enumerate(available_workbooks)}
+        latest_workbook_id = available_workbooks[0]["id"] if available_workbooks else None
+        raw_wb = (workbook_id or "").strip()
+        if raw_wb and raw_wb != "all":
+            eff_workbook_id: str | None = raw_wb
+        elif workbook_id is None and latest_only and latest_workbook_id:
+            eff_workbook_id = latest_workbook_id
+        else:
+            eff_workbook_id = None
+
+        available_pages = store.list_submission_pages_for_teacher(
+            teacher["id"], class_id=class_id, workbook_id=eff_workbook_id, is_admin=is_admin
         )
         latest_page = available_pages[0] if available_pages else None
         eff_page = latest_page if (page is None and latest_only) else page
         subs = store.list_submissions_for_teacher(
-            teacher["id"], class_id=class_id, page=eff_page, is_admin=is_admin
+            teacher["id"], class_id=class_id, workbook_id=eff_workbook_id, page=eff_page, is_admin=is_admin
         )
         exc = build_exception_list(_effective_runs_with_overrides(subs))
 
@@ -1367,10 +1382,13 @@ def create_app(
         students_map = store.get_students_map(teacher["id"], is_admin=is_admin)
         ak_cache: dict[tuple[str, int], dict[str, Any] | None] = {}
         cards: list[dict[str, Any]] = []
-        grouped_by_field: dict[tuple[int, str, int, int, str, str], dict[str, Any]] = {}
+        grouped_by_field: dict[tuple[int, int, str, int, int, str, str], dict[str, Any]] = {}
 
         for sub in subs:
             wb, pg = sub["workbook_id"], int(sub["page"])
+            wb_info = wb_meta.get(wb) or {}
+            wb_name = str(wb_info.get("name") or wb)
+            wb_tag = str(wb_info.get("prefix_tag") or "")
             if (wb, pg) not in ak_cache:
                 ak_cache[(wb, pg)] = store.get_answer_key(wb, pg)
             ak = ak_cache[(wb, pg)]
@@ -1428,6 +1446,9 @@ def create_app(
                         "submission_id": sub["id"],
                         "student_id": sub["student_id"],
                         "student_label": stu_label,
+                        "workbook_id": wb,
+                        "workbook_name": wb_name,
+                        "workbook_tag": wb_tag,
                         "page": pg,
                         "question_id": info["question_id"],
                         "question_title": info["question_title"],
@@ -1447,9 +1468,12 @@ def create_app(
                     }
                     grouped_sub[info["question_id"]].append(item)
 
-                    gkey = (pg, wb, info["q_idx"], info["f_idx"], info["question_id"], fid)
+                    gkey = (wb_order.get(wb, 999), pg, wb, info["q_idx"], info["f_idx"], info["question_id"], fid)
                     if gkey not in grouped_by_field:
                         grouped_by_field[gkey] = {
+                            "workbook_id": wb,
+                            "workbook_name": wb_name,
+                            "workbook_tag": wb_tag,
                             "page": pg,
                             "question_id": info["question_id"],
                             "question_title": info["question_title"],
@@ -1467,6 +1491,9 @@ def create_app(
                         "class_id": sub["class_id"],
                         "student_id": sub["student_id"],
                         "student_label": stu_label,
+                        "workbook_id": wb,
+                        "workbook_name": wb_name,
+                        "workbook_tag": wb_tag,
                         "page": pg,
                         "question_id": qid,
                         "question_title": items[0]["question_title"],
@@ -1476,7 +1503,7 @@ def create_app(
                     }
                 )
 
-        # Sort groups strictly in workbook order: page -> question -> field
+        # Sort groups strictly in workbook order: workbook -> page -> question -> field
         ordered_groups = []
         for gkey in sorted(grouped_by_field.keys()):
             g = grouped_by_field[gkey]
@@ -1484,6 +1511,9 @@ def create_app(
             ordered_groups.append(g)
 
         return {
+            "available_workbooks": available_workbooks,
+            "latest_workbook_id": latest_workbook_id,
+            "selected_workbook_id": eff_workbook_id,
             "available_pages": available_pages,
             "latest_page": latest_page,
             "selected_page": eff_page,

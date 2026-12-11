@@ -1247,6 +1247,7 @@ class PGJStore:
         teacher_id: str,
         *,
         class_id: str | None = None,
+        workbook_id: str | None = None,
         page: int | None = None,
         is_admin: bool = False,
     ) -> list[dict[str, Any]]:
@@ -1259,6 +1260,9 @@ class PGJStore:
         if class_id:
             query += " AND class_id = ?"
             params.append(class_id)
+        if workbook_id:
+            query += " AND workbook_id = ?"
+            params.append(workbook_id)
         if page is not None:
             query += " AND page = ?"
             params.append(page)
@@ -1272,11 +1276,58 @@ class PGJStore:
                 out.append(sub)
         return out
 
+    def list_submission_workbooks_for_teacher(
+        self,
+        teacher_id: str,
+        *,
+        class_id: str | None = None,
+        is_admin: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Return distinct submission workbooks ordered by most recently submitted first."""
+        if is_admin:
+            query = (
+                "SELECT s.workbook_id, COUNT(*) AS submission_count, MAX(s.created_at) AS latest_at, "
+                "w.name AS workbook_name, w.prefix_tag AS prefix_tag "
+                "FROM submissions s LEFT JOIN workbooks w ON w.id = s.workbook_id "
+                "WHERE 1=1"
+            )
+            params: list[Any] = []
+        else:
+            query = (
+                "SELECT s.workbook_id, COUNT(*) AS submission_count, MAX(s.created_at) AS latest_at, "
+                "w.name AS workbook_name, w.prefix_tag AS prefix_tag "
+                "FROM submissions s LEFT JOIN workbooks w ON w.id = s.workbook_id "
+                "WHERE s.teacher_id = ?"
+            )
+            params = [teacher_id]
+        if class_id:
+            query += " AND s.class_id = ?"
+            params.append(class_id)
+        query += " GROUP BY s.workbook_id ORDER BY latest_at DESC, s.workbook_id ASC"
+        with self._conn() as conn:
+            rows = conn.execute(query, params).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            wb_id = str(r["workbook_id"])
+            wb_name = str(r["workbook_name"] or wb_id).strip() or wb_id
+            prefix_tag = str(r["prefix_tag"] or "").strip()
+            out.append(
+                {
+                    "id": wb_id,
+                    "name": wb_name,
+                    "prefix_tag": prefix_tag,
+                    "submission_count": int(r["submission_count"]),
+                    "latest_at": _bj_ts(r["latest_at"]),
+                }
+            )
+        return out
+
     def list_submission_pages_for_teacher(
         self,
         teacher_id: str,
         *,
         class_id: str | None = None,
+        workbook_id: str | None = None,
         is_admin: bool = False,
     ) -> list[int]:
         """Return distinct submission pages ordered by most recently submitted first."""
@@ -1289,6 +1340,9 @@ class PGJStore:
         if class_id:
             query += " AND class_id = ?"
             params.append(class_id)
+        if workbook_id:
+            query += " AND workbook_id = ?"
+            params.append(workbook_id)
         query += " GROUP BY page ORDER BY latest_at DESC, page DESC"
         with self._conn() as conn:
             return [int(r["page"]) for r in conn.execute(query, params).fetchall()]

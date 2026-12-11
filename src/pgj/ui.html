@@ -44,6 +44,11 @@
     .badge.incorrect { background: var(--red-bg); color: var(--red); }
     .badge.uncertain { background: var(--amber-bg); color: var(--amber); }
     .badge.correct { background: var(--green-bg); color: var(--green); }
+    .badge.wb-tag { background: #eef2ff; color: #3730a3; border: 1px solid #c7d2fe; margin-right: 6px; vertical-align: middle; }
+    .pill.wb-pill.active { background: #3730a3; color: #fff; border-color: #3730a3; }
+    .filter-bar { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+    .filter-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+    .filter-label { font-size: 12px; color: var(--muted); font-weight: 600; margin-right: 2px; }
     .btn { padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border); cursor: pointer; font-size: 13px; background: #fff; color: #1f2328; text-decoration: none; }
     .btn:hover { background: #f3f4f6; }
     .btn.ok { background: var(--green); color: #fff; border-color: var(--green); }
@@ -188,14 +193,17 @@
       <p id="login-err" class="muted" style="color:var(--red)"></p>
     </section>
 
-    <!-- Tab 1: Centralized Exception Review (Grouped by Page -> Question -> Field) -->
+    <!-- Tab 1: Centralized Exception Review (Grouped by Workbook -> Page -> Question -> Field) -->
     <section id="tab-exceptions" class="hidden">
       <div id="burden-metrics" class="metrics"></div>
-      <div class="toolbar">
+      <div class="filter-bar">
+        <div class="filter-row">
+          <div class="pills" id="workbook-filter-pills"></div>
+          <label style="font-size:13px;display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="only-unreviewed" /> 仅看尚未人工确认的项
+          </label>
+        </div>
         <div class="pills" id="page-filter-pills"></div>
-        <label style="font-size:13px;display:flex;align-items:center;gap:6px;cursor:pointer;">
-          <input type="checkbox" id="only-unreviewed" /> 仅看尚未人工确认的项
-        </label>
       </div>
       <div id="exception-groups"></div>
     </section>
@@ -647,6 +655,7 @@
     });
 
     let allExceptionData = null;
+    let selectedWorkbookFilter = null;
     let selectedPageFilter = null;
     let currentAk = null;
     let currentCatalog = { knowledge: {}, competencies: {} };
@@ -679,6 +688,7 @@
 
     function showLogin() {
       allExceptionData = null;
+      selectedWorkbookFilter = null;
       selectedPageFilter = null;
       $("login-box").classList.remove("hidden");
       $("nav").classList.add("hidden");
@@ -713,24 +723,70 @@
     }
 
     /* ================= Tab 1: Grouped Exception Review ================= */
+    function formatWorkbookTag(name, tag, id) {
+      const base = (name || id || "").trim();
+      const t = (tag || "").trim();
+      if (!t || base.includes(t)) return base;
+      return `${base}（${t}）`;
+    }
+
     async function loadExceptions() {
-      const qs = selectedPageFilter === "all"
-        ? ""
-        : (selectedPageFilter === null
-          ? "?latest_only=1"
-          : `?page=${encodeURIComponent(selectedPageFilter)}`);
+      const params = new URLSearchParams();
+      if (selectedWorkbookFilter === "all") {
+        params.set("workbook_id", "all");
+        if (selectedPageFilter && selectedPageFilter !== "all") {
+          params.set("page", selectedPageFilter);
+        }
+      } else if (selectedWorkbookFilter) {
+        params.set("workbook_id", selectedWorkbookFilter);
+        if (selectedPageFilter === null) {
+          params.set("latest_only", "1");
+        } else if (selectedPageFilter !== "all") {
+          params.set("page", selectedPageFilter);
+        }
+      } else {
+        if (selectedPageFilter === null) {
+          params.set("latest_only", "1");
+        } else if (selectedPageFilter !== "all") {
+          params.set("page", selectedPageFilter);
+        }
+      }
+      const qs = params.toString() ? `?${params.toString()}` : "";
       allExceptionData = await api(`/api/review/exceptions${qs}`);
+      const workbooks = allExceptionData.available_workbooks || [];
       const pages = (allExceptionData.available_pages || []).map(Number);
+
+      if (selectedWorkbookFilter === null) {
+        if (allExceptionData.selected_workbook_id) {
+          selectedWorkbookFilter = allExceptionData.selected_workbook_id;
+        } else if (workbooks.length) {
+          selectedWorkbookFilter = workbooks[0].id;
+        } else {
+          selectedWorkbookFilter = "all";
+        }
+      } else if (
+        selectedWorkbookFilter !== "all" &&
+        workbooks.length &&
+        !workbooks.some(w => w.id === selectedWorkbookFilter)
+      ) {
+        selectedWorkbookFilter = workbooks[0].id;
+        selectedPageFilter = null;
+        return loadExceptions();
+      }
+
       if (selectedPageFilter === null) {
         if (allExceptionData.selected_page != null) {
           selectedPageFilter = String(allExceptionData.selected_page);
         } else if (pages.length) {
           selectedPageFilter = String(pages[0]);
+        } else {
+          selectedPageFilter = "all";
         }
       } else if (selectedPageFilter !== "all" && pages.length && !pages.map(String).includes(selectedPageFilter)) {
         selectedPageFilter = String(pages[0]);
         return loadExceptions();
       }
+
       const m = allExceptionData.teacher_burden_metrics;
       $("burden-metrics").innerHTML = `
         <div class="metric"><div class="muted">全对免看作业</div><div class="num">${m.clean_submissions} / ${m.total_submissions}</div></div>
@@ -738,12 +794,27 @@
         <div class="metric"><div class="muted">判错格数</div><div class="num">${m.total_incorrect_fields}</div></div>
         <div class="metric"><div class="muted">折算40人班耗时</div><div class="num">${m.estimated_class_40_review_minutes} 分钟</div></div>
       `;
+      $("workbook-filter-pills").innerHTML = workbooks.length ? [
+        `<span class="filter-label">作业本：</span>`,
+        ...workbooks.map((w, idx) => {
+          const label = formatWorkbookTag(w.name, w.prefix_tag, w.id);
+          return `<button class="pill wb-pill ${selectedWorkbookFilter === w.id ? "active" : ""}" onclick="setWorkbookFilter('${esc(w.id)}')" title="${esc(w.id)}（${w.submission_count} 份）">${esc(label)}${idx === 0 ? "（最近）" : ""}</button>`;
+        }),
+        `<button class="pill wb-pill ${selectedWorkbookFilter === "all" ? "active" : ""}" onclick="setWorkbookFilter('all')">全部作业本</button>`,
+      ].join("") : "";
       $("page-filter-pills").innerHTML = pages.length ? [
+        `<span class="filter-label">页码：</span>`,
         ...pages.map((p, idx) => `<button class="pill ${selectedPageFilter === String(p) ? "active" : ""}" onclick="setPageFilter('${p}')">第 ${p} 页${idx === 0 ? "（最近）" : ""}</button>`),
         `<button class="pill ${selectedPageFilter === "all" ? "active" : ""}" onclick="setPageFilter('all')">全部页码</button>`,
       ].join("") : "";
       renderExceptionGroups();
     }
+
+    window.setWorkbookFilter = (val) => {
+      selectedWorkbookFilter = val;
+      selectedPageFilter = val === "all" ? "all" : null;
+      loadExceptions();
+    };
 
     window.setPageFilter = (val) => {
       selectedPageFilter = val;
@@ -752,9 +823,11 @@
 
     function renderExceptionGroups() {
       const onlyUnrev = $("only-unreviewed").checked;
-      const groups = (allExceptionData?.groups || []).filter(
-        g => !selectedPageFilter || selectedPageFilter === "all" || String(g.page) === selectedPageFilter
-      );
+      const groups = (allExceptionData?.groups || []).filter(g => {
+        const wbOk = !selectedWorkbookFilter || selectedWorkbookFilter === "all" || g.workbook_id === selectedWorkbookFilter;
+        const pgOk = !selectedPageFilter || selectedPageFilter === "all" || String(g.page) === selectedPageFilter;
+        return wbOk && pgOk;
+      });
       const container = $("exception-groups");
       const blocks = [];
 
@@ -770,11 +843,13 @@
           }))
           .filter(x => x.verdict === "correct" || x.verdict === "incorrect");
         const confirmPayload = encodeURIComponent(JSON.stringify(confirmable));
+        const wbLabel = formatWorkbookTag(g.workbook_name, g.workbook_tag, g.workbook_id);
         const qHead = `第 ${g.page} 页 · ${g.question_title || "作业题"}${g.prompt_label ? " · " + g.prompt_label : ""}`;
         blocks.push(`
           <div class="group-box">
             <div class="group-head">
               <div>
+                ${wbLabel ? `<span class="badge wb-tag" title="作业本：${esc(g.workbook_id || "")}">${esc(wbLabel)}</span>` : ""}
                 <span class="group-title">${esc(qHead)}</span>
                 <span class="muted">（${items.length} 人）</span>
                 ${g.expected_text ? `<span class="group-answer">标准：${esc(g.expected_text)}</span>` : ""}

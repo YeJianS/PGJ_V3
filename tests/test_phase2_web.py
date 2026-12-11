@@ -377,6 +377,108 @@ class Phase2WebTests(unittest.TestCase):
         self.assertTrue(got.json()["cached"])
         self.assertEqual(got.json()["anchors"], {"q1_f1": [321, 655], "q1_f2": [5, 995]})
 
+    def test_review_exceptions_workbook_tags_and_filter(self) -> None:
+        self.store.upsert_workbook(
+            workbook_id="WB-KTZYB", name="课堂作业本", grade=3, prefix_tag=""
+        )
+        self.store.upsert_workbook(
+            workbook_id="WB-JDLX", name="经典练习", grade=3, prefix_tag="经典"
+        )
+        sha, _ = self.store.store_photo_bytes(_make_jpeg_bytes())
+
+        for wb_id, sub_id, page, title, expected, literal in [
+            ("WB-KTZYB", "sub-kt-50", 50, "课堂口算", 6, "5"),
+            ("WB-KTZYB", "sub-kt-51", 51, "课堂应用", 8, "7"),
+            ("WB-JDLX", "sub-jd-50", 50, "经典计算", 9, "4"),
+        ]:
+            self.store.save_answer_key(
+                {
+                    "schema": SCHEMA_VERSION,
+                    "workbook_id": wb_id,
+                    "page": page,
+                    "status": "teacher_approved",
+                    "questions": [
+                        {
+                            "question_id": "q1",
+                            "title": title,
+                            "fields": [{"field_id": "q1_f1", "prompt_label": "填空", "slot_kind": "integer"}],
+                        }
+                    ],
+                    "rules": [
+                        {
+                            "rule_id": "r1",
+                            "field_ids": ["q1_f1"],
+                            "kind": "integer",
+                            "expected": expected,
+                            "basis": str(expected),
+                        }
+                    ],
+                }
+            )
+            self.store.save_submission(
+                submission_id=sub_id,
+                teacher_id="t1",
+                class_id="c205",
+                student_id="s01",
+                run={
+                    "submission_id": sub_id,
+                    "page": page,
+                    "workbook_id": wb_id,
+                    "frozen_inputs": {"photo_sha256": sha},
+                    "totals": {"estimated_cost_cny": 0.001, "latency_ms": 500},
+                    "records": {
+                        "q1_f1": {
+                            "field_id": "q1_f1",
+                            "status": "written",
+                            "literal": literal,
+                            "verdict": "incorrect",
+                            "reason": "mismatch",
+                        }
+                    },
+                },
+            )
+
+        self.client.post("/api/auth/login", json={"username": "teacher1", "password": "pw1"})
+
+        # Default latest_only=1 picks a single workbook and does not mix same-page items from different workbooks
+        r_latest = self.client.get("/api/review/exceptions?latest_only=1")
+        self.assertEqual(r_latest.status_code, 200)
+        d_latest = r_latest.json()
+        wb_ids = [w["id"] for w in d_latest["available_workbooks"]]
+        self.assertEqual(set(wb_ids), {"WB-KTZYB", "WB-JDLX"})
+        self.assertIn(d_latest["selected_workbook_id"], {"WB-KTZYB", "WB-JDLX"})
+        self.assertEqual(len(d_latest["groups"]), 1)
+        self.assertEqual(d_latest["groups"][0]["workbook_id"], d_latest["selected_workbook_id"])
+
+        # Filtering by WB-KTZYB isolates its pages (50, 51) and tags each group with workbook info
+        r_kt = self.client.get("/api/review/exceptions?workbook_id=WB-KTZYB&page=50")
+        self.assertEqual(r_kt.status_code, 200)
+        d_kt = r_kt.json()
+        self.assertEqual(d_kt["selected_workbook_id"], "WB-KTZYB")
+        self.assertEqual(set(d_kt["available_pages"]), {50, 51})
+        self.assertEqual(len(d_kt["groups"]), 1)
+        self.assertEqual(d_kt["groups"][0]["workbook_id"], "WB-KTZYB")
+        self.assertEqual(d_kt["groups"][0]["workbook_name"], "课堂作业本")
+        self.assertEqual(d_kt["groups"][0]["question_title"], "课堂口算")
+
+        # Filtering by WB-JDLX isolates its page (50) and includes workbook_tag
+        r_jd = self.client.get("/api/review/exceptions?workbook_id=WB-JDLX&page=50")
+        self.assertEqual(r_jd.status_code, 200)
+        d_jd = r_jd.json()
+        self.assertEqual(d_jd["selected_workbook_id"], "WB-JDLX")
+        self.assertEqual(d_jd["available_pages"], [50])
+        self.assertEqual(len(d_jd["groups"]), 1)
+        self.assertEqual(d_jd["groups"][0]["workbook_name"], "经典练习")
+        self.assertEqual(d_jd["groups"][0]["workbook_tag"], "经典")
+
+        # Viewing all workbooks on page 50 keeps both workbooks separated as distinct tagged groups
+        r_all = self.client.get("/api/review/exceptions?workbook_id=all&page=50")
+        self.assertEqual(r_all.status_code, 200)
+        d_all = r_all.json()
+        self.assertIsNone(d_all["selected_workbook_id"])
+        self.assertEqual(len(d_all["groups"]), 2)
+        self.assertEqual({g["workbook_name"] for g in d_all["groups"]}, {"课堂作业本", "经典练习"})
+
 
 if __name__ == "__main__":
     unittest.main()
