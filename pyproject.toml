@@ -2,6 +2,7 @@
 name = "pgj"
 version = "0.1.0"
 description = "PGJ V3 classroom workbook capture and grading"
+license = { file = "LICENSE" }
 requires-python = ">=3.12"
 dependencies = [
     "python-dotenv>=1.0,<2",

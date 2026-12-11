@@ -15,3 +15,7 @@ uv run python -m unittest discover -s tests -v
 ```
 
 私有数据放在 `data/`（不进 Git），复制来源登记在 `data/MANIFEST.md`。
+
+## 许可证
+
+本项目采用 [MIT License](LICENSE) 开源。
