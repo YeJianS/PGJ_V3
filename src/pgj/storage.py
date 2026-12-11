@@ -688,6 +688,70 @@ class PGJStore:
     def photo_path(self, sha: str) -> Path:
         return self.data_dir / "photos" / f"{sha}.jpg"
 
+    def delete_capture_page(self, page_id: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM capture_pages WHERE id = ?", (page_id,))
+            return cur.rowcount > 0
+
+    def delete_photo_if_unreferenced(self, sha: str) -> bool:
+        """Delete a stored photo file only when no active DB record still references it."""
+        sha = (sha or "").strip()
+        if not sha:
+            return False
+        with self._conn() as conn:
+            if conn.execute(
+                "SELECT 1 FROM capture_pages WHERE photo_sha256 = ? LIMIT 1", (sha,)
+            ).fetchone():
+                return False
+            if conn.execute(
+                "SELECT 1 FROM submissions WHERE photo_sha256 = ? LIMIT 1", (sha,)
+            ).fetchone():
+                return False
+            if conn.execute(
+                "SELECT 1 FROM capture_events WHERE status != 'skipped_blank' AND original_sha256 = ? LIMIT 1",
+                (sha,),
+            ).fetchone():
+                return False
+            for r in conn.execute("SELECT data_json FROM answer_keys").fetchall():
+                try:
+                    if json.loads(r["data_json"] or "{}").get("blank_photo_sha256") == sha:
+                        return False
+                except Exception:
+                    pass
+            for r in conn.execute("SELECT page_shas_json FROM source_spreads").fetchall():
+                try:
+                    if sha in json.loads(r["page_shas_json"] or "[]"):
+                        return False
+                except Exception:
+                    pass
+        path = self.photo_path(sha)
+        if path.is_file():
+            path.unlink(missing_ok=True)
+            return True
+        return False
+
+    def purge_skipped_blank_pages(self) -> dict[str, int]:
+        """Remove all legacy skipped_blank capture_pages rows and their unreferenced photo files."""
+        with self._conn() as conn:
+            page_rows = conn.execute(
+                "SELECT id, photo_sha256 FROM capture_pages WHERE status = 'skipped_blank'"
+            ).fetchall()
+            event_rows = conn.execute(
+                "SELECT original_sha256 FROM capture_events WHERE status = 'skipped_blank'"
+            ).fetchall()
+            cur = conn.execute("DELETE FROM capture_pages WHERE status = 'skipped_blank'")
+            deleted_pages = int(cur.rowcount)
+        cand_shas = {
+            str(r["photo_sha256"]) for r in page_rows if r["photo_sha256"]
+        } | {
+            str(r["original_sha256"]) for r in event_rows if r["original_sha256"]
+        }
+        deleted_photos = 0
+        for sha in cand_shas:
+            if self.delete_photo_if_unreferenced(sha):
+                deleted_photos += 1
+        return {"deleted_pages": deleted_pages, "deleted_photos": deleted_photos}
+
     def record_capture_event(
         self,
         *,

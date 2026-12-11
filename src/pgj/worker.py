@@ -477,6 +477,7 @@ class GradingWorker:
                 shared_prefix = None
 
             statuses: list[str] = []
+            blank_shas_to_drop: set[str] = set()
             for idx, sha, h in headers:
                 page_id = f"{event_id}-p{idx}"
                 if h is None:
@@ -555,24 +556,10 @@ class GradingWorker:
                     statuses.append("archived_marked")
                     continue
 
-                # Silent Rule 2: Blank unwritten page -> skip silently, never enter inbox
+                # Silent Rule 2: Blank unwritten page -> discard directly without saving record or photo
                 if h["is_blank_unwritten"]:
-                    self.store.upsert_capture_page(
-                        page_id=page_id,
-                        event_id=event_id,
-                        position=idx,
-                        teacher_id=eff_teacher_id,
-                        class_id=eff_class_id,
-                        workbook_id=eff_wb,
-                        page=h["page"],
-                        student_id=eff_stu_id,
-                        photo_sha256=sha,
-                        status="skipped_blank",
-                        detected_class=eff_class_label,
-                        detected_student_no=eff_student_no,
-                        detected_prefix=eff_prefix,
-                        has_blue_star=False,
-                    )
+                    self.store.delete_capture_page(page_id)
+                    blank_shas_to_drop.add(sha)
                     statuses.append("skipped_blank")
                     continue
 
@@ -607,6 +594,10 @@ class GradingWorker:
             else:
                 final_status = "failed"
             self.store.update_capture_event_status(event_id, final_status)
+            if final_status == "skipped_blank" and ev.get("original_sha256"):
+                blank_shas_to_drop.add(str(ev["original_sha256"]))
+            for blank_sha in blank_shas_to_drop:
+                self.store.delete_photo_if_unreferenced(blank_sha)
         except Exception:
             self.store.update_capture_event_status(event_id, "failed")
         return True

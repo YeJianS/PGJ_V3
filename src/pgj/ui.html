@@ -2292,7 +2292,6 @@
         ["actionable", `待人工处理 (${inboxData.actionable_count || 0})`],
         ["awaiting_answer_key", `缺答案表 (${c.awaiting_answer_key || 0})`],
         ["archived_marked", `已批落库 (${c.archived_marked || 0})`],
-        ["skipped_blank", `空白跳过 (${c.skipped_blank || 0})`],
         ["all", "全部"],
       ];
       $("inbox-filter-pills").innerHTML = filters.map(([val, lbl]) =>

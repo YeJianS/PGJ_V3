@@ -165,7 +165,8 @@ class ManagementAndInboxTests(unittest.TestCase):
         self.assertEqual(sub["workbook_id"], "WB-G2A-JD")
         self.assertEqual(sub["run"]["records"]["q1_f1"]["verdict"], "correct")
 
-        # Spread 2: Blank unwritten page -> skipped_blank silently, never enters actionable inbox
+        # Spread 2: Blank unwritten page -> discarded directly without saving capture_page or photo file
+        p_blank = base64.b64encode(_jpeg_bytes((244, 244, 240))).decode("ascii")
         self.vlm._responses = [
             {
                 "page": 51,
@@ -177,15 +178,38 @@ class ManagementAndInboxTests(unittest.TestCase):
                 "has_blue_star": False,
             }
         ]
-        self.client.post(
+        ev_blank = self.client.post(
             "/api/capture-device/events",
             headers=headers,
-            json={"event_id": "evt-blank-1", "captured_at": "2026-12-04T09:01:00Z", "original": p1, "pages": [p1]},
-        )
+            json={"event_id": "evt-blank-1", "captured_at": "2026-12-04T09:01:00Z", "original": p_blank, "pages": [p_blank]},
+        ).json()
+        blank_sha = ev_blank["original_sha256"]
+        self.assertTrue(self.store.photo_path(blank_sha).is_file())
         self.assertTrue(self.worker.process_one())
         inbox2 = self.client.get("/api/capture-pages?status=actionable").json()
         self.assertEqual(inbox2["actionable_count"], 0)
-        self.assertEqual(inbox2["counts"].get("skipped_blank"), 1)
+        self.assertEqual(inbox2["counts"].get("skipped_blank", 0), 0)
+        self.assertFalse(self.store.photo_path(blank_sha).exists())
+
+        # Legacy skipped_blank rows and their unreferenced photos can be purged safely
+        legacy_sha, legacy_path = self.store.store_photo_bytes(_jpeg_bytes((240, 240, 236)))
+        self.assertTrue(legacy_path.is_file())
+        self.store.upsert_capture_page(
+            page_id="evt-legacy-blank-p0",
+            event_id="evt-legacy-blank",
+            position=0,
+            teacher_id="admin1",
+            class_id="c206",
+            workbook_id="WB-G2A-2025",
+            page=52,
+            student_id="s206-05",
+            photo_sha256=legacy_sha,
+            status="skipped_blank",
+        )
+        purged = self.store.purge_skipped_blank_pages()
+        self.assertEqual(purged["deleted_pages"], 1)
+        self.assertEqual(purged["deleted_photos"], 1)
+        self.assertFalse(legacy_path.exists())
 
     def test_bound_roster_and_unlabeled_class_route_four_classes_and_two_books(self) -> None:
         default_book, classic = "WB-G2A-2025", "WB-G3-JD"
