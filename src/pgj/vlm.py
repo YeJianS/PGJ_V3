@@ -10,12 +10,15 @@ import os
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 from dotenv import load_dotenv
 from PIL import Image
+
+from .time_utils import BEIJING_TZ, beijing_now
 
 # Reference DashScope pay-as-you-go pricing (CNY per 1M tokens, <=32K input tier)
 MODEL_PRICING_CNY_PER_1M: dict[str, tuple[float, float]] = {
@@ -35,6 +38,7 @@ class CallUsage:
     total_tokens: int
     latency_ms: int
     estimated_cost_cny: float
+    prompt_cache_hit_tokens: int = 0
 
 
 @dataclass(frozen=True)
@@ -46,7 +50,20 @@ class VLMResponse:
     input_sha256: str
 
 
-def estimate_cost_cny(model: str, prompt_tokens: int, completion_tokens: int) -> float:
+def estimate_cost_cny(
+    model: str, prompt_tokens: int, completion_tokens: int, *,
+    cached_tokens: int = 0, at: datetime | None = None,
+) -> float:
+    if model == "deepseek-flash":
+        # https://api-docs.deepseek.com/zh-cn/quick_start/pricing/
+        # Treat weekday public holidays as weekdays for a conservative estimate.
+        local = at or beijing_now()
+        if local.tzinfo is not None:
+            local = local.astimezone(BEIJING_TZ)
+        peak = local.weekday() < 5 and (9 <= local.hour < 12 or 14 <= local.hour < 18)
+        hits = min(prompt_tokens, max(0, cached_tokens))
+        cost = hits * 0.02 + (prompt_tokens - hits) + completion_tokens * 4
+        return round(cost * (2 if peak else 1) / 1_000_000, 8)
     in_price, out_price = MODEL_PRICING_CNY_PER_1M.get(model, (1.0, 10.0))
     return round((prompt_tokens * in_price + completion_tokens * out_price) / 1_000_000, 6)
 
@@ -115,6 +132,15 @@ class VLMClient:
         self.timeout_seconds = timeout_seconds or float(
             os.environ.get("PGJ_VLM_TIMEOUT_SECONDS", "180")
         )
+
+    @classmethod
+    def for_deepseek_flash(cls) -> "VLMClient":
+        load_dotenv()
+        key = os.getenv("PGJ_DEEPSEEK_KEY", "").strip()
+        if not key:
+            raise ValueError("PGJ_DEEPSEEK_KEY is required for deepseek-flash")
+        return cls(endpoint="https://api.deepseek.com/chat/completions",
+                   api_key=key, model="deepseek-flash")
 
     @classmethod
     def for_display_locator(cls) -> "VLMClient":
@@ -205,6 +231,9 @@ class VLMClient:
         if is_minimax:
             payload["reasoning_effort"] = reasoning_effort or ("medium" if enable_thinking else "low")
             payload["reasoning_split"] = True
+        elif self.model == "deepseek-flash":
+            # Flash thinks by default, even when the caller requests a direct transcription.
+            payload["thinking"] = {"type": "enabled" if enable_thinking else "disabled"}
         # DashScope Qwen3/Qwen3-VL supports enable_thinking flag in request body
         elif "dashscope" in self.endpoint or self.model.startswith("qwen3"):
             payload["enable_thinking"] = enable_thinking
@@ -230,6 +259,7 @@ class VLMClient:
             "Content-Type": "application/json",
         }
 
+        started_at = beijing_now()
         t0 = time.perf_counter()
         # No automatic retries on timeout/network failure to avoid duplicate billing
         with httpx.Client(timeout=self.timeout_seconds) as client:
@@ -270,12 +300,14 @@ class VLMClient:
         pt = int(u.get("prompt_tokens", 0))
         ct = int(u.get("completion_tokens", 0))
         tt = int(u.get("total_tokens", pt + ct))
+        hits = int(u.get("prompt_cache_hit_tokens", (u.get("prompt_tokens_details") or {}).get("cached_tokens")) or 0)
         usage = CallUsage(
             prompt_tokens=pt,
             completion_tokens=ct,
             total_tokens=tt,
             latency_ms=latency_ms,
-            estimated_cost_cny=estimate_cost_cny(self.model, pt, ct),
+            estimated_cost_cny=estimate_cost_cny(self.model, pt, ct, cached_tokens=hits, at=started_at),
+            prompt_cache_hit_tokens=hits,
         )
         return VLMResponse(
             parsed_json=parsed,

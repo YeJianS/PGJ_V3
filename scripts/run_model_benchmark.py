@@ -5,6 +5,7 @@ against gold. Use before switching or upgrading any production transcription mod
 Example:
     uv run python scripts/run_model_benchmark.py --model glm-5.3-flash --label glm53-r1
     uv run python scripts/run_model_benchmark.py --model qwen3-vl-plus --label qwen3vlplus-r1
+    uv run python scripts/run_model_benchmark.py --model deepseek-flash --label deepseek-flash-r1
 
 Results are cached per photo in data/runs/bench-<label>/ (ignored by Git); a cached photo
 is never re-requested, and failed requests are not retried automatically.
@@ -35,6 +36,8 @@ MODEL_ENDPOINTS = {
 
 
 def make_client(model: str) -> VLMClient:
+    if model == "deepseek-flash":
+        return VLMClient.for_deepseek_flash()
     load_dotenv()
     for prefix, (endpoint, key_env) in MODEL_ENDPOINTS.items():
         if model.startswith(prefix):
