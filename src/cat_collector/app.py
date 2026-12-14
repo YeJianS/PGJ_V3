@@ -135,6 +135,8 @@ class TeacherLogin(BaseModel):
 
 def create_app(root='data/collector', source=None, background_sync=True, capture_factory=None, preview_factory=None,
                ota_apply=False, listen_port=8768, maintenance_password=None):
+    import os
+    revision = os.environ.get("PGJ_COLLECTOR_REVISION")
     runtime = Collector(root)
     maintenance_password = maintenance_password or runtime.maintenance_key
     teacher_sessions = {}
@@ -327,7 +329,7 @@ def create_app(root='data/collector', source=None, background_sync=True, capture
         pager.start()
         task = asyncio.create_task(refresh()) if background_sync else None
         upload_task=asyncio.create_task(upload()) if background_sync else None
-        ota_task=asyncio.create_task(ota()) if background_sync else None
+        ota_task=asyncio.create_task(ota()) if background_sync and ota_apply else None
         try:
             yield
         finally:
@@ -439,8 +441,8 @@ def create_app(root='data/collector', source=None, background_sync=True, capture
     @app.get('/api/health')
     def health():
         from .ota import local_version, status as ota_status
-        return dict(status='ok', mode='collector-development', device_adapter='not-connected',
-                    version=local_version(), ota=ota_status(runtime.root))
+        return dict(status='ok', mode='collector-development', device_adapter='connected' if runtime.connected else 'not-connected',
+                    version=revision or local_version(), ota=ota_status(runtime.root))
 
     @app.get('/api/session')
     def session():
@@ -757,7 +759,7 @@ def create_app(root='data/collector', source=None, background_sync=True, capture
 
 
 def main():
-    parser = argparse.ArgumentParser(description='CAT 独立采集端，本机监听；真实设备待接入')
+    parser = argparse.ArgumentParser(description='PGJ V3 采集端，本机监听')
     parser.add_argument('--root', default='data/collector')
     parser.add_argument('--port', type=int, default=8768)
     parser.add_argument('--development-data-url', default='http://127.0.0.1:8766')
@@ -765,10 +767,10 @@ def main():
     import uvicorn
     from .deployment import install_connection, load_classroom
     install_connection(Path(args.root))
-    classroom = load_classroom()
+    classroom = load_classroom(args.root)
     configured = (Path(args.root)/'feedback-connection.json').exists()
     uvicorn.run(create_app(args.root, None if configured else DevelopmentSource(args.development_data_url),
-                           ota_apply=True, listen_port=args.port,
+                           ota_apply=False, listen_port=args.port,
                            maintenance_password=classroom['token'] if classroom else None), host='127.0.0.1', port=args.port, access_log=False)
 
 

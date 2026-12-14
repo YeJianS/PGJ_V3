@@ -1,4 +1,4 @@
-"""One classroom collector. After a pull, edit config/classroom.json on that machine."""
+"""One classroom collector. After a pull, edit data/collector/classroom.json on that machine."""
 import json
 import re
 from pathlib import Path
@@ -14,24 +14,20 @@ def classroom_token(value):
     return token
 
 
-def classroom_path():
-    return Path(__file__).resolve().parents[2] / 'config' / 'classroom.json'
-
-
-def load_classroom():
-    path = classroom_path()
+def load_classroom(root):
+    path = Path(root) / 'classroom.json'
     if not path.is_file():
         return None
     data = json.loads(path.read_text(encoding='utf-8'))
     url = str(data.get('url') or '').strip()
     class_id = str(data.get('class_id') or '').strip()
     if not url or not class_id:
-        raise ValueError('config/classroom.json 需要 url 和 class_id')
+        raise ValueError('data/collector/classroom.json 需要 url 和 class_id')
     return dict(url=url, class_id=class_id, token=classroom_token(data.get('token')))
 
 
 def install_connection(root):
-    classroom = load_classroom()
+    classroom = load_classroom(root)
     if not classroom:
         return None
     path = Path(root) / 'capture-connection.json'

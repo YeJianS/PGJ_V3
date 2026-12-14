@@ -9,6 +9,7 @@ dist/
 
 # Secrets and local config
 .env
+/config/classroom.json
 *.local.json
 
 # Private data: student photos, gold labels, databases, rosters, model outputs
