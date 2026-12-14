@@ -2,20 +2,26 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from PIL import Image
 
 from pgj.visual_audit import (
+    ReviewImageCache,
+    ScanBoxCache,
     _confirm_crop_contents,
     _crop_read_matches,
     _literal_signature,
     locate_question_and_exceptions,
+    render_highlighted_question_crop,
 )
+from pgj.storage import PGJStore
 from pgj.vlm import CallUsage
 
 
@@ -26,6 +32,55 @@ def _fake_vlm_resp(parsed_json: dict) -> SimpleNamespace:
         input_sha256="deadbeef",
         usage=CallUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15, latency_ms=100, estimated_cost_cny=0.0001),
     )
+
+
+class ReviewImageCacheTests(unittest.TestCase):
+    def test_cache_only_miss_never_starts_a_locator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            factory = Mock()
+            locator = ScanBoxCache(directory, factory)
+            try:
+                boxes = locator.get(directory / "photo.jpg", "s", "q", "Q", [],
+                                    wait=True, cache_only=True)
+                self.assertEqual(boxes, {})
+                factory.assert_not_called()
+                self.assertEqual(list(directory.iterdir()), [])
+            finally:
+                locator.close()
+
+    def test_concurrent_render_expiry_and_photo_deletion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PGJStore(Path(tmp))
+            source = Path(tmp) / "example.jpg"
+            Image.new("RGB", (200, 300), "white").save(source)
+            sha, photo = store.store_photo_bytes(source.read_bytes())
+            root = store.data_dir / "highlights"
+            marker = root / "scan-example.json"
+            marker.write_text('{"state":"failed"}', encoding="utf-8")
+            cache = ReviewImageCache(root / "jpeg")
+            boxes = {"question_box": [10, 20, 950, 450], "focus_boxes": {"f": [50, 30, 180, 140]}}
+
+            def read(_):
+                return cache.render(photo, boxes, {"f": "incorrect"}, "f", "focus")
+
+            with patch("pgj.visual_audit.render_highlighted_question_crop",
+                       wraps=render_highlighted_question_crop) as render, ThreadPoolExecutor(6) as pool:
+                results = list(pool.map(read, range(12)))
+                render.assert_called_once()
+            self.assertEqual(len(set(results)), 1)
+            path = next((cache.directory / sha).glob("*.jpg"))
+            path.write_bytes(b"truncated")
+            self.assertEqual(read(0), results[0])
+            for old in (path, marker):
+                os.utime(old, (1000000000, 1000000000))
+            cache.expire_old_images()
+            self.assertFalse(path.exists())
+            self.assertTrue(marker.exists())
+            self.assertEqual(read(0), results[0])
+            self.assertTrue(store.delete_photo_if_unreferenced(sha))
+            self.assertFalse(path.exists())
+            self.assertTrue(marker.exists())
 
 
 class TestVisualAuditCropMatching(unittest.TestCase):

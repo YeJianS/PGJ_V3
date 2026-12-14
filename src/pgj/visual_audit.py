@@ -17,6 +17,7 @@ import re
 import threading
 import time
 import unicodedata
+import uuid
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict
@@ -279,7 +280,7 @@ class ScanBoxCache:
         self.pool.shutdown(wait=True)
 
     def get(self, photo: Path, submission_id: str, question_id: str, title: str,
-            targets: list[dict[str, str]], *, wait: bool) -> dict[str, Any]:
+            targets: list[dict[str, str]], *, wait: bool, cache_only: bool = False) -> dict[str, Any]:
         inputs = [LOCATOR_PROMPT_VERSION, photo.stem, question_id, title, targets]
         digest = hashlib.sha256(json.dumps(inputs, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         path = self.directory / f"scan-{digest}.json"
@@ -293,6 +294,8 @@ class ScanBoxCache:
                         cached = {}
                     # A pending file can belong to another process or a billed, interrupted request.
                     return cached.get("boxes", {})
+                if cache_only:
+                    return {}
                 try:
                     with path.open("x", encoding="utf-8") as marker:
                         marker.write('{"state":"pending"}')
@@ -334,6 +337,69 @@ class ScanBoxCache:
         finally:
             with self.lock:
                 self.jobs.pop(path, None)
+
+
+class ReviewImageCache:
+    """Derived JPEGs only. Locator results and billing markers have a separate lifetime."""
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+        # Bound concurrent full-page decodes on the data server.
+        self.locks = [threading.Lock() for _ in range(2)]
+        self.next_cleanup = 0.0
+
+    def expire_old_images(self) -> None:
+        """Called from the serial warmup thread, never on the request path."""
+        now = time.time()
+        if now < self.next_cleanup:
+            return
+        self.next_cleanup = now + 86400
+        for path in self.directory.glob("*/*"):
+            if path.suffix not in {".jpg", ".tmp"}:
+                continue
+            try:
+                if path.stat().st_mtime < now - 30 * 86400:
+                    path.unlink(missing_ok=True)
+            except OSError:
+                continue
+
+    def render(self, photo: Path, boxes: dict[str, Any], states: dict[str, str],
+               field_id: str | None, mode: str) -> bytes:
+        focus = boxes.get("focus_boxes") or {}
+        if field_id:
+            focus = {field_id: focus[field_id]} if field_id in focus else {}
+        question = boxes.get("question_box")
+        if not question and not focus:
+            return photo.read_bytes()
+        colors = {k: states.get(k, "incorrect") for k in focus}
+        # Include only the colors actually drawn. Editing a sibling must not invalidate this crop.
+        inputs = ["jpeg-v1", mode if focus else "question", question, focus, colors]
+        digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+        path = self.directory / photo.stem / (digest + ".jpg")
+        with self.locks[int(digest[:2], 16) % len(self.locks)]:
+            try:
+                data = path.read_bytes()
+                if data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9"):
+                    return data
+            except OSError:
+                pass
+            data = render_highlighted_question_crop(
+                photo, question_box=question, focus_boxes=focus, field_states=colors, mode=mode,
+            )
+            temporary = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                temporary.write_bytes(data)
+                temporary.replace(path)
+                if not photo.is_file():
+                    path.unlink(missing_ok=True)
+            except OSError:
+                # Read-only or full cache storage must not block review.
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return data
 
 
 def scan_region(box: list[int], scope: str) -> dict[str, Any]:

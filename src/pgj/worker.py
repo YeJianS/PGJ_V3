@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import os
 import threading
 from pathlib import Path
@@ -234,10 +235,12 @@ class GradingWorker:
         vlm_factory: Callable[[], VLMClient],
         *,
         poll_interval_seconds: float = 2.0,
+        on_graded: Callable[[str, str], None] | None = None,
     ) -> None:
         self.store = store
         self.vlm_factory = vlm_factory
         self.poll_interval_seconds = poll_interval_seconds
+        self.on_graded = on_graded
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -427,6 +430,11 @@ class GradingWorker:
             self.store.upsert_capture_page(**capture_page, status="failed", error_message=type(exc).__name__)
             return "failed"
         self.store.upsert_capture_page(**capture_page, status="graded", submission_id=page_id)
+        if self.on_graded:
+            try:
+                self.on_graded(page_id, teacher_id)
+            except Exception as exc:
+                logging.warning("Review image scheduling failed (%s)", type(exc).__name__)
         return "graded"
 
     def _process_requeued_page(self, cp: dict[str, Any]) -> bool:

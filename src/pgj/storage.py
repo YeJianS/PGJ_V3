@@ -727,6 +727,10 @@ class PGJStore:
         path = self.photo_path(sha)
         if path.is_file():
             path.unlink(missing_ok=True)
+            if re.fullmatch(r"[0-9a-f]{64}", sha):
+                derived = self.data_dir / "highlights" / "jpeg" / sha
+                for crop in derived.glob("*.jpg"):
+                    crop.unlink(missing_ok=True)
             return True
         return False
 

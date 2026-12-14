@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import threading
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -34,7 +35,7 @@ from .service import build_exception_list
 from .storage import PGJStore, UNASSIGNED_WORKBOOK_ID
 from .visual_audit import (
     locate_blank_page_slots,
-    render_highlighted_question_crop,
+    ReviewImageCache,
     ScanBoxCache,
     scan_region,
 )
@@ -206,6 +207,7 @@ def create_app(
     *,
     vlm_client_factory: Any = None,
     enable_worker: bool = True,
+    prelocate_reviews: bool = False,
 ) -> FastAPI:
     store = PGJStore(Path(data_dir))
 
@@ -367,8 +369,17 @@ def create_app(
         except Exception:
             pass
 
-    worker = GradingWorker(store, get_vlm)
     scan_boxes = ScanBoxCache(store.data_dir / "highlights", vlm_client_factory or VLMClient.for_display_locator)
+
+    review_images = ReviewImageCache(store.data_dir / "highlights" / "jpeg")
+    # Feed one question at a time, leaving the second locator available for interactive use.
+    warm_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="review-warm")
+    stopping = threading.Event()
+
+    def enqueue_review(submission_id: str, teacher_id: str) -> None:
+        warm_pool.submit(warm_review, submission_id, teacher_id, prelocate_reviews)
+
+    worker = GradingWorker(store, get_vlm, on_graded=enqueue_review)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -379,6 +390,8 @@ def create_app(
         finally:
             if enable_worker:
                 worker.stop()
+            stopping.set()
+            warm_pool.shutdown(wait=True, cancel_futures=True)
             scan_boxes.close()
 
     app = FastAPI(title="PGJ V3", version="3.0.0", lifespan=lifespan)
@@ -530,6 +543,40 @@ def create_app(
                 targets.append({"field_id": fid, "prompt_label": field.get("prompt_label", ""),
                                 "literal": records[fid].get("literal", "")})
         return targets
+
+    def review_states(sub: dict[str, Any]) -> dict[str, str]:
+        states = student_verdicts(sub["run"], {k: v["teacher_verdict"] for k, v in sub["overrides"].items()})
+        return {k: "uncertain" if v == "review" else v for k, v in states.items()}
+
+    def warm_review(submission_id: str, teacher_id: str, allow_locator: bool,
+                    sub: dict[str, Any] | None = None) -> None:
+        try:
+            review_images.expire_old_images()
+            if sub is None:
+                sub = store.get_submission(submission_id, teacher_id=teacher_id)
+            if not sub:
+                return
+            photo = store.photo_path(sub["photo_sha256"])
+            records = sub["run"]["records"]
+            states = review_states(sub)
+            for question in scan_questions(sub):
+                if stopping.is_set() or not photo.is_file():
+                    return
+                targets = question_targets(question, records, states)
+                fields = [t["field_id"] for t in targets
+                          if records[t["field_id"]]["status"] != "blank"
+                          and records[t["field_id"]]["verdict"] in ("incorrect", "uncertain")
+                          and t["field_id"] not in sub["overrides"]]
+                if not fields:
+                    continue
+                boxes = scan_boxes.get(photo, submission_id, question["question_id"],
+                                       question.get("title", ""), targets, wait=True,
+                                       cache_only=not allow_locator)
+                if boxes:
+                    for fid in fields:
+                        review_images.render(photo, boxes, states, fid, "focus")
+        except Exception as exc:
+            logging.warning("Review image warmup failed (%s)", type(exc).__name__)
 
     def device_scan(identifier: str, request: Request) -> tuple[dict[str, Any], Path]:
         grant = require_device(request)
@@ -1510,6 +1557,14 @@ def create_app(
             g["items"].sort(key=lambda x: x["student_label"])
             ordered_groups.append(g)
 
+        # On a single page, reuse existing geometry in the background, never start paid
+        # historical calls. The foreground can request any image without waiting for this pass.
+        if eff_workbook_id and eff_page and ordered_groups:
+            for sub in subs:
+                if any(rec["status"] != "blank" and rec["verdict"] in ("incorrect", "uncertain")
+                       and fid not in sub["overrides"] for fid, rec in sub["run"]["records"].items()):
+                    warm_pool.submit(warm_review, sub["id"], teacher["id"], False, sub)
+
         return {
             "available_workbooks": available_workbooks,
             "latest_workbook_id": latest_workbook_id,
@@ -1518,6 +1573,8 @@ def create_app(
             "latest_page": latest_page,
             "selected_page": eff_page,
             "teacher_burden_metrics": exc["teacher_burden_metrics"],
+            "exception_counts": {x["submission_id"]: x["uncertain_count"] + x["incorrect_count"]
+                                 for x in exc["needs_review"]},
             "groups": ordered_groups,
             "cards": cards,
         }
@@ -1570,7 +1627,7 @@ def create_app(
             raise HTTPException(status_code=404, detail="原图文件缺失")
 
         question = next((q for q in scan_questions(sub) if q["question_id"] == question_id), None)
-        field_states = student_verdicts(sub["run"], {k: v["teacher_verdict"] for k, v in sub["overrides"].items()})
+        field_states = review_states(sub)
         if not question or (field_id and not any(f["field_id"] == field_id for f in question["fields"])):
             return Response(photo.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
         targets = question_targets(question, sub["run"]["records"], field_states)
@@ -1585,28 +1642,13 @@ def create_app(
                     "literal": str(rec.get("literal") or ""),
                 }
             ]
-        if not targets:
-            return Response(photo.read_bytes(), media_type="image/jpeg")
-        boxes = scan_boxes.get(photo, submission_id, question_id, question.get("title", ""), targets, wait=True)
-        if not boxes:
-            return Response(photo.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
-        field_states = {k: "uncertain" if v == "review" else v for k, v in field_states.items()}
-
-        focus_to_draw = boxes.get("focus_boxes") or {}
-        if field_id:
-            focus_to_draw = {field_id: focus_to_draw[field_id]} if field_id in focus_to_draw else {}
-        if field_id and state in ("correct", "incorrect", "uncertain"):
+        boxes = scan_boxes.get(photo, submission_id, question_id, question.get("title", ""), targets,
+                               wait=True) if targets else {}
+        # Old links may carry a stale state. Always draw the teacher's stored decision.
+        if field_id and field_id not in sub["overrides"] and state in ("correct", "incorrect", "uncertain"):
             field_states[field_id] = state
-
         eff_mode = mode if mode in ("focus", "question") else ("focus" if field_id else "question")
-        rendered = render_highlighted_question_crop(
-            photo,
-            question_box=boxes.get("question_box"),
-            focus_boxes=focus_to_draw,
-            field_states=field_states,
-            default_state=state if state in ("correct", "incorrect", "uncertain") else "incorrect",
-            mode=eff_mode,
-        )
+        rendered = review_images.render(photo, boxes, field_states, field_id, eff_mode)
         return Response(rendered, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @app.post("/api/submissions/{submission_id}/fields/{field_id}/override")

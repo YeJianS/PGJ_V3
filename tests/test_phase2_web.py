@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -209,6 +210,10 @@ class Phase2WebTests(unittest.TestCase):
         hl = self.client.get(groups[0]["items"][0]["highlight_url"])
         self.assertEqual(hl.status_code, 200)
         self.assertEqual(hl.headers["content-type"], "image/jpeg")
+        self.assertEqual(hl.headers["cache-control"], "no-store")
+        self.assertEqual(exc.json()["exception_counts"], {"sub-001": 1})
+        with patch("pgj.visual_audit.render_highlighted_question_crop", side_effect=AssertionError):
+            self.assertEqual(self.client.get(groups[0]["items"][0]["highlight_url"]).content, hl.content)
 
         q_hl = self.client.get(groups[0]["items"][0]["question_highlight_url"])
         self.assertEqual(q_hl.status_code, 200)
@@ -266,12 +271,59 @@ class Phase2WebTests(unittest.TestCase):
         exc_after = self.client.get("/api/review/exceptions").json()
         self.assertEqual(exc_after["teacher_burden_metrics"]["clean_submissions"], 1)
         self.assertEqual(exc_after["teacher_burden_metrics"]["total_incorrect_fields"], 0)
+        self.assertEqual(exc_after["exception_counts"], {})
+        recolored = self.client.get(groups[0]["items"][0]["highlight_url"])
+        self.assertNotEqual(recolored.content, hl.content)
+        self.assertEqual(len(list((self.store.data_dir / "highlights").glob("scan-*.json"))), 1)
 
         # Teacher2 must NOT see teacher1's class or submission
         self.client.post("/api/auth/logout")
         self.client.post("/api/auth/login", json={"username": "teacher2", "password": "pw2"})
         self.assertEqual(self.client.get("/api/classes/c205/summary").status_code, 403)
         self.assertEqual(self.client.get("/api/submissions/sub-001/photo").status_code, 404)
+        self.assertEqual(self.client.get(groups[0]["items"][0]["highlight_url"]).status_code, 404)
+
+    def test_review_warmup_and_restart_reuse_geometry_without_billing(self) -> None:
+        sha, _ = self.store.store_photo_bytes(_make_jpeg_bytes())
+        records = {
+            "q1_f1": {"status": "written", "verdict": "incorrect", "literal": "5", "reason": ""},
+            "q2_f1": {"status": "blank", "verdict": "incorrect", "literal": "", "reason": ""},
+            "q3_f1": {"status": "written", "verdict": "correct", "literal": "2", "reason": ""},
+        }
+        self.store.save_submission(
+            submission_id="warm", teacher_id="t1", class_id="c205", student_id="s01",
+            run={"submission_id": "warm", "page": 1, "workbook_id": "wb",
+                 "frozen_inputs": {"photo_sha256": sha}, "records": records,
+                 "display_questions": [{"question_id": fid[:2], "fields": [{"field_id": fid}]}
+                                       for fid in records]},
+        )
+        directory = self.store.data_dir / "highlights"
+        images = directory / "jpeg" / sha
+        def wait_for_image():
+            for _ in range(200):
+                if list(images.glob("*.jpg")):
+                    return next(images.glob("*.jpg"))
+                time.sleep(0.01)
+            self.fail("expected a pre-rendered crop")
+
+        def app(allow):
+            return create_app(self.store.data_dir, enable_worker=False, prelocate_reviews=allow,
+                              vlm_client_factory=_FakeLocatorVLM)
+
+        with TestClient(app(True)) as client:
+            client.app.state.worker.on_graded("warm", "t1")
+            cached = wait_for_image()
+            expected = cached.read_bytes()
+        self.assertEqual(len(list(directory.glob("scan-*.json"))), 1)
+        self.assertEqual(len(list(images.glob("*.jpg"))), 1)
+        cached.unlink()
+        with patch.object(_FakeLocatorVLM, "call_json") as model, TestClient(app(False)) as client:
+            client.post("/api/auth/login", json={"username": "teacher1", "password": "pw1"})
+            review = client.get("/api/review/exceptions?workbook_id=wb&page=1").json()
+            self.assertEqual(wait_for_image().read_bytes(), expected)
+            self.assertEqual(client.get(review["groups"][0]["items"][0]["highlight_url"]).content, expected)
+            model.assert_not_called()
+            self.assertFalse(self.store.get_submission("warm", teacher_id="t1")["overrides"])
 
     def test_blank_image_upload_normalization_and_validation(self) -> None:
         self.client.post("/api/auth/login", json={"username": "teacher1", "password": "pw1"})

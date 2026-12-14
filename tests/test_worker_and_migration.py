@@ -115,7 +115,8 @@ class WorkerAndMigrationTests(unittest.TestCase):
                     {"fields": {"q1_f1": {"status": "written", "literal": "18"}}},
                 ]
             )
-            worker = GradingWorker(store, lambda: vlm)
+            warmed = []
+            worker = GradingWorker(store, lambda: vlm, on_graded=lambda sid, tid: warmed.append((sid, tid)))
 
             self.assertTrue(worker.process_one())
             self.assertEqual(store.get_capture_event("evt-marked", class_id="c1")["status"], "archived_marked")
@@ -134,6 +135,7 @@ class WorkerAndMigrationTests(unittest.TestCase):
             subs = store.list_submissions_for_teacher("t1")
             self.assertEqual(len(subs), 1)
             self.assertEqual(subs[0]["student_id"], "stu05")
+            self.assertEqual(warmed, [(subs[0]["id"], "t1")])
             self.assertEqual(subs[0]["run"]["records"]["q1_f1"]["verdict"], "correct")
 
     def test_legacy_sqlite_readonly_import_and_password_compat(self) -> None:

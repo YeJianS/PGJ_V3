@@ -37,6 +37,7 @@
     .stu-card.st-correct { border-color: #2da44e; background: #f6fff8; }
     .stu-card.st-incorrect { border-color: #ef4444; background: #fffafa; }
     .stu-card.st-uncertain { border-color: #f59e0b; background: #fffdf5; }
+    .review-img:not([data-status="loaded"]) { height: 155px; color: var(--muted); font-size: 13px; }
     .review-img { width: 100%; height: auto; max-height: 240px; object-fit: contain; display: block; background: #fafafa; border-radius: 4px; border: 1px solid #e5e7eb; cursor: zoom-in; }
     .crop-toggle { border: none; background: transparent; color: var(--accent); cursor: pointer; font-size: 12px; padding: 0 4px; }
     .crop-toggle:hover { text-decoration: underline; }
@@ -204,6 +205,7 @@
           </label>
         </div>
         <div class="pills" id="page-filter-pills"></div>
+        <div id="image-progress" class="muted"></div>
       </div>
       <div id="exception-groups"></div>
     </section>
@@ -687,6 +689,8 @@
     }
 
     function showLogin() {
+      reviewVersion++;
+      clearReviewCards();
       allExceptionData = null;
       selectedWorkbookFilter = null;
       selectedPageFilter = null;
@@ -752,7 +756,12 @@
         }
       }
       const qs = params.toString() ? `?${params.toString()}` : "";
-      allExceptionData = await api(`/api/review/exceptions${qs}`);
+      const version = ++reviewVersion;
+      const result = await api(`/api/review/exceptions${qs}`);
+      if (version !== reviewVersion) return;
+      allExceptionData = result;
+      let cardIndex = 0;
+      for (const g of result.groups) for (const item of g.items) item.cardIndex = cardIndex++;
       const workbooks = allExceptionData.available_workbooks || [];
       const pages = (allExceptionData.available_pages || []).map(Number);
 
@@ -787,13 +796,7 @@
         return loadExceptions();
       }
 
-      const m = allExceptionData.teacher_burden_metrics;
-      $("burden-metrics").innerHTML = `
-        <div class="metric"><div class="muted">全对免看作业</div><div class="num">${m.clean_submissions} / ${m.total_submissions}</div></div>
-        <div class="metric"><div class="muted">待定格数</div><div class="num">${m.total_uncertain_fields}</div></div>
-        <div class="metric"><div class="muted">判错格数</div><div class="num">${m.total_incorrect_fields}</div></div>
-        <div class="metric"><div class="muted">折算40人班耗时</div><div class="num">${m.estimated_class_40_review_minutes} 分钟</div></div>
-      `;
+      renderBurdenMetrics();
       $("workbook-filter-pills").innerHTML = workbooks.length ? [
         `<span class="filter-label">作业本：</span>`,
         ...workbooks.map((w, idx) => {
@@ -821,136 +824,264 @@
       loadExceptions();
     };
 
-    function renderExceptionGroups() {
-      const onlyUnrev = $("only-unreviewed").checked;
-      const groups = (allExceptionData?.groups || []).filter(g => {
-        const wbOk = !selectedWorkbookFilter || selectedWorkbookFilter === "all" || g.workbook_id === selectedWorkbookFilter;
-        const pgOk = !selectedPageFilter || selectedPageFilter === "all" || String(g.page) === selectedPageFilter;
-        return wbOk && pgOk;
-      });
-      const container = $("exception-groups");
-      const blocks = [];
-
-      for (const g of groups) {
-        const items = onlyUnrev ? g.items.filter(it => !it.teacher_verdict) : g.items;
-        if (!items.length) continue;
-        const batchPayload = encodeURIComponent(JSON.stringify(items.map(it => ({ submission_id: it.submission_id, field_id: it.field_id }))));
-        const confirmable = items
-          .map(it => ({
-            submission_id: it.submission_id,
-            field_id: it.field_id,
-            verdict: it.effective_verdict || it.teacher_verdict || it.machine_verdict,
-          }))
-          .filter(x => x.verdict === "correct" || x.verdict === "incorrect");
-        const confirmPayload = encodeURIComponent(JSON.stringify(confirmable));
-        const wbLabel = formatWorkbookTag(g.workbook_name, g.workbook_tag, g.workbook_id);
-        const qHead = `第 ${g.page} 页 · ${g.question_title || "作业题"}${g.prompt_label ? " · " + g.prompt_label : ""}`;
-        blocks.push(`
-          <div class="group-box">
-            <div class="group-head">
-              <div>
-                ${wbLabel ? `<span class="badge wb-tag" title="作业本：${esc(g.workbook_id || "")}">${esc(wbLabel)}</span>` : ""}
-                <span class="group-title">${esc(qHead)}</span>
-                <span class="muted">（${items.length} 人）</span>
-                ${g.expected_text ? `<span class="group-answer">标准：${esc(g.expected_text)}</span>` : ""}
-              </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <button class="btn ok" onclick="batchOverride('${batchPayload}','correct')">本组全对 (${items.length})</button>
-                <button class="btn err" onclick="batchOverride('${batchPayload}','incorrect')">本组全错 (${items.length})</button>
-                <button class="btn" ${confirmable.length ? `onclick="batchConfirmCurrent('${confirmPayload}')"` : "disabled"} title="按每项当前已有的对/错判定写入人工确认（不含待定项），确认后在「仅看尚未人工确认的项」中自动隐藏">确认当前 (${confirmable.length})</button>
-              </div>
-            </div>
-            <div class="group-items">
-              ${items.map(it => {
-                const eff = it.effective_verdict || it.teacher_verdict || it.machine_verdict;
-                const stateLabel = eff === "correct" ? "对" : (eff === "incorrect" ? "错" : (it.teacher_verdict ? "无法判定" : "待核"));
-                const qUrl = it.question_highlight_url || it.highlight_url;
-                const litText = (it.literal || "").trim();
-                return `
-                  <div class="stu-card st-${eff}">
-                    <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;gap:4px;">
-                      <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-                        <strong>${esc(it.student_label || it.submission_id)}</strong>
-                        <span class="badge ${eff}" style="margin-left:4px;">${stateLabel}${it.teacher_verdict ? "·已核" : ""}</span>
-                        ${litText ? `<span class="muted" style="margin-left:4px;font-size:12px;" title="识别内容">写:${esc(litText)}</span>` : ""}
-                      </div>
-                      <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
-                        <button type="button" class="crop-toggle" data-mode="focus" data-focus="${esc(it.highlight_url)}" data-question="${esc(qUrl)}" onclick="toggleCropMode(this)" title="切换查看整道大题或错误小题特写">大题</button>
-                        <button type="button" class="crop-toggle" style="color:var(--muted);" onclick="openPreviewModal('${esc(it.full_photo_url)}','${esc((it.student_label || it.submission_id) + ' · 整页原图')}')" title="查看整页原图">整页↗</button>
-                      </div>
-                    </div>
-                    ${it.teacher_note ? `<div class="muted">${esc(it.teacher_note)}</div>` : ""}
-                    <img class="review-img" src="${it.highlight_url}" alt="错误小题特写" loading="lazy" onclick="openPreviewModal('${esc(it.full_photo_url)}','${esc((it.student_label || it.submission_id) + ' · 整页原图')}')" title="点击弹出整页原图（点空白处关闭）" />
-                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-                      <button class="btn ${eff === "correct" ? "ok" : ""}" style="padding:5px;" onclick="overrideField('${it.submission_id}','${it.field_id}','correct')">✓ 判对</button>
-                      <button class="btn ${eff === "incorrect" ? "err" : ""}" style="padding:5px;" onclick="overrideField('${it.submission_id}','${it.field_id}','incorrect')">✕ 判错</button>
-                    </div>
-                  </div>
-                `;
-              }).join("")}
-            </div>
-          </div>
-        `);
-      }
-
-      container.innerHTML = blocks.length ? blocks.join("") : `<div class="card">当前筛选条件下没有需要审核的例外项。</div>`;
+    function renderBurdenMetrics() {
+      const m = allExceptionData.teacher_burden_metrics;
+      $("burden-metrics").innerHTML = `
+        <div class="metric"><div class="muted">全对免看作业</div><div class="num">${m.clean_submissions} / ${m.total_submissions}</div></div>
+        <div class="metric"><div class="muted">待定格数</div><div class="num">${m.total_uncertain_fields}</div></div>
+        <div class="metric"><div class="muted">判错格数</div><div class="num">${m.total_incorrect_fields}</div></div>
+        <div class="metric"><div class="muted">折算40人班耗时</div><div class="num">${m.estimated_class_40_review_minutes} 分钟</div></div>
+      `;
     }
 
-    window.toggleCropMode = (btn) => {
-      const card = btn.closest(".stu-card");
-      const img = card ? card.querySelector("img.review-img") : null;
-      if (!img) return;
-      const isFocus = btn.dataset.mode !== "question";
-      if (isFocus) {
-        img.src = btn.dataset.question;
-        btn.dataset.mode = "question";
-        btn.textContent = "小题";
-      } else {
-        img.src = btn.dataset.focus;
-        btn.dataset.mode = "focus";
-        btn.textContent = "大题";
+    let reviewVersion = 0;
+    // Keep only nearby cards in the queue. Scroll jumps reprioritize the next free slot.
+    const nearbyImages = new Set();
+    let imageFrame = 0;
+    const reviewObserver = new IntersectionObserver(entries => {
+      for (const {target, isIntersecting} of entries) {
+        if (isIntersecting && target.isConnected) nearbyImages.add(target);
+        else nearbyImages.delete(target);
       }
-    };
+      scheduleImages();
+    }, {rootMargin: "480px 0px"});
 
-    window.overrideField = async (subId, fid, verdict) => {
-      await api(`/api/submissions/${subId}/fields/${fid}/override`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ verdict, note: "" }),
+    function scheduleImages() {
+      if (!imageFrame) imageFrame = requestAnimationFrame(loadNearbyImages);
+    }
+
+    function loadNearbyImages() {
+      imageFrame = 0;
+      const visible = [], ahead = [];
+      let loaded = 0, failed = 0;
+      for (const img of nearbyImages) {
+        if (!img.isConnected) { nearbyImages.delete(img); continue; }
+        if (img.dataset.status === "loaded") loaded++;
+        else if (img.dataset.status === "failed") failed++;
+        else if (!img.dataset.status) {
+          const rect = img.getBoundingClientRect();
+          (rect.top < innerHeight && rect.bottom > 0 ? visible : ahead).push(img);
+        }
+      }
+      const n = nearbyImages.size;
+      $("image-progress").textContent = n ? `附近审核图片已加载 ${loaded}/${n}${failed ? `，${failed} 张加载失败，可看整页` : ''}` : "";
+      const free = 4 - $("exception-groups").querySelectorAll('img[data-status="loading"]').length;
+      for (const img of visible.concat(ahead).slice(0, Math.max(0, free))) {
+        img.dataset.status = "loading";
+        img.alt = "正在准备审核图片，可先查看整页";
+        img.onload = img.onerror = event => {
+          const ok = event.type === "load";
+          img.dataset.status = ok ? "loaded" : "failed";
+          img.alt = ok ? "审核图片" : "图片加载失败，点击查看整页";
+          scheduleImages();
+        };
+        img.src = img.dataset.src;
+      }
+    }
+
+    function clearReviewCards() {
+      reviewObserver.disconnect();
+      nearbyImages.clear();
+      $("exception-groups").replaceChildren();
+      $("image-progress").textContent = "";
+    }
+
+    function reviewItems(group) {
+      return $("only-unreviewed").checked ? group.items.filter(it => !it.teacher_verdict) : group.items;
+    }
+
+    function reviewHeader(g, index, items) {
+      const confirmable = items.filter(it => ["correct", "incorrect"].includes(it.effective_verdict));
+      const wbLabel = formatWorkbookTag(g.workbook_name, g.workbook_tag, g.workbook_id);
+      const qHead = `第 ${g.page} 页 · ${g.question_title || "作业题"}${g.prompt_label ? " · " + g.prompt_label : ""}`;
+      return `
+          <div class="group-head">
+            <div>
+              ${wbLabel ? `<span class="badge wb-tag" title="作业本：${esc(g.workbook_id || "")}">${esc(wbLabel)}</span>` : ""}
+              <span class="group-title">${esc(qHead)}</span>
+              <span class="muted">（${items.length} 人）</span>
+              ${g.expected_text ? `<span class="group-answer">标准：${esc(g.expected_text)}</span>` : ""}
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn ok" onclick="batchOverride(${index},'correct')">本组全对 (${items.length})</button>
+              <button class="btn err" onclick="batchOverride(${index},'incorrect')">本组全错 (${items.length})</button>
+              <button class="btn" ${confirmable.length ? `onclick="batchConfirmCurrent(${index})"` : "disabled"} title="按每项当前已有的对/错判定写入人工确认（不含待定项），确认后在「仅看尚未人工确认的项」中自动隐藏">确认当前 (${confirmable.length})</button>
+            </div>
+          </div>
+      `;
+    }
+
+    function reviewCard(it) {
+      const eff = it.effective_verdict || it.teacher_verdict || it.machine_verdict;
+      const stateLabel = eff === "correct" ? "对" : (eff === "incorrect" ? "错" : (it.teacher_verdict ? "无法判定" : "待核"));
+      const qUrl = it.question_highlight_url || it.highlight_url;
+      const litText = (it.literal || "").trim();
+      return `
+        <div id="review-card-${it.cardIndex}" class="stu-card st-${eff}">
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;gap:4px;">
+            <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+              <strong>${esc(it.student_label || it.submission_id)}</strong>
+              <span class="badge ${eff}" style="margin-left:4px;">${stateLabel}${it.teacher_verdict ? "·已核" : ""}</span>
+              ${litText ? `<span class="muted" style="margin-left:4px;font-size:12px;" title="识别内容">写:${esc(litText)}</span>` : ""}
+            </div>
+            <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+              <button type="button" class="crop-toggle" data-mode="focus" data-focus="${esc(it.highlight_url)}" data-question="${esc(qUrl)}" onclick="toggleCropMode(this)" title="切换查看整道大题或错误小题特写">大题</button>
+              <button type="button" class="crop-toggle" style="color:var(--muted);" onclick="openPreviewModal('${esc(it.full_photo_url)}','${esc((it.student_label || it.submission_id) + ' · 整页原图')}')" title="查看整页原图">整页↗</button>
+            </div>
+          </div>
+          ${it.teacher_note ? `<div class="muted">${esc(it.teacher_note)}</div>` : ""}
+          <img class="review-img" data-src="${esc(it.highlight_url)}" alt="正在准备审核图片" onclick="openPreviewModal('${esc(it.full_photo_url)}','${esc((it.student_label || it.submission_id) + ' · 整页原图')}')" title="点击弹出整页原图（点空白处关闭）" />
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+            <button class="btn ${eff === "correct" ? "ok" : ""}" style="padding:5px;" onclick="overrideField('${it.submission_id}','${it.field_id}','correct')">✓ 判对</button>
+            <button class="btn ${eff === "incorrect" ? "err" : ""}" style="padding:5px;" onclick="overrideField('${it.submission_id}','${it.field_id}','incorrect')">✕ 判错</button>
+          </div>
+        </div>
+      `;
+    }
+
+    const emptyReview = '<div class="card">当前筛选条件下没有需要审核的例外项。</div>';
+    function renderExceptionGroups() {
+      clearReviewCards();
+      const container = $("exception-groups");
+      const blocks = [];
+      (allExceptionData?.groups || []).forEach((g, index) => {
+        const items = reviewItems(g);
+        if (!items.length) return;
+        blocks.push(`
+          <div class="group-box" id="review-group-${index}">
+            ${reviewHeader(g, index, items)}
+            <div class="group-items">${items.map(reviewCard).join("")}</div>
+          </div>`);
       });
-      await loadExceptions();
-    };
+      container.innerHTML = blocks.length ? blocks.join("") : emptyReview;
+      container.querySelectorAll(".review-img").forEach(img => reviewObserver.observe(img));
+    }
 
-    window.batchOverride = async (encodedItems, verdict) => {
-      const items = JSON.parse(decodeURIComponent(encodedItems));
-      await api("/api/review/batch-override", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ items, verdict, note: "同题批量核定" }),
+    function setCrop(btn, mode) {
+      const img = btn.closest(".stu-card").querySelector(".review-img");
+      const next = img.cloneNode(false);
+      next.removeAttribute("src");
+      next.dataset.src = btn.dataset[mode];
+      delete next.dataset.status;
+      next.alt = "正在准备审核图片";
+      reviewObserver.unobserve(img);
+      nearbyImages.delete(img);
+      img.replaceWith(next);
+      reviewObserver.observe(next);
+      btn.dataset.mode = mode;
+      btn.textContent = mode === "question" ? "小题" : "大题";
+    }
+
+    window.toggleCropMode = btn => setCrop(btn, btn.dataset.mode === "question" ? "focus" : "question");
+
+    function updateReview(changes, note) {
+      const {groups, exception_counts: counts, teacher_burden_metrics: m} = allExceptionData;
+      const changed = new Map(changes.map(it => [it.submission_id + "/" + it.field_id, it.verdict]));
+      groups.forEach((group, index) => {
+        const block = $("review-group-" + index);
+        let touched = false;
+        for (const item of group.items) {
+          const id = item.submission_id;
+          const verdict = changed.get(id + "/" + item.field_id);
+          if (!verdict) continue;
+          touched = true;
+          const old = item.effective_verdict;
+          for (const [v, delta] of [[old, -1], [verdict, 1]]) {
+            if (v === "correct") continue;
+            m["total_" + v + "_fields"] += delta;
+            counts[id] = (counts[id] || 0) + delta;
+          }
+          item.teacher_verdict = item.effective_verdict = verdict;
+          item.teacher_note = note;
+          for (const k of ["highlight_url", "question_highlight_url"]) {
+            item[k] = item[k].replace(/([?&]state=)[^&]*/, "$1" + verdict);
+          }
+          const card = $("review-card-" + item.cardIndex);
+          if (!card) continue;
+          const img = card.querySelector("img");
+          const mode = card.querySelector("[data-mode]").dataset.mode;
+          if ($("only-unreviewed").checked || old !== verdict) {
+            reviewObserver.unobserve(img);
+            nearbyImages.delete(img);
+          }
+          if ($("only-unreviewed").checked) {
+            card.remove();
+            continue;
+          }
+          const template = document.createElement("template");
+          template.innerHTML = reviewCard(item);
+          const next = template.content.firstElementChild;
+          const btn = next.querySelector("[data-mode]");
+          if (old === verdict) {
+            next.querySelector("img").replaceWith(img);
+            btn.dataset.mode = mode;
+            btn.textContent = mode === "question" ? "小题" : "大题";
+          }
+          card.replaceWith(next);
+          if (old !== verdict) setCrop(btn, mode);
+        }
+        if (touched && block) {
+          const items = reviewItems(group);
+          if (!items.length) block.remove();
+          else block.querySelector(".group-head").outerHTML = reviewHeader(group, index, items);
+        }
       });
-      await loadExceptions();
-    };
+      if (!$("exception-groups").children.length) $("exception-groups").innerHTML = emptyReview;
+      m.clean_submissions = m.total_submissions - Object.values(counts).filter(n => n > 0).length;
+      const n = m.total_incorrect_fields + m.total_uncertain_fields;
+      m.estimated_class_40_review_minutes = Number((n * 40 * 4 / 60 / (m.total_submissions || 1)).toFixed(2));
+      renderBurdenMetrics();
+      scheduleImages();
+    }
 
-    window.batchConfirmCurrent = async (encodedItems) => {
-      const items = JSON.parse(decodeURIComponent(encodedItems));
-      const correctItems = items.filter(x => x.verdict === "correct").map(({ submission_id, field_id }) => ({ submission_id, field_id }));
-      const incorrectItems = items.filter(x => x.verdict === "incorrect").map(({ submission_id, field_id }) => ({ submission_id, field_id }));
-      if (correctItems.length) {
-        await api("/api/review/batch-override", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ items: correctItems, verdict: "correct", note: "确认当前判定" }),
-        });
+    async function saveReview(changes, note, single = false) {
+      if (!changes.length || reviewSaving) return;
+      const version = reviewVersion;
+      reviewSaving = true;
+      $("exception-groups").inert = true;
+      try {
+        if (single) {
+          const {submission_id, field_id, verdict} = changes[0];
+          await api(`/api/submissions/${submission_id}/fields/${field_id}/override`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ verdict, note }),
+          });
+        } else {
+          for (const verdict of ["correct", "incorrect"]) {
+            const items = changes.filter(x => x.verdict === verdict)
+              .map(({submission_id, field_id}) => ({submission_id, field_id}));
+            if (!items.length) continue;
+            const result = await api("/api/review/batch-override", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ items, verdict, note }),
+            });
+            if (result.updated !== items.length) throw new Error("partial update");
+          }
+        }
+        if (version === reviewVersion) updateReview(changes, note);
+        else if (allExceptionData) await loadExceptions();
+      } catch (e) {
+        if (allExceptionData) {
+          alert("未能确认全部保存结果，将重新读取审核记录。");
+          await loadExceptions();
+        }
+      } finally {
+        reviewSaving = false;
+        $("exception-groups").inert = false;
       }
-      if (incorrectItems.length) {
-        await api("/api/review/batch-override", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ items: incorrectItems, verdict: "incorrect", note: "确认当前判定" }),
-        });
-      }
-      await loadExceptions();
-    };
+    }
+
+    let reviewSaving = false;
+    window.overrideField = (submission_id, field_id, verdict) =>
+      saveReview([{submission_id, field_id, verdict}], "", true);
+    window.batchOverride = (index, verdict) =>
+      saveReview(reviewItems(allExceptionData.groups[index]).map(({submission_id, field_id}) =>
+        ({submission_id, field_id, verdict})), "同题批量核定");
+    window.batchConfirmCurrent = index =>
+      saveReview(reviewItems(allExceptionData.groups[index])
+        .filter(it => ["correct", "incorrect"].includes(it.effective_verdict))
+        .map(({submission_id, field_id, effective_verdict: verdict}) =>
+          ({submission_id, field_id, verdict})), "确认当前判定");
 
     $("only-unreviewed").onchange = renderExceptionGroups;
 
