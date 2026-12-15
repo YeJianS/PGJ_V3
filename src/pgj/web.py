@@ -596,6 +596,9 @@ def create_app(
             photo = store.photo_path(sub["photo_sha256"])
             records = sub["run"]["records"]
             states = review_states(sub)
+            if any(state != "correct" for state in states.values()):
+                # Include automatic mistakes hidden from the default teacher queue.
+                student_slots(sub, photo)
             for question in scan_questions(sub):
                 if stopping.is_set() or not photo.is_file():
                     return
@@ -641,22 +644,37 @@ def create_app(
         detail.update({key: summary[key] for key in ("summary", "incorrect_questions", "review_questions")})
         detail["source"] = "teacher_review" if rec["overrides"] else "machine"
         missing = {fid for fid, verdict in verdicts.items() if verdict != "correct"}
+        slots = student_slots(rec, photo) if missing else {}
         for question in questions:
             fields = [f["field_id"] for f in question["fields"] if f["field_id"] in missing]
             if not fields:
                 continue
             targets = question_targets(question, rec["run"]["records"], verdicts)
-            boxes = evidence_boxes(rec["run"]["records"], fields) or scan_boxes.get(
-                photo, identifier, question["question_id"], question.get("title", ""), targets, wait=False)
+            args = (photo, identifier, question["question_id"], question.get("title", ""), targets)
+            cached = scan_boxes.get(*args, wait=False, cache_only=True)
             for fid in fields:
-                focus = boxes.get("focus_boxes", {}).get(fid)
-                box = focus or boxes.get("question_box")
-                if box:
-                    mark = {"region": scan_region(box, "field" if focus else "question"),
-                            "verdict": verdicts[fid], "label": f"第{numbers[fid]}题"}
-                    if mark not in detail["marks"]:
-                        detail["marks"].append(mark)
-                    missing.remove(fid)
+                evidence = evidence_boxes(rec["run"]["records"], [fid])
+                scope, box = slots.get(fid, (None, None))
+                # Prefer the actual printed opening over a cached box spanning adjacent lines.
+                focus = evidence.get("focus_boxes", {}).get(fid)
+                if not focus and scope != "field":
+                    focus = cached.get("focus_boxes", {}).get(fid)
+                if focus:
+                    scope, box = "field", focus
+                if not box:
+                    # Start the existing on-demand lookup only for unresolved fields.
+                    boxes = evidence or cached or scan_boxes.get(*args, wait=False)
+                    focus = boxes.get("focus_boxes", {}).get(fid)
+                    scope, box = ("field", focus) if focus else ("question", boxes.get("question_box"))
+                if not box:
+                    continue
+                mark = {"region": scan_region(box, scope), "verdict": verdicts[fid],
+                        "label": f"第{numbers[fid]}题"}
+                if scope == "nearby":
+                    mark.update(related=True, label=f"第{numbers[fid]}题：请核对框附近的作答")
+                if mark not in detail["marks"]:
+                    detail["marks"].append(mark)
+                missing.remove(fid)
         for fid in verdicts:
             if fid in missing:
                 item = {"verdict": verdicts[fid], "label": f"第{numbers[fid]}题" if numbers[fid] else "题号待核"}
@@ -1212,7 +1230,7 @@ def create_app(
         cache_file = cache_dir / f"ak_anchors_{safe_wb}_p{page}_{str(blank_sha)[:12]}_{fids_sig}.json"
         return ak, str(blank_sha), p, all_fids, cache_file
 
-    def review_neighborhood(sub: dict, photo: Path, fid: str) -> list[int] | None:
+    def review_reference(sub: dict) -> tuple[Path, dict] | None:
         frozen = sub["run"].get("frozen_inputs", {}).get("answer_key_sha256")
         if not frozen:
             return None
@@ -1220,14 +1238,38 @@ def create_app(
             key, _, blank, _, path = _slot_anchors_context(sub["workbook_id"], sub["page"])
             if not blank or not path or not path.is_file() or frozen != _sha256_json(key):
                 return None
-            anchor = json.loads(path.read_text(encoding="utf-8"))["anchors"].get(fid)
-            if not isinstance(anchor, list):
-                return None
+            anchors = json.loads(path.read_text(encoding="utf-8"))["anchors"]
+            return (blank, anchors) if isinstance(anchors, dict) else None
+        except (OSError, ValueError, KeyError, TypeError, HTTPException):
+            return None
+
+    def review_neighborhood(sub: dict, photo: Path, fid: str) -> list[int] | None:
+        ref = review_reference(sub)
+        if not ref or not isinstance(ref[1].get(fid), list):
+            return None
+        try:
             from .review_context import nearby_crop
 
-            return nearby_crop(blank, photo, anchor)
-        except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException):
-            return None  # Optional vision dependencies, missing key or unusable anchor cache.
+            return nearby_crop(ref[0], photo, ref[1][fid])
+        except ImportError:
+            return None
+
+    def student_slots(sub: dict, photo: Path) -> dict:
+        ref = review_reference(sub)
+        if not ref:
+            return {}
+        blank, anchors = ref
+        points = tuple((fid, *pt) for fid, pt in sorted(anchors.items())
+                       if isinstance(pt, list) and len(pt) == 2
+                       and all(type(x) in (float, int) and 0 < x < 1000 for x in pt))
+        if not points:
+            return {}
+        try:
+            from .review_context import scan_slots
+
+            return scan_slots(blank, photo, points)
+        except ImportError:
+            return {}
 
     @app.get("/api/answer-keys/{page}/slot-anchors")
     def get_answer_key_slot_anchors(

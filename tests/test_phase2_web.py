@@ -384,6 +384,65 @@ class Phase2WebTests(unittest.TestCase):
                     self.assertLess(Image.open(io.BytesIO(res.content)).height, 300)
                     self.assertTrue(all(call.kwargs["cache_only"] for call in lookup.call_args_list))
 
+    def test_student_full_page_shows_all_slots_without_paid_requests(self):
+        from pgj.service import _sha256_json
+        from PIL import ImageDraw
+        import random
+
+        rng = random.Random(3)
+        blank = Image.new("L", (1000, 1500), 255)
+        draw = ImageDraw.Draw(blank)
+        for y in range(50, 1450, 50):
+            draw.text((55, y), rng.randbytes(32).hex(), fill=0, font_size=20)
+        for y in (350, 400, 950):
+            draw.rectangle((395, y - 8, 505, y + 36), fill=255)
+            draw.arc((405, y, 435, y + 29), 110, 250, fill=0, width=3)
+            draw.arc((465, y, 495, y + 29), -70, 70, fill=0, width=3)
+
+        def save(image):
+            buf = io.BytesIO()
+            image.save(buf, "JPEG", quality=95)
+            return self.store.store_photo_bytes(buf.getvalue())[0]
+
+        blank_sha = save(blank)
+        scan = Image.new("L", blank.size, 255)
+        scan.paste(blank, (18, 25))
+        ImageDraw.Draw(scan).text((452, 373), "7", fill=0, font_size=26)
+        photo_sha = save(scan)
+        key = {"workbook_id": "wb", "page": 4, "blank_photo_sha256": blank_sha,
+               "questions": [{"question_id": "one", "fields": [{"field_id": "a"}, {"field_id": "b"}]},
+                             {"question_id": "two", "fields": [{"field_id": "c"}]}]}
+        self.store.save_answer_key(key)
+        self.client.post("/api/auth/login", json={"username": "teacher1", "password": "pw1"})
+        response = self.client.put("/api/answer-keys/4/slot-anchors?workbook_id=wb",
+                                   json={"anchors": {"a": [450, 243], "b": [450, 276], "c": [450, 643]}})
+        self.assertTrue(response.json()["saved"])
+        self.store.save_submission(
+            submission_id="all", teacher_id="t1", class_id="c205", student_id="s01",
+            run={"submission_id": "all", "page": 4, "workbook_id": "wb", "scope": "objective",
+                 "frozen_inputs": {"photo_sha256": photo_sha, "answer_key_sha256": _sha256_json(key)},
+                 "records": {k: {"verdict": "uncertain" if k == "b" else "incorrect",
+                                 "review_required": k == "b", "literal": "private"} for k in "abc"}},
+        )
+        headers = {"Authorization": f"Bearer {self.device_token}"}
+        url = "/api/capture-device/scans/all"
+        with patch("pgj.web.ScanBoxCache.get", return_value={"question_box": [20, 30, 960, 900]}) as lookup:
+            data = self.client.get(url, headers=headers).json()
+            self.assertEqual(data["unlocated"], [])
+            self.assertNotIn("private", str(data))
+            self.assertEqual([m["verdict"] for m in data["marks"]], ["incorrect", "review", "incorrect"])
+            for mark, y in zip(data["marks"], (390, 440, 990), strict=True):
+                box = mark["region"]
+                self.assertEqual(box["scope"], "field")
+                self.assertAlmostEqual(box["x"] + box["width"] / 2, .468, delta=.007)
+                self.assertAlmostEqual(box["y"] + box["height"] / 2, y / 1500, delta=.006)
+                self.assertLess(box["height"], .05)
+            self.assertEqual(self.client.get(url + "/photo", headers=headers).content,
+                             self.store.photo_path(photo_sha).read_bytes())
+            self.client.post("/api/submissions/all/fields/a/override", json={"verdict": "correct"})
+            self.assertEqual(self.client.get(url, headers=headers).json()["marks"], data["marks"][1:])
+            self.assertTrue(all(call.kwargs["cache_only"] for call in lookup.call_args_list))
+
     def test_review_warmup_and_restart_reuse_geometry_without_billing(self) -> None:
         sha, _ = self.store.store_photo_bytes(_make_jpeg_bytes())
         records = {
