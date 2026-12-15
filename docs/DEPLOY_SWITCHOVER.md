@@ -28,7 +28,7 @@ sudo -u pgj /srv/pgj/v3/app/.venv/bin/pip install -e /srv/pgj/v3/app
 
 ### 2.2 配置生产 `.env`（权限 `600`，属主 `pgj:pgj`，严禁入 Git）
 
-在 `/srv/pgj/v3/app/.env` 中写入生产按量计费模型配置（主线模型 `glm-5.3-flash`）：
+在 `/srv/pgj/v3/app/.env` 中写入生产按量计费配置。普通批改使用 `PGJ_VLM_MODEL`，客观题模式使用 `PGJ_GLM_API_KEY` 和代码中指定的四个模型。
 
 ```ini
 PGJ_VLM_ENDPOINT=https://open.bigmodel.cn/api/paas/v4/chat/completions
@@ -87,32 +87,60 @@ PrivateTmp=true
 WantedBy=multi-user.target
 ```
 
-重载启动并执行烟雾检查：
+### 2.5 生产客观题模式
+
+2026-12-15 起生产机通过 `/etc/systemd/system/pgj-backend.service.d/30-objective-v4.conf` 启用下列覆盖项。基础单元保留原启动参数。仅执行 Git 同步不会在新主机上启用此模式。
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/srv/pgj/v3/app/.venv/bin/python -m pgj --host 127.0.0.1 --port 8766 --data-dir /srv/pgj/v3/data --proxy-headers --objective-only
+```
+
+启用前在 V3 虚拟环境安装 `capture` 中的 NumPy 和无界面版 OpenCV，核对 `uv.lock` 的版本和摘要。使用 GLM-4.6V、GLM-5.3-Flash、GLM-4.6V-FlashX 和 GLM-OCR。新作业按量计费，学生端反馈仅表示已覆盖的客观题。连线、作图、开放题等未覆盖内容不计作正确，历史成绩不会自动重批。后台预定位 `--prelocate-reviews` 仍关闭。
+
+首次启动时重载配置并检查服务，已运行的服务修改配置后需重启。
 
 ```bash
 sudo systemctl daemon-reload
 sudo systemctl start pgj-backend
 sudo systemctl status pgj-backend --no-pager
-/srv/pgj/v3/app/.venv/bin/python /srv/pgj/v3/app/scripts/smoke_check.py --base-url http://127.0.0.1:8766
+sudo -u pgj /srv/pgj/v3/app/.venv/bin/python /srv/pgj/v3/app/scripts/smoke_check.py --base-url http://127.0.0.1:8766
 curl -sS https://pgj.cycat.xyz/api/health
 ```
 
 ## 3. 日常 Git 同步更新步骤
 
-本地测试通过并推送到 Gitee `main` 后，在服务器上执行：
+本地测试通过并推送到 Gitee `main` 后，核对生产工作区和待部署提交，备份 V3 数据库及服务配置。重启前检查 `capture_events` 没有 `received` 或 `grading`，且 `capture_pages` 没有 `requeued` 或 `processing`。在服务器上执行以下更新。
 
 ```bash
 sudo -u pgj git -C /srv/pgj/v3/app pull --ff-only origin main
 # 仅当 pyproject.toml 依赖有变化时执行：
-# sudo -u pgj /srv/pgj/v3/app/.venv/bin/pip install -e /srv/pgj/v3/app
+# sudo -u pgj /srv/pgj/v3/app/.venv/bin/pip install -e '/srv/pgj/v3/app[capture]'
 sudo systemctl restart pgj-backend
-sudo systemctl status pgj-backend --no-pager
-/srv/pgj/v3/app/.venv/bin/python /srv/pgj/v3/app/scripts/smoke_check.py --base-url http://127.0.0.1:8766
+sudo systemctl show pgj-backend -p ActiveState -p MainPID -p DropInPaths -p NRestarts
+sudo grep -zqx -- '--objective-only' "/proc/$(systemctl show pgj-backend -p MainPID --value)/cmdline"
+sudo -u pgj /srv/pgj/v3/app/.venv/bin/python /srv/pgj/v3/app/scripts/smoke_check.py --base-url http://127.0.0.1:8766
+sudo -u pgj /srv/pgj/v3/app/.venv/bin/python /srv/pgj/v3/app/scripts/smoke_check.py --base-url https://pgj.cycat.xyz
 ```
 
-## 4. 10 秒应急回滚预案
+## 4. 恢复 V3 普通批改
 
-因旧版 `/srv/pgj/app` 与数据库全程只读未改动，如遇阻断问题可立即切回旧版：
+若只需关闭客观题模式，移出该覆盖项后重启同一 V3 服务。检查队列和目标备份文件名，避免覆盖之前保留的配置。已完成的成绩和审核保留，勿用旧快照覆盖新作业。
+
+```bash
+override=/etc/systemd/system/pgj-backend.service.d/30-objective-v4.conf
+sudo mv "$override" "$override.disabled-$(date +%Y%m%dT%H%M%S)"
+sudo systemctl daemon-reload
+sudo systemctl restart pgj-backend
+sudo -u pgj /srv/pgj/v3/app/.venv/bin/python /srv/pgj/v3/app/scripts/smoke_check.py --base-url http://127.0.0.1:8766
+```
+
+需要连同代码回滚时，在工作区干净且已停用覆盖项的情况下切到备份中的 V3 提交，重启并复核服务。后续恢复时切回 `main`，核对依赖和计费授权后恢复覆盖项并重载。
+
+### 4.1 旧版应急方案
+
+旧 `/srv/pgj/app` 与旧数据库只读保留，未同步 V3 后续作业。切回旧服务需另行确认，先移出所有 V3 启动覆盖项。
 
 ```bash
 sudo cp /srv/pgj/backups/before-question-tags-b4a0d78-20261203/pgj-backend.service.v2.bak /etc/systemd/system/pgj-backend.service
