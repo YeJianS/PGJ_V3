@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import tempfile
 import time
 import unittest
@@ -344,6 +345,44 @@ class Phase2WebTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/classes/c205/summary").status_code, 403)
         self.assertEqual(self.client.get("/api/submissions/sub-001/photo").status_code, 404)
         self.assertEqual(self.client.get(groups[0]["items"][0]["highlight_url"]).status_code, 404)
+
+    def test_review_fallback_requires_matching_key_and_print_on_this_photo(self):
+        from pgj.service import _sha256_json
+        from PIL import ImageDraw
+        import random
+
+        def page(seed):
+            rng = random.Random(seed)
+            image = Image.new("RGB", (650, 900), "white")
+            draw = ImageDraw.Draw(image)
+            for y in range(50, 880, 48):
+                draw.text((60, y), rng.randbytes(22).hex(), fill="black", font_size=18)
+            buf = io.BytesIO()
+            image.save(buf, "JPEG")
+            return self.store.store_photo_bytes(buf.getvalue())[0]
+
+        blank = page(17)
+        key = {"workbook_id": "wb", "page": 4, "blank_photo_sha256": blank,
+               "questions": [{"question_id": "q", "fields": [{"field_id": "f"}]}]}
+        self.store.save_answer_key(key)
+        self.client.post("/api/auth/login", json={"username": "teacher1", "password": "pw1"})
+        response = self.client.put("/api/answer-keys/4/slot-anchors?workbook_id=wb",
+                                   json={"anchors": {"f": [500, 500]}})
+        self.assertTrue(response.json()["saved"])
+        for sid, photo, digest in (("fit", blank, _sha256_json(key)), ("mismatch", page(45), _sha256_json(key)),
+                                   ("stale", blank, "other")):
+            self.store.save_submission(
+                submission_id=sid, teacher_id="t1", class_id="c205", student_id="s01",
+                run={"submission_id": sid, "page": 4, "workbook_id": "wb",
+                     "frozen_inputs": {"photo_sha256": photo, "answer_key_sha256": digest},
+                     "records": {"f": {"verdict": "uncertain", "literal": ""}}},
+            )
+            with patch("pgj.web.ScanBoxCache.get", return_value={}) as lookup:
+                res = self.client.get(f"/api/submissions/{sid}/highlight/q?field_id=f")
+                self.assertEqual(res.headers["X-Review-Scope"], "context" if sid == "fit" else "page")
+                if sid == "fit":
+                    self.assertLess(Image.open(io.BytesIO(res.content)).height, 300)
+                    self.assertTrue(all(call.kwargs["cache_only"] for call in lookup.call_args_list))
 
     def test_review_warmup_and_restart_reuse_geometry_without_billing(self) -> None:
         sha, _ = self.store.store_photo_bytes(_make_jpeg_bytes())

@@ -31,7 +31,7 @@ from .drafter import (
     normalize_blank_image_bytes,
 )
 from .collector_feedback import grade_summary, question_numbers, student_verdicts
-from .service import build_exception_list, needs_teacher, visible_field
+from .service import _sha256_json, build_exception_list, needs_teacher, visible_field
 from .storage import PGJStore, UNASSIGNED_WORKBOOK_ID
 from .visual_audit import (
     locate_blank_page_slots,
@@ -117,6 +117,10 @@ class ResolveCapturePageBody(BaseModel):
 class RequeuePageBody(BaseModel):
     workbook_id: str = "WB-G2A-2025"
     page: int
+
+
+class CorrectPageBody(BaseModel):
+    page: int = Field(strict=True, ge=1, le=9999)
 
 
 class ReassignSubmissionBody(BaseModel):
@@ -563,6 +567,24 @@ def create_app(
         states = student_verdicts(sub["run"], {k: v["teacher_verdict"] for k, v in sub["overrides"].items()})
         return {k: "uncertain" if v == "review" else v for k, v in states.items()}
 
+    def focus_geometry(sub: dict, photo: Path, question: dict, targets: list, fid: str,
+                       *, cache_only: bool = False) -> dict:
+        boxes = evidence_boxes(sub["run"]["records"], [fid])
+        if boxes:
+            return boxes
+        args = (photo, sub["id"], question["question_id"], question.get("title", ""), targets)
+        cached = scan_boxes.get(*args, wait=False, cache_only=True)
+        if fid in (cached.get("focus_boxes") or {}):
+            return cached
+        # A blank anchor is only an approximate neighborhood, never a verified answer.
+        # Read existing anchors only. Do not invoke the paid blank-page locator.
+        region = review_neighborhood(sub, photo, fid)
+        if region:
+            return {"question_box": region, "exif_transposed": True, "context_only": True}
+        if cached or cache_only:
+            return cached
+        return scan_boxes.get(*args, wait=True)
+
     def warm_review(submission_id: str, teacher_id: str, allow_locator: bool,
                     sub: dict[str, Any] | None = None) -> None:
         try:
@@ -583,11 +605,9 @@ def create_app(
                           and t["field_id"] not in sub["overrides"]]
                 if not fields:
                     continue
-                boxes = evidence_boxes(records, fields) or scan_boxes.get(photo, submission_id, question["question_id"],
-                                       question.get("title", ""), targets, wait=True,
-                                       cache_only=not allow_locator)
-                if boxes:
-                    for fid in fields:
+                for fid in fields:
+                    boxes = focus_geometry(sub, photo, question, targets, fid, cache_only=not allow_locator)
+                    if boxes:
                         review_images.render(photo, boxes, states, fid, "focus")
         except Exception as exc:
             logging.warning("Review image warmup failed (%s)", type(exc).__name__)
@@ -1084,6 +1104,7 @@ def create_app(
                         "submissions": [
                             {
                                 "id": s["id"],
+                                "page": s["page"],
                                 "created_at": s.get("created_at") or (s.get("run") or {}).get("created_at") or "",
                                 "photo_url": f"/api/submissions/{s['id']}/photo",
                             }
@@ -1190,6 +1211,23 @@ def create_app(
         cache_dir.mkdir(parents=True, exist_ok=True)
         cache_file = cache_dir / f"ak_anchors_{safe_wb}_p{page}_{str(blank_sha)[:12]}_{fids_sig}.json"
         return ak, str(blank_sha), p, all_fids, cache_file
+
+    def review_neighborhood(sub: dict, photo: Path, fid: str) -> list[int] | None:
+        frozen = sub["run"].get("frozen_inputs", {}).get("answer_key_sha256")
+        if not frozen:
+            return None
+        try:
+            key, _, blank, _, path = _slot_anchors_context(sub["workbook_id"], sub["page"])
+            if not blank or not path or not path.is_file() or frozen != _sha256_json(key):
+                return None
+            anchor = json.loads(path.read_text(encoding="utf-8"))["anchors"].get(fid)
+            if not isinstance(anchor, list):
+                return None
+            from .review_context import nearby_crop
+
+            return nearby_crop(blank, photo, anchor)
+        except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException):
+            return None  # Optional vision dependencies, missing key or unusable anchor cache.
 
     @app.get("/api/answer-keys/{page}/slot-anchors")
     def get_answer_key_slot_anchors(
@@ -1594,6 +1632,7 @@ def create_app(
                     warm_pool.submit(warm_review, sub["id"], teacher["id"], False, sub)
 
         return {
+            "available_classes": [{"id": c["id"], "name": c["name"]} for c in _visible_classes(teacher)],
             "available_workbooks": available_workbooks,
             "latest_workbook_id": latest_workbook_id,
             "selected_workbook_id": eff_workbook_id,
@@ -1670,15 +1709,21 @@ def create_app(
                     "literal": str(rec.get("literal") or ""),
                 }
             ]
-        boxes = evidence_boxes(sub["run"]["records"], [field_id]) if field_id and mode != "question" else {}
-        if not boxes and targets:
+        boxes = {}
+        if field_id and mode != "question":
+            boxes = focus_geometry(sub, photo, question, targets, field_id)
+        elif targets:
             boxes = scan_boxes.get(photo, submission_id, question_id, question.get("title", ""), targets, wait=True)
         # Old links may carry a stale state. Always draw the teacher's stored decision.
         if field_id and field_id not in sub["overrides"] and state in ("correct", "incorrect", "uncertain"):
             field_states[field_id] = state
         eff_mode = mode if mode in ("focus", "question") else ("focus" if field_id else "question")
         rendered = review_images.render(photo, boxes, field_states, field_id, eff_mode)
-        return Response(rendered, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+        scope = ("context" if boxes.get("context_only") else
+                 "field" if eff_mode == "focus" and field_id in (boxes.get("focus_boxes") or {}) else
+                 "question" if boxes.get("question_box") else "page")
+        return Response(rendered, media_type="image/jpeg",
+                        headers={"Cache-Control": "no-store", "X-Review-Scope": scope})
 
     @app.post("/api/submissions/{submission_id}/fields/{field_id}/override")
     def override_field(
@@ -1700,6 +1745,21 @@ def create_app(
             teacher_note=body.note,
             reviewed_by=teacher["username"],
         )
+
+    @app.post("/api/submissions/{submission_id}/correct-page")
+    def correct_page(submission_id: str, body: CorrectPageBody, request: Request) -> dict[str, Any]:
+        teacher = require_teacher(request)
+        try:
+            result = store.correct_submission_page(
+                submission_id, teacher_id=teacher["id"], is_admin=bool(teacher.get("is_admin")), page=body.page,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if result is None:
+            raise HTTPException(status_code=404, detail="作业不存在或页码已更正，请刷新")
+        if result["status"] == "requeued":
+            worker.wake()
+        return result
 
     @app.post("/api/submissions/{submission_id}/reassign")
     def reassign_submission(

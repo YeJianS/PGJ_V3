@@ -288,6 +288,7 @@ class GradingWorker:
         detected_prefix: str | None = None,
         has_blue_star: bool = False,
         force_unmarked: bool = False,
+        replacement_id: str | None = None,
     ) -> str:
         """Route or grade one resolved capture_page record and persist its status."""
         img_path = self.store.photo_path(photo_sha256)
@@ -416,28 +417,29 @@ class GradingWorker:
             detected_prefix=detected_prefix, has_blue_star=has_blue_star, force_unmarked=force_unmarked,
         )
         self.store.upsert_capture_page(**capture_page, status="processing")
+        submission_id = replacement_id or page_id
         try:
             if self.objective_readers is not None:
                 from .objective_service import grade_objective_submission
 
                 run = grade_objective_submission(
-                    self.objective_readers, submission_id=page_id, image_path=img_path, answer_key=ak,
+                    self.objective_readers, submission_id=submission_id, image_path=img_path, answer_key=ak,
                 )
             else:
                 run = grade_submission(
-                    client, submission_id=page_id, image_path=img_path, answer_key=ak,
+                    client, submission_id=submission_id, image_path=img_path, answer_key=ak,
                     enable_local_reread=False, enable_blank_reread=True,
                 )
             self.store.save_submission(
-                submission_id=page_id, teacher_id=teacher_id, class_id=class_id, student_id=student_id, run=run,
+                submission_id=submission_id, teacher_id=teacher_id, class_id=class_id, student_id=student_id, run=run,
             )
         except Exception as exc:
             self.store.upsert_capture_page(**capture_page, status="failed", error_message=type(exc).__name__)
             return "failed"
-        self.store.upsert_capture_page(**capture_page, status="graded", submission_id=page_id)
+        self.store.upsert_capture_page(**capture_page, status="graded", submission_id=submission_id)
         if self.on_graded:
             try:
-                self.on_graded(page_id, teacher_id)
+                self.on_graded(submission_id, teacher_id)
             except Exception as exc:
                 logging.warning("Review image scheduling failed (%s)", type(exc).__name__)
         return "graded"
@@ -448,6 +450,7 @@ class GradingWorker:
             self._grade_single_page(
                 client,
                 page_id=cp["id"],
+                replacement_id=cp.get("replacement_id"),
                 event_id=cp["event_id"],
                 position=int(cp["position"]),
                 teacher_id=cp["teacher_id"],

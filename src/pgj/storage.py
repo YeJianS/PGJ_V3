@@ -238,6 +238,17 @@ class PGJStore:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS page_corrections (
+                    previous_id TEXT PRIMARY KEY,
+                    capture_page_id TEXT NOT NULL,
+                    replacement_id TEXT UNIQUE NOT NULL,
+                    target_page INTEGER NOT NULL,
+                    corrected_by TEXT NOT NULL,
+                    corrected_at TEXT NOT NULL,
+                    submission_json TEXT NOT NULL,
+                    overrides_json TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS corrections_by_capture ON page_corrections(capture_page_id);
                 CREATE TABLE IF NOT EXISTS source_batches (
                     batch_id TEXT PRIMARY KEY,
                     device_id TEXT NOT NULL,
@@ -2077,6 +2088,51 @@ class PGJStore:
         d["updated_at"] = _bj_ts(d.get("updated_at"))
         return d
 
+    def correct_submission_page(
+        self, submission_id: str, *, teacher_id: str, is_admin: bool, page: int,
+    ) -> dict[str, Any] | None:
+        """Retire the wrong rubric and its decisions atomically. Never relabel graded answers."""
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            old = conn.execute("SELECT * FROM submissions WHERE id=?", (submission_id,)).fetchone()
+            if not old or (not is_admin and old["teacher_id"] != teacher_id):
+                return None
+            if page < 1 or page == old["page"]:
+                raise ValueError("请填写与原页不同的正整数页码")
+            pages = conn.execute(
+                "SELECT * FROM capture_pages WHERE submission_id=?", (submission_id,)
+            ).fetchall()
+            if len(pages) != 1 or pages[0]["status"] != "graded" or any(
+                pages[0][k] != old[k] for k in
+                ("teacher_id", "class_id", "student_id", "workbook_id", "page", "photo_sha256")
+            ):
+                raise ValueError("无法唯一对应已批采集页，请刷新后核对原图")
+            if not self.photo_path(old["photo_sha256"]).is_file():
+                raise ValueError("原图缺失，无法重批")
+            cp = pages[0]
+            overrides = conn.execute(
+                "SELECT * FROM field_overrides WHERE submission_id=?", (submission_id,)
+            ).fetchall()
+            now = beijing_now_iso()
+            conn.execute(
+                "INSERT INTO page_corrections(previous_id,capture_page_id,replacement_id,target_page,"
+                "corrected_by,corrected_at,submission_json,overrides_json) VALUES (?,?,?,?,?,?,?,?)",
+                (submission_id, cp["id"], "regrade-" + secrets.token_hex(16), page, teacher_id, now,
+                 json.dumps(dict(old), ensure_ascii=False),
+                 json.dumps([dict(row) for row in overrides], ensure_ascii=False)),
+            )
+            approved = conn.execute(
+                "SELECT 1 FROM answer_keys WHERE workbook_id=? AND page=? AND status='teacher_approved'",
+                (old["workbook_id"], page),
+            ).fetchone()
+            status = "requeued" if approved else "awaiting_answer_key"
+            conn.execute(
+                "UPDATE capture_pages SET page=?, submission_id=NULL, status=?, updated_at=?, "
+                "error_message='' WHERE id=?", (page, status, now, cp["id"]),
+            )
+            conn.execute("DELETE FROM submissions WHERE id=?", (submission_id,))
+            return {"page": page, "status": status, "capture_page_id": cp["id"]}
+
     def resolve_capture_page(
         self,
         page_id: str,
@@ -2104,12 +2160,14 @@ class PGJStore:
                 cls_row = conn.execute("SELECT teacher_id FROM classes WHERE id = ?", (new_cls,)).fetchone()
                 if cls_row and cls_row["teacher_id"]:
                     target_teacher_id = str(cls_row["teacher_id"])
-            conn.execute(
+            updated = conn.execute(
                 "UPDATE capture_pages SET teacher_id=?, class_id=?, student_id=?, workbook_id=?, page=?, "
                 "force_unmarked=?, status='requeued', error_message='', updated_at=? "
-                "WHERE id=?",
+                "WHERE id=? AND submission_id IS NULL AND status NOT IN ('graded','processing','requeued')",
                 (target_teacher_id, new_cls, new_stu, new_wb, new_pg, 1 if new_force else 0, now, page_id),
             )
+            if not updated.rowcount:
+                return None
         return self.get_capture_page(page_id, teacher_id=target_teacher_id if not is_admin else teacher_id, is_admin=is_admin)
 
     def discard_capture_page(self, page_id: str, *, teacher_id: str, is_admin: bool = False) -> bool:
@@ -2224,7 +2282,9 @@ class PGJStore:
     def claim_next_requeued_capture_page(self) -> dict[str, Any] | None:
         with self._conn() as conn:
             row = conn.execute(
-                "SELECT * FROM capture_pages WHERE status = 'requeued' ORDER BY updated_at ASC LIMIT 1"
+                "SELECT p.*, (SELECT replacement_id FROM page_corrections WHERE capture_page_id=p.id "
+                "ORDER BY rowid DESC LIMIT 1) AS replacement_id FROM capture_pages p "
+                "WHERE status = 'requeued' ORDER BY updated_at ASC LIMIT 1"
             ).fetchone()
             if not row:
                 return None

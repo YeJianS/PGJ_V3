@@ -210,7 +210,7 @@ class ProjectionTests(unittest.TestCase):
     def test_grade_summary_scope(self):
         self.assertEqual(grade_summary({}, {}, objective_only=True)["grade"], "未评")
         result = grade_summary({"a": "correct"}, {"a": "1"}, objective_only=True)
-        self.assertEqual(result["grade"], "客观题全对")
+        self.assertEqual(result["grade"], "全对")
         self.assertIn("仅批客观题", result["summary"])
 
 

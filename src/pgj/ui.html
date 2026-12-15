@@ -207,7 +207,9 @@
             <input type="checkbox" id="only-unreviewed" /> 仅看尚未人工确认的项
           </label>
         </div>
+        <div class="pills" id="class-filter-pills" aria-label="按班级筛选"></div>
         <div class="pills" id="page-filter-pills"></div>
+        <div class="muted">无色框时请按题干核对附近作答。点击图片可看整页。</div>
         <div id="image-progress" class="muted"></div>
       </div>
       <div id="exception-groups"></div>
@@ -660,6 +662,7 @@
     });
 
     let allExceptionData = null;
+    let selectedClassFilter = "";
     let selectedWorkbookFilter = null;
     let selectedPageFilter = null;
     let currentAk = null;
@@ -695,6 +698,7 @@
       reviewVersion++;
       clearReviewCards();
       allExceptionData = null;
+      selectedClassFilter = "";
       selectedWorkbookFilter = null;
       selectedPageFilter = null;
       $("login-box").classList.remove("hidden");
@@ -739,6 +743,7 @@
 
     async function loadExceptions() {
       const params = new URLSearchParams();
+      if (selectedClassFilter) params.set("class_id", selectedClassFilter);
       if (selectedWorkbookFilter === "all") {
         params.set("workbook_id", "all");
         if (selectedPageFilter && selectedPageFilter !== "all") {
@@ -799,6 +804,22 @@
         return loadExceptions();
       }
 
+      const classes = result.available_classes || [];
+      const choices = [{id: "", name: "全部班级"}, ...classes];
+      $("class-filter-pills").replaceChildren(...choices.map(c => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "pill" + (selectedClassFilter === c.id ? " active" : "");
+        btn.setAttribute("aria-pressed", String(selectedClassFilter === c.id));
+        btn.textContent = c.name;
+        btn.onclick = () => {
+          if (reviewSaving || selectedClassFilter === c.id) return;
+          selectedClassFilter = c.id;
+          clearReviewCards();
+          loadExceptions();
+        };
+        return btn;
+      }));
       renderBurdenMetrics();
       $("workbook-filter-pills").innerHTML = workbooks.length ? [
         `<span class="filter-label">作业本：</span>`,
@@ -936,13 +957,14 @@
       const hint = [note, evidence, correction].filter(Boolean).join(" · ");
       return `
         <div id="review-card-${it.cardIndex}" class="stu-card st-${eff}">
-          <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;gap:4px;">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;font-size:13px;gap:4px;">
             <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
               <strong>${esc(it.student_label || it.submission_id)}</strong>
               <span class="badge ${eff}" style="margin-left:4px;">${stateLabel}${it.teacher_verdict ? "·已核" : it.review_required === false ? "·机判" : ""}</span>
               ${litText ? `<span class="muted" style="margin-left:4px;font-size:12px;" title="识别内容">写:${esc(litText)}</span>` : ""}
             </div>
             <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+              <button type="button" class="crop-toggle" data-id="${esc(it.submission_id)}" onclick="correctPage(this.dataset.id,${Number(it.page)})">改页码</button>
               <button type="button" class="crop-toggle" data-mode="focus" data-focus="${esc(it.highlight_url)}" data-question="${esc(qUrl)}" onclick="toggleCropMode(this)" title="切换查看整道大题或错误小题特写">大题</button>
               <button type="button" class="crop-toggle" style="color:var(--muted);" onclick="openPreviewModal('${esc(it.full_photo_url)}','${esc((it.student_label || it.submission_id) + ' · 整页原图')}')" title="查看整页原图">整页↗</button>
             </div>
@@ -2090,6 +2112,7 @@
               const actionHtml = r.photo_url
                 ? `<div style="display:flex;gap:5px;flex-wrap:wrap;">
                      <button type="button" class="btn-dark" style="padding:3px 8px;font-size:12px;" onclick="openPreviewModal('${esc(r.photo_url)}','${esc(r.student_label)} · 作业原图')">看原图</button>
+                     <button type="button" class="btn-dark" data-id="${esc(r.submission_id)}" onclick="correctPage(this.dataset.id, ${Number(r.submissions[0].page)})">改页码</button>
                      <button type="button" class="btn-dark" style="padding:3px 8px;font-size:12px;color:#93c5fd;border-color:#1e3a8a;" onclick="openReassignModal('${esc(r.student_id)}')">改学号</button>
                    </div>`
                 : `<span style="color:#64748b;">—</span>`;
@@ -2113,6 +2136,34 @@
         </table>
       `;
     }
+    window.correctPage = async (id, oldPage) => {
+      if (reviewSaving) return;
+      const raw = prompt(`当前为第 ${oldPage} 页。请输入原图上的正确页码。`, "");
+      if (raw == null) return;
+      const page = Number(raw);
+      if (!/^\d{1,4}$/.test(raw.trim()) || page < 1 || page === oldPage) {
+        alert("请输入与原页不同的正整数页码。");
+        return;
+      }
+      if (!confirm(`将这张照片从第 ${oldPage} 页改为第 ${page} 页？\n原成绩和审核将归档，班级、学生及同拍另一页不变。按新页答案表重批会产生模型费用，缺少已审核答案表时转入待处理照片。`)) return;
+      let result;
+      try {
+        result = await api(`/api/submissions/${encodeURIComponent(id)}/correct-page`, {
+          method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({page})
+        });
+      } catch (e) {
+        let message = e.message;
+        try { message = JSON.parse(message).detail || message; } catch {}
+        alert("请刷新后核对更正结果。" + message);
+        return;
+      }
+      $("reassign-student-modal")?.remove();
+      alert(result.status === "requeued" ? "页码已更正，已加入重批队列。" : "页码已更正，请在待处理照片中等待答案表。");
+      refreshInboxBadge();
+      if (!$("tab-exceptions").classList.contains("hidden")) await loadExceptions();
+      if (!$("tab-summary").classList.contains("hidden")) await loadSummary();
+    };
+
     window.setPageRosterFilter = f => { _pageRosterFilter = f; renderPageRosterTable(); };
 
     window.openReassignModal = (studentId) => {
@@ -2140,6 +2191,7 @@
               <input type="radio" name="reassign-sub-id" value="${esc(s.id)}" ${idx === 0 ? "checked" : ""}>
               第 ${idx + 1} 份（${esc(ts)}）
             </span>
+            <button type="button" class="btn-dark" data-id="${esc(s.id)}" onclick="event.preventDefault();correctPage(this.dataset.id,${Number(s.page)})">改页码</button>
             <button type="button" class="btn-dark" style="padding:2px 8px;font-size:12px;" onclick="event.preventDefault();openPreviewModal('${esc(s.photo_url)}','${esc(row.student_label)} · 第${idx + 1}份原图')">看原图</button>
           </label>
         `;

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import tempfile
 import time
 import unittest
@@ -69,11 +70,12 @@ def _approved_ak(workbook_id: str, page: int) -> dict[str, Any]:
 
 class ManagementAndInboxTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.vlm = _ScriptedVLM([])
         self.app = create_app(
-            data_dir=Path(self._tmp.name),
+            data_dir=Path(self._tmp),
             vlm_client_factory=lambda: self.vlm,
+            enable_worker=False,
         )
         self.store = self.app.state.store
         self.worker = self.app.state.worker
@@ -84,11 +86,52 @@ class ManagementAndInboxTests(unittest.TestCase):
         self.store.create_class(class_id="c206", teacher_id="admin1", name="206班")
         self.store.add_student(student_id="s205-01", class_id="c205", seat_no="01", name="张一")
         self.store.add_student(student_id="s206-05", class_id="c206", seat_no="05", name="李五")
-        self.client = TestClient(self.app)
+        self.client = self.enterContext(TestClient(self.app))
         self.client.post("/api/auth/login", json={"username": "admin", "password": "pw-admin"})
 
-    def tearDown(self) -> None:
-        self._tmp.cleanup()
+    def test_correct_graded_page_archives_old_review_and_regrades_only_this_photo(self):
+        wb = "WB-G2A-2025"
+        sha, _ = self.store.store_photo_bytes(_jpeg_bytes())
+        self.store.save_answer_key(_approved_ak(wb, 36), approved_by="admin")
+        owner = dict(teacher_id="admin1", class_id="c205", student_id="s205-01")
+        for pos, page in enumerate((28, 37), 1):
+            sid = f"scan-p{pos}"
+            self.store.upsert_capture_page(
+                page_id=sid, event_id="scan", position=pos, workbook_id=wb, page=page,
+                photo_sha256=sha, status="graded", submission_id=sid, **owner,
+            )
+            self.store.save_submission(submission_id=sid, run={
+                "submission_id": sid, "page": page, "workbook_id": wb,
+                "frozen_inputs": {"photo_sha256": sha},
+                "records": {"q1_f1": {"verdict": "incorrect", "literal": "2"}},
+            }, **owner)
+        self.store.save_field_override(submission_id="scan-p1", field_id="q1_f1", teacher_verdict="correct",
+                                       teacher_note="旧审核", reviewed_by="admin")
+        url = "/api/submissions/scan-p1/correct-page"
+        self.assertIsNone(self.store.correct_submission_page(
+            "scan-p1", teacher_id="someone-else", is_admin=False, page=36))
+        self.assertEqual(self.client.post(url, json={"page": 0}).status_code, 422)
+        self.assertEqual(self.client.post(url, json={"page": 28}).status_code, 409)
+        self.assertEqual(self.client.post("/api/capture-pages/scan-p1/resolve", json={"page": 36}).status_code, 404)
+        self.assertEqual(self.client.post(url, json={"page": 36}).json()["status"], "requeued")
+        self.assertEqual(self.client.post(url, json={"page": 36}).status_code, 404)
+        with self.store._conn() as db:
+            archive = db.execute("SELECT * FROM page_corrections").fetchone()
+            self.assertEqual(json.loads(archive["overrides_json"])[0]["teacher_note"], "旧审核")
+            self.assertEqual(json.loads(archive["submission_json"])["page"], 28)
+        self.vlm._responses = [{"fields": {"q1_f1": {"status": "written", "literal": "36"}}}]
+        self.assertTrue(self.worker.process_one())
+        self.assertFalse(self.worker.process_one())
+        cp = self.store.get_capture_page("scan-p1", teacher_id="admin1")
+        self.assertEqual(cp["submission_id"], archive["replacement_id"])
+        new = self.store.get_submission(cp["submission_id"], teacher_id="admin1")
+        self.assertEqual((new["page"], new["photo_sha256"], new["overrides"]), (36, sha, {}))
+        self.assertEqual(new["run"]["records"]["q1_f1"]["verdict"], "correct")
+        self.assertIsNone(self.store.get_submission("scan-p1", teacher_id="admin1"))
+        self.assertEqual(self.store.get_submission("scan-p2", teacher_id="admin1")["page"], 37)
+        waiting = self.client.post(f"/api/submissions/{cp['submission_id']}/correct-page", json={"page": 99})
+        self.assertEqual(waiting.json()["status"], "awaiting_answer_key")
+        self.assertFalse(self.worker.process_one())
 
     def test_silent_d39_blue_star_and_blank_plus_sibling_inheritance_and_prefix(self) -> None:
         # Add second workbook 《经典练习》 with prefix_tag='经典' and bind both to 206班
@@ -823,6 +866,13 @@ class ManagementAndInboxTests(unittest.TestCase):
         self.assertEqual(ta_latest["teacher_burden_metrics"]["total_submissions"], 1)
 
         # Teacher A can still request all pages explicitly
+        self.assertEqual(ta_latest["available_classes"], [{"id": "c-a", "name": "201班"}])
+        only_a = self.client.get("/api/review/exceptions?class_id=c-a").json()
+        self.assertEqual(only_a["teacher_burden_metrics"]["total_submissions"], 2)
+        self.assertEqual(only_a["available_pages"], [40, 41])
+        self.assertEqual({x["submission_id"] for g in only_a["groups"] for x in g["items"]},
+                         {"sub-a-40", "sub-a-41"})
+        self.assertEqual(ta_client.get("/api/review/exceptions?class_id=c-b").json()["groups"], [])
         ta_all = ta_client.get("/api/review/exceptions").json()
         self.assertEqual(ta_all["selected_page"], None)
         self.assertEqual(sorted(g["page"] for g in ta_all["groups"]), [40, 41])

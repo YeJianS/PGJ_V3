@@ -66,7 +66,6 @@ def grade_summary(verdicts: dict[str, str], numbers: dict[str, str], *, objectiv
         if not verdicts:
             return {"grade": "未评", "state": "ungraded", "summary": "本页没有可判的客观题",
                     "incorrect_questions": [], "review_questions": []}
-        grade = "客观题" + grade
         parts.insert(0, "仅批客观题" if parts else "仅批客观题，均判对")
     return {
         "grade": grade,
