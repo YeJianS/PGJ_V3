@@ -27,8 +27,13 @@ from pgj.worker import GradingWorker
 
 try:
     from pgj.objective_ocr import GLMDigitOCR, digit_fields
-    from pgj.objective_service import Readers, grade_objective_submission
-    from pgj.objective_views import Evidence, evidence_views
+    from pgj.objective_service import (
+        Readers,
+        _grade_fields,
+        grade_objective_submission,
+        replay_objective_records,
+    )
+    from pgj.objective_views import Evidence, evidence_views, figure_crop
 except ModuleNotFoundError as exc:
     if exc.name not in ("cv2", "numpy"):
         raise
@@ -207,6 +212,150 @@ class ProjectionTests(unittest.TestCase):
         result = grade_summary({"a": "correct"}, {"a": "1"}, objective_only=True)
         self.assertEqual(result["grade"], "客观题全对")
         self.assertIn("仅批客观题", result["summary"])
+
+
+@unittest.skipIf(Readers is None, "requires the optional capture dependencies")
+class ConsensusTests(unittest.TestCase):
+    @staticmethod
+    def calls(view, models, *answers):
+        calls = []
+        for model, row in zip(models, answers, strict=True):
+            data = {}
+            for i, text in enumerate(row, 1):
+                status = "unclear" if text is None else "written" if text else "blank"
+                data[f"a{i}"] = {"literal": text or "", "status": status}
+            calls.append(
+                {
+                    "model": model,
+                    "view": view,
+                    "field_ids": list(data),
+                    "readings": data,
+                }
+            )
+        return calls
+
+    def test_cross_view_recovery_requires_an_independent_masked_reader(self):
+        key = make_key({"kind": "integer", "expected": 24})
+        for page, grid, detail, models, literal in (
+            (("7", "24", "7"), ("24",) * 3, ("24",) * 2, "abo", "24"),
+            (("7", "24", "7"), ("24",) * 3, ("24",) * 2, "abc", ""),
+            (("3", "3", "9"), ("9",) * 3, ("9",) * 2, "abc", ""),
+            (("7",) * 3, ("1", "1", "7"), ("1",) * 2, "abo", "7"),
+            (("7",) * 3, ("1", "1", None), ("1",) * 2, "abo", ""),
+            (("7",) * 3, ("1", "1", "7"), ("1", ""), "abo", ""),
+            (("81", "81", "91"), ("91", "91", "81"), ("91", "81"), "abo", ""),
+        ):
+            with self.subTest(page=page, grid=grid, detail=detail, models=models):
+                calls = (
+                    self.calls("page", "abc", *zip(page))
+                    + self.calls("digits", models, *zip(grid))
+                    + self.calls("detail", "ab", *zip(detail))
+                )
+                rec = _grade_fields(key, calls, [])["a1"]
+                self.assertEqual(rec["literal"], literal)
+                self.assertEqual(rec["review_required"], not literal)
+                self.assertEqual(len(rec["readings"]), 8)
+                if literal == "7":
+                    self.assertEqual(rec["verdict"], "incorrect")
+        calls = self.calls("page", "abc", ["6"], ["6"], ["6"])
+        calls[0]["returned_model"] = "b"
+        self.assertEqual(
+            _grade_fields(key, calls, [])["a1"]["reason"], "duplicate_reader"
+        )
+
+    def test_sibling_evidence_must_be_structural_and_cannot_resolve_dropped_zero(self):
+        key = make_key(*({"kind": "integer", "expected": 6} for _ in range(3)))
+        a = ["6", "6", "6"]
+        for other, verdict in [
+            (["9", "7", "7"], "uncertain"),
+            (["9", "个", "7"], "correct"),
+            (["9", "7", "个"], "uncertain"),
+            (["9", "错", "7"], "uncertain"),
+            (["9", "七", "7"], "uncertain"),
+            (["60", "个", "7"], "uncertain"),
+        ]:
+            calls = self.calls("page", "abc", other, a, a)
+            self.assertEqual(_grade_fields(key, calls, [])["a1"]["verdict"], verdict)
+        a = ["6", "4", "5"]
+        calls = self.calls("page", "abc", a, a, ["12", "6", "9"])
+        local = self.calls("digits", "abo", a, a, a)
+        for c in local:
+            c["field_ids"].remove("a1")
+        self.assertEqual(
+            _grade_fields(key, calls + local, [])["a1"]["method"], "page_alignment"
+        )
+        calls[-1]["readings"]["a2"]["literal"] = "7"
+        self.assertTrue(_grade_fields(key, calls + local, [])["a1"]["review_required"])
+
+    def test_repeated_intermediate_work_requires_matching_local_and_original(self):
+        key = make_key(
+            {"kind": "integer", "expected": 20}, {"kind": "integer", "expected": 8}
+        )
+        for f, text in zip(key["questions"][0]["fields"], ["3×6+2=", "12÷2+2="]):
+            f["display_template"] = text + "{{slot}}"
+        page = ["21", "8"]
+        calls = self.calls("page", "abc", page, page, page)
+        calls[1]["readings"]["a1"]["correction"] = "18"
+        grid = self.calls("digits", "abo", page, page, [None, "8"])
+        self.assertEqual(
+            _grade_fields(key, calls + grid, [])["a1"]["reason"], "correction"
+        )
+        calls[1]["readings"]["a2"]["correction"] = "6"
+        before = copy.deepcopy(calls + grid)
+        records = _grade_fields(key, calls + grid, [])
+        self.assertEqual(calls + grid, before)
+        self.assertEqual(records["a1"]["verdict"], "incorrect")
+        self.assertEqual(records["a1"]["literal"], "21")
+        self.assertEqual(records["a1"]["readings"][1]["correction"], "18")
+        self.assertEqual(records["a2"]["verdict"], "correct")
+        for conflict in ("20", "", None):
+            grid = self.calls("digits", "abo", page, [conflict, "8"], page)
+            self.assertEqual(
+                _grade_fields(key, calls + grid, [])["a1"]["reason"], "correction"
+            )
+        calls[1]["readings"]["a1"]["correction"] = "20"
+        grid = self.calls("digits", "abo", page, page, page)
+        self.assertEqual(
+            _grade_fields(key, calls + grid, [])["a1"]["reason"], "correction"
+        )
+
+    def test_equation_alignment_requires_a_unique_closed_shift_and_repeated_operators(
+        self,
+    ):
+        expressions = ["2×7=15", "14÷2=7", "8×3=24", "24÷8=3", "3×9=27", "27÷9=3"]
+        key = objective_key(
+            make_key(
+                *(
+                    {
+                        "kind": "open_question",
+                        "label": "完整算式",
+                        "basis": f"接受{text}。",
+                    }
+                    for text in ["2×7=14", *expressions[1:]]
+                )
+            )
+        )
+        shifted = expressions[1:4] + [expressions[0]] + expressions[4:]
+        calls = self.calls("equation", "abc", expressions, shifted, expressions)
+        records = _grade_fields(key, calls, [])
+        self.assertEqual(records["a1"]["method"], "equation_alignment")
+        self.assertEqual(records["a1"]["literal"], "2×7=15")
+        self.assertEqual(records["a1"]["verdict"], "incorrect")
+        self.assertEqual(records["a1"]["readings"][1]["literal"], shifted[0])
+        self.assertEqual(records["a5"]["method"], "equation_consensus")
+        for a, b in (
+            (shifted, expressions),  # two readers made the same structural error
+            (expressions, expressions[1:] + expressions[:1]),  # both patterns repeat
+            (expressions, shifted[:3] + ["2×7=14"] + shifted[4:]),
+            (expressions, [None] + shifted[1:]),
+            (expressions, [expressions[1], expressions[0]] + expressions[2:]),
+            (expressions, [expressions[1]] * 2 + expressions[2:]),
+        ):
+            with self.subTest(a=a, b=b):
+                records = _grade_fields(key, self.calls("equation", "abc", a, a, b), [])
+                self.assertNotIn(
+                    "equation_alignment", {r["method"] for r in records.values()}
+                )
 
 
 @unittest.skipIf(
@@ -471,6 +620,109 @@ class ServiceTests(unittest.TestCase):
             make_key({"kind": "integer", "expected": 4}), data, data, data
         )
         self.assertEqual(run["records"]["a1"]["reason"], "correction")
+
+    def test_replay_rejects_mixed_inputs_and_ignores_old_decision(self):
+        key = make_key({"kind": "integer", "expected": 54})
+        data = {"a1": "56"}
+        run = self.run_with(key, data, data, data)
+        old = copy.deepcopy(run)
+        old["records"]["a1"]["verdict"] = "correct"
+        with patch("pgj.objective_service._read", side_effect=AssertionError):
+            self.assertEqual(replay_objective_records(old, key), run["records"])
+        self.assertEqual(old["records"]["a1"]["verdict"], "correct")
+        with self.assertRaises(ValueError):
+            replay_objective_records(run, make_key({"kind": "integer", "expected": 56}))
+        old["calls"]["objective"][0]["image_sha256"] = "other"
+        with self.assertRaises(ValueError):
+            replay_objective_records(old, key)
+
+    @patch("pgj.objective_ocr.GLMDigitOCR.layout")
+    def test_illustrated_wrong_needs_two_crop_confirmations(self, layout):
+        key = make_key({"kind": "integer", "expected": 378, "label": "图上约有多少"})
+        key["questions"][0].update(figure_sha256="illustration", title="12.")
+        size = {"width": 1200, "height": 1750}
+        label = dict(label="text", content="１２、", bbox_2d=[5, 200, 40, 250], **size)
+        figure = dict(label="image", bbox_2d=[70, 180, 920, 580], **size)
+        for items in (
+            [label, figure, label],
+            [label, figure, figure],
+            [label, {**figure, "width": 1150}],
+            [label, {**figure, "bbox_2d": [70, 800, 920, 850]}],
+        ):
+            self.assertIsNone(
+                figure_crop(self.image.read_bytes(), {"layout_details": [items]}, "12")
+            )
+        page = {"a1": "8"}
+        for result, other, reason in (
+            ([label, figure], page, "expected_378_got_8"),
+            ([label, figure], {"a1": "9"}, "figure_unconfirmed"),
+            ([label, figure], {}, "figure_unconfirmed"),
+            ([], page, "figure_unconfirmed"),
+            (None, page, "figure_unconfirmed"),
+        ):
+            with self.subTest(result=result, other=other):
+                layout.reset_mock()
+                layout.return_value = (
+                    {"model": "glm-ocr", "layout_details": [result]},
+                    1,
+                )
+                layout.side_effect = TimeoutError() if result is None else None
+                readers = Readers(
+                    Reader("a", [page, other]),
+                    Reader("b", page),
+                    Reader("c", page),
+                    digit_ocr=GLMDigitOCR("unused"),
+                )
+                run = grade_objective_submission(
+                    readers, image_path=self.image, submission_id="test", answer_key=key
+                )
+                rec = run["records"]["a1"]
+                self.assertEqual(rec["reason"], reason)
+                self.assertEqual(rec["review_required"], reason == "figure_unconfirmed")
+                self.assertEqual(len(run["calls"]["objective"]), 6 if result else 4)
+                self.assertEqual(run["totals"]["failed_calls"], int(result is None))
+                layout.assert_called_once()
+                self.assertEqual(run["records"], replay_objective_records(run, key))
+                self.assertNotIn("378", str(readers.primary.prompts))
+                if result:
+                    self.assertEqual(rec["evidence_kind"], "figure")
+                    self.assertEqual(
+                        [r["call"] for r in rec["readings"]], [0, 1, 2, 4, 5]
+                    )
+
+    def test_only_wrapped_marks_and_grouped_identifiers_are_equivalent(self):
+        key = make_key(
+            {"kind": "choice", "accepted": ["√"]},
+            {"kind": "choice", "accepted": ["×"]},
+            {"kind": "integer", "label": "比赛编号", "expected": 1230},
+            {"kind": "integer", "label": "编码的位数", "expected": 1230},
+        )
+        a = {"a1": "√", "a2": "×", "a3": "12 30", "a4": "12 30"}
+        b = {"a1": "V", "a2": "X", "a3": "1 2 30", "a4": "1 2 30"}
+        c = {"a1": "（✓）", "a2": "(√)", "a3": "123 0", "a4": "123 0"}
+        run = self.run_with(key, a, b, c)
+        records = run["records"]
+        self.assertEqual(records["a1"]["literal"], "√")
+        self.assertEqual(records["a2"]["reason"], "mark_conflict")
+        self.assertEqual(records["a3"]["literal"], "1230")
+        self.assertEqual(records["a3"]["readings"][0]["literal"], "12 30")
+        self.assertTrue(records["a4"]["review_required"])
+        for other in ("1-230", "01230", "1\n230", "1231", ""):
+            run = self.run_with(key, a, b, {**c, "a3": other})
+            self.assertTrue(run["records"]["a3"]["review_required"])
+
+    def test_direction_letter_and_recheck_conflicts_are_not_overruled(self):
+        key = make_key({"kind": "choice", "accepted": ["北"]})
+        self.assertTrue(
+            self.run_with(key, {"a1": "北"}, {"a1": "D"}, {"a1": "北"})["records"][
+                "a1"
+            ]["review_required"]
+        )
+        key = make_key({"kind": "integer", "expected": 6})
+        run = self.run_with(
+            key, [{"a1": "8"}, {"a1": "6"}], [{"a1": "8"}, {"a1": "6"}], {"a1": "6"}
+        )
+        self.assertEqual(run["records"]["a1"]["reason"], "focused_conflict")
 
     def test_equal_grid_uses_observed_shapes_and_never_fills_blank(self):
         def grid(pen):

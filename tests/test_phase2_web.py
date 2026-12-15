@@ -164,6 +164,29 @@ class Phase2WebTests(unittest.TestCase):
         self.assertEqual(summary["teacher_burden_metrics"]["clean_submissions"], 0)
         self.assertEqual(summary["teacher_burden_metrics"]["review_fields"], 0)
 
+    def test_objective_review_keeps_initial_answer_separate_from_possible_correction(self) -> None:
+        sha, _ = self.store.store_photo_bytes(_make_jpeg_bytes(500, 700))
+        run = {
+            "submission_id": "edits", "page": 8, "workbook_id": "WB-G2A-2025",
+            "scope": "objective", "frozen_inputs": {"photo_sha256": sha}, "totals": {},
+            "display_questions": [{"question_id": "q", "title": "填空", "fields": [
+                {"field_id": "a", "prompt_label": "总数"},
+            ]}],
+            "records": {"a": {
+                "source": "objective", "status": "unclear", "literal": "",
+                "verdict": "uncertain", "review_required": True, "reason": "correction",
+                "readings": [{"literal": "12", "correction": "18"}, {"literal": "12"}],
+            }},
+        }
+        self.store.save_submission(submission_id="edits", teacher_id="t1", class_id="c205", student_id="s01", run=run)
+        self.client.post("/api/auth/login", json={"username": "teacher1", "password": "pw1"})
+        review = self.client.get("/api/review/exceptions").json()
+        record = review["groups"][0]["items"][0]
+        self.assertEqual(record["alternatives"], ["12"])
+        self.assertEqual(record["corrections"], ["18"])
+        self.assertTrue(record["review_required"])
+        self.assertIsNone(record["teacher_verdict"])
+
     def test_teacher_review_highlight_override_and_isolation(self) -> None:
         # Seed answer key & submission for teacher1
         ak = {

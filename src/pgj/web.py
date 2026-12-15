@@ -551,11 +551,11 @@ def create_app(
 
     def evidence_boxes(records: dict, fields: list[str]) -> dict:
         # Coordinates from verified inputs only, never fetched from another submission.
-        # A table is a single piece of evidence. Do not claim to know the exact bracket.
+        # A table or illustration only locates the question, not an exact bracket.
         if not fields or any(not records.get(fid, {}).get("evidence_box") for fid in fields):
             return {}
         boxes = {fid: [round(x * 1000) for x in records[fid]["evidence_box"]] for fid in fields}
-        if all(records[fid]["evidence_kind"] == "table" for fid in fields):
+        if all(records[fid]["evidence_kind"] in ("table", "figure") for fid in fields):
             return {"question_box": boxes[fields[0]], "focus_boxes": {}, "exif_transposed": True}
         return {"focus_boxes": boxes, "exif_transposed": True}
 
@@ -1529,6 +1529,9 @@ def create_app(
                         "scope": sub["run"].get("scope", "all"),
                         "alternatives": list(dict.fromkeys(
                             r["literal"] for r in rec.get("readings", []) if r.get("literal")
+                        )),
+                        "corrections": list(dict.fromkeys(
+                            r["correction"] for r in rec.get("readings", []) if r.get("correction")
                         )),
                         "effective_verdict": eff_state,
                         "reason": rec["reason"],

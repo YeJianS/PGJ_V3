@@ -22,19 +22,26 @@ from .objective import (
     OBJECTIVE_SYSTEM,
     OBJECTIVE_VERSION,
     equation_prompt,
-    normalize_reading,
     objective_ids,
     objective_key,
     page_prompt,
     read_fields,
 )
-from .objective_ocr import OCR_VERSION, GLMDigitOCR
-from .objective_views import Evidence, contextual_digit, evidence_views, inspect_digit
+from .objective_consensus import observations, recover_readings
+from .objective_ocr import LAYOUT_VERSION, OCR_VERSION, GLMDigitOCR
+from .objective_views import (
+    Evidence,
+    contextual_digit,
+    evidence_views,
+    figure_crop,
+    figure_targets,
+    inspect_digit,
+)
 from .service import GRADING_RUN_SCHEMA, _sha256_json
 from .time_utils import beijing_now_iso
 from .vlm import VLMClient
 
-POLICY_VERSION = "objective-consensus-v2"
+POLICY_VERSION = "objective-consensus-v4"
 
 
 @dataclass(frozen=True)
@@ -98,11 +105,16 @@ def _read(
         meta["thinking"] = True
     try:
         if isinstance(reader, GLMDigitOCR):
-            if view.kind != "digits":
-                raise ValueError("GLM-OCR only supports the equals-sign grid")
-            meta["prompt_version"] = OCR_VERSION
-            meta["prompt_sha256"] = _sha256_json([OCR_VERSION, ids])
-            resp = reader.read_digits(view.image, ids)
+            if view.kind not in ("digits", "layout"):
+                raise ValueError("Unsupported OCR view")
+            layout = view.kind == "layout"
+            meta["prompt_version"] = LAYOUT_VERSION if layout else OCR_VERSION
+            meta["prompt_sha256"] = _sha256_json([meta["prompt_version"], ids])
+            resp = (
+                reader.read_layout(view.image)
+                if layout
+                else reader.read_digits(view.image, ids)
+            )
         else:
             resp = reader.call_json(
                 system_prompt=OBJECTIVE_SYSTEM,
@@ -114,7 +126,7 @@ def _read(
             )
     except (httpx.HTTPError, ValueError, RuntimeError, TimeoutError) as exc:
         return {**meta, "error": type(exc).__name__, "readings": {}}
-    readings = read_fields(resp.parsed_json, ids)
+    readings = {} if view.kind == "layout" else read_fields(resp.parsed_json, ids)
     return {
         **meta,
         "returned_model": resp.model,
@@ -180,6 +192,8 @@ def _decide(
             return whole, "page_with_table_support"
         return None, "table_conflict"
     verified = _winner(check)
+    if verified is not None and whole is not None and verified != whole:
+        return None, "focused_conflict"
     if (
         verified is not None
         and verified in page
@@ -241,9 +255,15 @@ def _confirms_option(text: str, number: str) -> bool:
     )
 
 
-def _grade_fields(key: dict, calls: list[dict], views: list[Evidence]) -> dict:
+def _grade_fields(
+    key: dict, calls: list[dict], views: list[Evidence], *, final: bool = True
+) -> dict:
     records = {}
     metadata = {f["field_id"]: (q, f) for q in key["questions"] for f in q["fields"]}
+    evidence = observations(key, calls, final=final)
+    # Collect all requested evidence before reconsidering an unresolved reading.
+    # This keeps a provisional majority from suppressing detail and focused checks.
+    recovered = recover_readings(key, evidence) if final else {}
     for rule in key["rules"]:
         if rule["kind"] == "skip":
             continue
@@ -252,30 +272,20 @@ def _grade_fields(key: dict, calls: list[dict], views: list[Evidence]) -> dict:
         votes: dict[str, list] = {
             v: [] for v in ("page", "table", "digits", "detail", "check", "context")
         }
-        evidence = []
-        correction = False
-        for i, call in enumerate(calls):
-            if call.get("superseded") or fid not in call["field_ids"]:
-                continue
-            raw = call["readings"].get(fid)
-            value = normalize_reading(raw, rule) if raw else None
-            correction |= bool(raw and raw.get("correction"))
-            group = "page" if call["view"] == "equation" else call["view"]
-            votes[group].append(value)
-            if raw:
-                evidence.append((i, value, raw))
+        rows = evidence[fid]
+        for row in rows:
+            if row.view in votes:
+                votes[row.view].append(row.value)
         _equivalent_spellings(votes, rule)
         if rule.get("fixed_equation"):
             value = _winner(votes["page"])
-            # All three positions belong to one answer. A competing transcription of
-            # even one operand or result makes the full expression unsafe to grade.
+            # Do not vote on individual parts of an equation. Only a proven shift
+            # of unchanged complete rows can be reconciled below.
             if any(v is not None and v != value for v in votes["page"]):
                 value = None
             method = "equation_consensus" if value is not None else "equation_conflict"
         else:
             value, method = _decide(**votes)
-        if rule["kind"] == "choice" and "√" in votes["page"] and "×" in votes["page"]:
-            value, method = None, "mark_conflict"
         if (
             value is None
             and rule["kind"] == "choice"
@@ -285,17 +295,31 @@ def _grade_fields(key: dict, calls: list[dict], views: list[Evidence]) -> dict:
             # A full sentence can accompany an ordinal. Only use its token after two
             # independent, answer-free checks saw that same isolated option.
             number = _winner(votes["check"])
-            originals = [
-                raw["literal"] for i, _, raw in evidence if calls[i]["view"] == "page"
-            ]
+            originals = [r.raw["literal"] for r in rows if r.raw and r.view == "page"]
             if (
                 number
                 and len(originals) >= 2
                 and all(_confirms_option(text, number) for text in originals)
             ):
                 value, method = number, "verified_option"
-        if correction:
+        if rule["kind"] == "choice":
+            symbols = set(votes["page"] + votes["check"])
+            if {"√", "×"} <= symbols:
+                value, method = None, "mark_conflict"
+            elif (
+                method == "page_consensus"
+                and any(re.fullmatch("[A-Za-z]", t or "") for t in symbols)
+                and any(re.fullmatch(r"[\u4e00-\u9fff]+", t or "") for t in symbols)
+            ):
+                value, method = None, "letter_conflict"
+        if any(r.raw and r.raw.get("correction") for r in rows):
             value, method = None, "correction"
+        if fid in recovered and (
+            value is None or recovered[fid][1] == "grouped_identifier"
+        ):
+            value, method = recovered[fid]
+        if len({(r.model, r.view) for r in rows}) != len(rows):
+            value, method = None, "duplicate_reader"
         reading = {
             "status": "unclear"
             if value is None
@@ -303,8 +327,10 @@ def _grade_fields(key: dict, calls: list[dict], views: list[Evidence]) -> dict:
             "literal": value or "",
         }
         selected = next(
-            (i for i, t, _ in evidence if t == value and value is not None), None
+            (r.call for r in rows if r.value == value and value is not None), None
         )
+        if method == "grouped_identifier":
+            selected = rows[0].call
         basis = calls[selected] if selected is not None else {}
         # Apply exactly the approved integer/range/choice rule, after visual reconciliation.
         judgment = grade_deterministic({"rules": [rule]}, {fid: reading})[0][fid]
@@ -315,16 +341,20 @@ def _grade_fields(key: dict, calls: list[dict], views: list[Evidence]) -> dict:
         elif value == "" and verdict == "uncertain":
             reason = "required_blank"
         elif verdict == "incorrect":
-            measured = re.search(r"实测|测量|实际量", field.get("prompt_label", ""))
+            measured = re.search(r"实测|测量|实际量", field.get("prompt_label") or "")
             if measured:
                 verdict, reason = "uncertain", "measurement_policy"
             elif votes["table"] and any(
                 v not in (None, value) for v in votes["page"] + votes["table"]
             ):
                 verdict, reason = "uncertain", "table_conflict"
-            elif (method == "page_consensus" and votes["page"].count(value) < 3) or (
+            elif (
+                method in ("page_consensus", "page_alignment")
+                and votes["page"].count(value) < 3
+            ) or (
                 len(value) >= 4
                 and value.isdigit()
+                and method != "grouped_identifier"
                 and any(v not in (None, value) for v in votes["page"])
             ):
                 verdict, reason = "uncertain", "wrong_needs_confirmation"
@@ -345,12 +375,53 @@ def _grade_fields(key: dict, calls: list[dict], views: list[Evidence]) -> dict:
             "knowledge_ids": rule.get("knowledge_ids", []),
             "competency_ids": rule.get("competency_ids", []),
             "error_category": None,
-            "readings": [{"call": i, **raw} for i, _, raw in evidence],
+            "readings": [{"call": r.call, **r.raw} for r in rows if r.raw],
         }
         for view in views:
             if fid in view.boxes:
                 records[fid]["evidence_box"] = view.boxes[fid]
                 records[fid]["evidence_kind"] = view.kind
+    if final:
+        for fid in figure_targets(key, records):
+            rec = records[fid]
+            local = [r.value for r in evidence[fid] if r.view == "figure"]
+            if len(local) == 2 and all(t == rec["literal"] for t in local):
+                rec["method"] = "page_and_figure"
+            else:
+                rec.update(
+                    verdict="uncertain",
+                    reason="figure_unconfirmed",
+                    review_required=True,
+                )
+    return records
+
+
+def replay_objective_records(run: dict, answer_key: dict) -> dict:
+    """Reconcile a saved objective run in memory, without images, model calls or overrides."""
+    frozen = run.get("frozen_inputs", {})
+    if (
+        run.get("scope") != "objective"
+        or frozen.get("answer_key_sha256") != _sha256_json(answer_key)
+        or not frozen.get("photo_sha256")
+    ):
+        raise ValueError("需要同一份客观题试批记录和当次答案表")
+    key = objective_key(answer_key)
+    ids = set(objective_ids(key))
+    calls = run["calls"]["objective"]
+    if set(run["records"]) != ids or any(
+        not ids.issuperset(c["field_ids"])
+        or (
+            c["view"] in ("page", "equation", "check", "layout")
+            and c["image_sha256"] != frozen["photo_sha256"]
+        )
+        for c in calls
+    ):
+        raise ValueError("试批记录中的作答位或原图摘要不匹配")
+    records = _grade_fields(key, calls, [])
+    for fid, rec in records.items():
+        for attr in ("evidence_kind", "evidence_box"):
+            if attr in run["records"][fid]:
+                rec[attr] = run["records"][fid][attr]
     return records
 
 
@@ -421,7 +492,7 @@ def grade_objective_submission(
                         ),
                         view,
                     )
-                    preliminary = _grade_fields(key, calls, views)
+                    preliminary = _grade_fields(key, calls, views, final=False)
                     for fid in view.boxes:
                         if preliminary[fid]["method"] == "digit_conflict" and any(
                             r["status"] != "unclear"
@@ -431,14 +502,14 @@ def grade_objective_submission(
                                 (readers.primary, readers.second),
                                 inspect_digit(photo, view, fid),
                             )
-                    detailed = _grade_fields(key, calls, views)
+                    detailed = _grade_fields(key, calls, views, final=False)
                     for fid in view.boxes:
                         if detailed[fid]["method"] == "check_context":
                             collect(
                                 (readers.primary, readers.second),
                                 contextual_digit(photo, view, fid),
                             )
-            preliminary = _grade_fields(key, calls, views)
+            preliminary = _grade_fields(key, calls, views, final=False)
             labels = {
                 f["field_id"]
                 for q in key["questions"]
@@ -456,6 +527,22 @@ def grade_objective_submission(
                 collect(
                     (readers.primary, readers.second), _check_view(photo, key, targets)
                 )
+            figures = figure_targets(key, preliminary)
+            if readers.digit_ocr and any(figures.values()):
+                # One location request per page. A missing or ambiguous match stays
+                # in review. Never retry and never submit the key or the prior answer.
+                layout = _read(
+                    readers.digit_ocr, Evidence("layout", photo, "", {}), list(figures)
+                )
+                calls.append(layout)
+                for fid, number in figures.items():
+                    crop = figure_crop(photo, layout.get("output", {}), number)
+                    if crop:
+                        image, box = crop
+                        prompt = _check_view(image, key, [fid]).prompt
+                        view = Evidence("figure", image, prompt, {fid: box})
+                        views.append(view)
+                        collect((readers.primary, readers.second), view)
 
     records = _grade_fields(key, calls, views)
     return {

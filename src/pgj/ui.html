@@ -921,9 +921,19 @@
       const stateLabel = eff === "correct" ? "对" : (eff === "incorrect" ? "错" : (it.teacher_verdict ? "无法判定" : "待核"));
       const qUrl = it.question_highlight_url || it.highlight_url;
       const litText = (it.literal || "").trim();
-      const evidence = (it.alternatives || []).length > 1 ? "读数有分歧 " + it.alternatives.join(" / ") : "";
-      const note = ({required_blank:"必填处可能漏答", measurement_policy:"请按本班实测值核对",
-          correction:"请区分初答与订正"})[it.reason] || "";
+      const readings = it.alternatives || [];
+      const evidence = readings.length > 1 ? "读数有分歧 " + readings.join(" / ")
+          : (!litText && readings.length ? "候选读数 " + readings[0] : "");
+      const note = ({
+        required_blank:"必填处可能漏答", measurement_policy:"请按本班实测值核对",
+        correction:"请区分初答、演算与订正", figure_unconfirmed:"请核对插图中的笔迹",
+        letter_conflict:"请核对写的是字母还是汉字", mark_conflict:"勾叉读数相反",
+        equation_conflict:"请逐行核对完整等式", digit_conflict:"整页与局部读数未能确认",
+        focused_conflict:"整页和定点复读不一致", table_conflict:"请核对表格行列和单位"
+      })[it.reason] || "";
+      const correction = it.reason === "correction" && it.corrections?.length
+          ? "疑似订正 " + it.corrections.join(" / ") : "";
+      const hint = [note, evidence, correction].filter(Boolean).join(" · ");
       return `
         <div id="review-card-${it.cardIndex}" class="stu-card st-${eff}">
           <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;gap:4px;">
@@ -937,7 +947,7 @@
               <button type="button" class="crop-toggle" style="color:var(--muted);" onclick="openPreviewModal('${esc(it.full_photo_url)}','${esc((it.student_label || it.submission_id) + ' · 整页原图')}')" title="查看整页原图">整页↗</button>
             </div>
           </div>
-          ${note || evidence ? `<div class="muted">${esc([note, evidence].filter(Boolean).join(" · "))}</div>` : ""}
+          ${hint ? `<div class="muted">${esc(hint)}</div>` : ""}
           ${it.teacher_note ? `<div class="muted">${esc(it.teacher_note)}</div>` : ""}
           <img class="review-img" data-src="${esc(it.highlight_url)}" alt="正在准备审核图片" onclick="openPreviewModal('${esc(it.full_photo_url)}','${esc((it.student_label || it.submission_id) + ' · 整页原图')}')" title="点击弹出整页原图（点空白处关闭）" />
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">

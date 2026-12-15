@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,6 +31,75 @@ def _encode(image: Image.Image) -> bytes:
     buf = io.BytesIO()
     image.save(buf, "JPEG", quality=96)
     return buf.getvalue()
+
+
+def _number(text: str | None) -> str | None:
+    if not isinstance(text, str):
+        return None
+    match = re.fullmatch(r"\s*([0-9]+)[.、]\s*", unicodedata.normalize("NFKC", text))
+    return match[1] if match else None
+
+
+def figure_targets(key: dict, records: dict) -> dict[str, str]:
+    """A single integer inside an illustration can fool all readers of the full page."""
+    targets = {}
+    numbers = [_number(q.get("title")) for q in key["questions"]]
+    for q, number in zip(key["questions"], numbers, strict=True):
+        if not number or not q.get("figure_sha256") or len(q["fields"]) != 1:
+            continue
+        fid = q["fields"][0]["field_id"]
+        rec = records.get(fid, {})
+        if (
+            rec.get("kind") == "integer"
+            and rec["method"] == "page_consensus"
+            and rec["verdict"] == "incorrect"
+        ):
+            targets[fid] = number if numbers.count(number) == 1 else ""
+    return targets
+
+
+def figure_crop(
+    photo: bytes, layout: dict, number: str
+) -> tuple[bytes, list[float]] | None:
+    """Require one distinct question number immediately beside a single image."""
+    pages = layout.get("layout_details")
+    if not number or not isinstance(pages, list) or len(pages) != 1:
+        return None
+    items = pages[0]
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        return None
+    indices = [
+        i
+        for i, item in enumerate(items)
+        if item.get("label") == "text" and _number(item.get("content")) == number
+    ]
+    if len(indices) != 1 or indices[0] + 1 >= len(items):
+        return None
+    label, figure = items[indices[0] : indices[0] + 2]
+    if figure.get("label") != "image" or (
+        indices[0] + 2 < len(items) and items[indices[0] + 2].get("label") == "image"
+    ):
+        return None
+    with Image.open(io.BytesIO(photo)) as original:
+        image = ImageOps.exif_transpose(original).convert("RGB")
+    w, h = image.size
+    for item in (label, figure):
+        box = item.get("bbox_2d")
+        if (
+            (item.get("width"), item.get("height")) != (w, h)
+            or not isinstance(box, list)
+            or len(box) != 4
+            or not all(type(v) is int for v in box)
+        ):
+            return None
+        x1, y1, x2, y2 = box
+        if not (0 <= x1 < x2 <= w and 0 <= y1 < y2 <= h):
+            return None
+    _, top, right, bottom = label["bbox_2d"]
+    x1, y1, x2, y2 = figure["bbox_2d"]
+    if x1 < right or y1 >= bottom or y2 <= top:
+        return None
+    return _encode(image.crop((x1, y1, x2, y2))), [x1 / w, y1 / h, x2 / w, y2 / h]
 
 
 def _ink(image: Image.Image) -> np.ndarray:

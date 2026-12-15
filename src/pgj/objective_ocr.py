@@ -1,4 +1,4 @@
-"""Read the numbered equals-sign grid with GLM-OCR. Never guess unspecified cell positions."""
+"""Read an equals-sign grid or locate a numbered illustration with GLM-OCR."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from .objective_views import DIGIT_COLUMNS
 from .vlm import CallUsage, VLMResponse, encode_image_data_url, estimate_cost_cny
 
 OCR_VERSION = "equals-grid-v1"
+LAYOUT_VERSION = "illustration-layout-v1"
 
 
 def digit_fields(markdown: str, ids: list[str]) -> dict[str, dict[str, str]]:
@@ -65,12 +66,23 @@ class GLMDigitOCR:
         return payload, round((time.monotonic() - start) * 1000)
 
     def read_digits(self, image: bytes, ids: list[str]) -> VLMResponse:
+        return self._parse(image, ids)
+
+    def read_layout(self, image: bytes) -> VLMResponse:
+        return self._parse(image, None)
+
+    def _parse(self, image: bytes, ids: list[str] | None) -> VLMResponse:
         payload, elapsed = self.layout(image)
         if not isinstance(payload, dict) or payload.get("model") != self.model:
             raise ValueError("Unexpected GLM-OCR response")
         markdown = payload.get("md_results")
-        if not isinstance(markdown, str) or not markdown.strip():
+        if ids is None:
+            # Only the location is needed. Unaligned OCR text is never a vote.
+            parsed = {"layout_details": payload.get("layout_details")}
+        elif not isinstance(markdown, str) or not markdown.strip():
             raise ValueError("Missing GLM-OCR text")
+        else:
+            parsed = {"fields": digit_fields(markdown, ids), "md_results": markdown}
         tokens = payload.get("usage")
         tokens = tokens if isinstance(tokens, dict) else {}
         prompt = tokens.get("prompt_tokens")
@@ -87,8 +99,8 @@ class GLMDigitOCR:
             estimate_cost_cny(self.model, prompt, completion),
         )
         return VLMResponse(
-            parsed_json={"fields": digit_fields(markdown, ids), "md_results": markdown},
-            raw_text=markdown,
+            parsed_json=parsed,
+            raw_text=markdown if ids is not None else "",
             usage=usage,
             model=self.model,
             input_sha256=hashlib.sha256(image).hexdigest(),
