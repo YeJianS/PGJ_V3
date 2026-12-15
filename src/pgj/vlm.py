@@ -20,15 +20,20 @@ from PIL import Image
 
 from .time_utils import BEIJING_TZ, beijing_now
 
-# Reference DashScope pay-as-you-go pricing (CNY per 1M tokens, <=32K input tier)
+# Public pay-as-you-go reference rates in CNY per 1M tokens.
+# GLM model tiers and cache rates: https://docs.bigmodel.cn/cn/guide/start/pricing
 MODEL_PRICING_CNY_PER_1M: dict[str, tuple[float, float]] = {
     "qwen3-vl-plus": (1.0, 10.0),
     "qwen3.5-plus": (0.8, 4.8),
     "qwen-vl-max": (1.6, 4.0),
     "qwen4-max": (10.0, 30.0),
-    "glm-5.3-flash": (0.1, 0.1),
+    "glm-5.3-flash": (0.8, 2.8),
+    "glm-4.6v": (1.0, 3.0),
+    "glm-4.6v-flashx": (0.15, 1.5),
+    "glm-ocr": (0.2, 0.2),
     "MiniMax-M4": (5.0, 20.0),
 }
+GLM_CACHED_CNY_PER_1M = {"glm-5.3-flash": 0.23, "glm-4.6v": 0.2, "glm-4.6v-flashx": 0.03}
 
 
 @dataclass(frozen=True)
@@ -65,6 +70,16 @@ def estimate_cost_cny(
         cost = hits * 0.02 + (prompt_tokens - hits) + completion_tokens * 4
         return round(cost * (2 if peak else 1) / 1_000_000, 8)
     in_price, out_price = MODEL_PRICING_CNY_PER_1M.get(model, (1.0, 10.0))
+    if model in GLM_CACHED_CNY_PER_1M:
+        hits = min(prompt_tokens, max(0, cached_tokens))
+        cached_price = GLM_CACHED_CNY_PER_1M[model]
+        if model in ("glm-4.6v", "glm-4.6v-flashx") and prompt_tokens >= 32768:
+            in_price *= 2
+            out_price *= 2
+            if model == "glm-4.6v":
+                cached_price *= 2
+        total = (prompt_tokens - hits) * in_price + hits * cached_price + completion_tokens * out_price
+        return round(total / 1_000_000, 8)
     return round((prompt_tokens * in_price + completion_tokens * out_price) / 1_000_000, 6)
 
 

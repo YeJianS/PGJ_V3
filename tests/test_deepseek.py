@@ -63,7 +63,7 @@ class DeepSeekTests(unittest.TestCase):
             utc = datetime(2026, 12, 14, hour - 8, tzinfo=timezone.utc)
             cost = estimate_cost_cny("deepseek-flash", 1000, 100, cached_tokens=500, at=utc)
             self.assertEqual(cost, multiplier * 0.00091)
-        self.assertEqual(estimate_cost_cny("glm-5.3-flash", 1000, 100), 0.00011)
+        self.assertEqual(estimate_cost_cny("glm-5.3-flash", 1000, 100), 0.00108)
 
     def test_timeout_not_retried(self):
         self.post.side_effect = httpx.ReadTimeout("test")

@@ -44,7 +44,7 @@ def question_numbers(questions: list[dict[str, Any]], verdicts: dict[str, str]) 
     return numbers
 
 
-def grade_summary(verdicts: dict[str, str], numbers: dict[str, str]) -> dict[str, Any]:
+def grade_summary(verdicts: dict[str, str], numbers: dict[str, str], *, objective_only: bool = False) -> dict[str, Any]:
     wrong = list(dict.fromkeys(n for fid, n in numbers.items() if n and verdicts.get(fid) == "incorrect"))
     review = list(dict.fromkeys(n for fid, n in numbers.items() if n and verdicts.get(fid) == "review"))
     unknown_wrong = any(not numbers[fid] and v == "incorrect" for fid, v in verdicts.items())
@@ -62,6 +62,12 @@ def grade_summary(verdicts: dict[str, str], numbers: dict[str, str]) -> dict[str
         grade = "错题待核"
     elif wrong:
         grade = f"错{len(wrong)}题"
+    if objective_only:
+        if not verdicts:
+            return {"grade": "未评", "state": "ungraded", "summary": "本页没有可判的客观题",
+                    "incorrect_questions": [], "review_questions": []}
+        grade = "客观题" + grade
+        parts.insert(0, "仅批客观题" if parts else "仅批客观题，均判对")
     return {
         "grade": grade,
         "state": "review" if pending else "graded",

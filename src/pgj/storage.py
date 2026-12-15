@@ -1063,7 +1063,8 @@ class PGJStore:
                         legacy_questions[key] = json.loads(ak[0])["questions"] if ak else []
                     questions = legacy_questions[key]
                 verdicts = student_verdicts(run, overrides.get(sid, {}))
-                summary = grade_summary(verdicts, question_numbers(questions, verdicts))
+                summary = grade_summary(verdicts, question_numbers(questions, verdicts),
+                                        objective_only=run.get("scope") == "objective")
                 captured = iso_to_epoch_seconds(row["captured_at"])
                 latest = iso_to_epoch_seconds(row["last_capture"])
                 results[wb, page, student] = {

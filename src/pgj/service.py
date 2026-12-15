@@ -416,6 +416,16 @@ def grade_submission(
     }
 
 
+def visible_field(record: dict[str, Any]) -> bool:
+    """Preserve legacy blank handling. Objective runs account for every included field."""
+    return record.get("status") != "blank" or record.get("source") == "objective"
+
+
+def needs_teacher(record: dict[str, Any]) -> bool:
+    return (visible_field(record) and record["verdict"] in ("incorrect", "uncertain")
+            and record.get("review_required", True))
+
+
 def build_exception_list(
     runs: list[dict[str, Any]],
     *,
@@ -432,12 +442,17 @@ def build_exception_list(
     total_incorrect = 0
     total_blank = 0
     total_fields = 0
+    review_count = 0
+    objective_count = 0
+    empty_count = 0
     total_cost = 0.0
     total_latency_ms = 0
 
     for run in runs:
         sub_id = run["submission_id"]
         records = run["records"]
+        objective_count += int(run.get("scope") == "objective")
+        empty_count += int(not records)
         total_cost += float(run.get("totals", {}).get("estimated_cost_cny", 0.0))
         total_latency_ms += int(run.get("totals", {}).get("latency_ms", 0))
 
@@ -447,9 +462,14 @@ def build_exception_list(
             total_fields += 1
             if rec["status"] == "blank":
                 total_blank += 1
+            if not visible_field(rec):
                 continue
+            total_uncertain += int(rec["verdict"] == "uncertain")
+            total_incorrect += int(rec["verdict"] == "incorrect")
+            if not needs_teacher(rec):
+                continue
+            review_count += 1
             if rec["verdict"] == "uncertain":
-                total_uncertain += 1
                 uncertain_items.append(
                     {
                         "field_id": fid,
@@ -459,7 +479,6 @@ def build_exception_list(
                     }
                 )
             elif rec["verdict"] == "incorrect":
-                total_incorrect += 1
                 incorrect_items.append(
                     {
                         "field_id": fid,
@@ -479,17 +498,20 @@ def build_exception_list(
                     "incorrect_fields": incorrect_items,
                 }
             )
-        else:
+        elif (records and not run.get("excluded_fields")
+              and all(not visible_field(r) or r["verdict"] == "correct" for r in records.values())):
             clean_ids.append(sub_id)
 
     n = len(runs)
-    total_exceptions = total_uncertain + total_incorrect
-    avg_exceptions = total_exceptions / n if n else 0.0
+    avg_exceptions = review_count / n if n else 0.0
     est_40_min = (avg_exceptions * 40 * seconds_per_exception_field) / 60.0
 
     return {
         "teacher_burden_metrics": {
             "total_submissions": n,
+            "objective_submissions": objective_count,
+            "ungraded_submissions": empty_count,
+            "review_fields": review_count,
             "clean_submissions": len(clean_ids),
             "submissions_needing_review": len(needs_review),
             "total_fields": total_fields,
@@ -499,7 +521,7 @@ def build_exception_list(
             "avg_uncertain_fields_per_submission": round(total_uncertain / n, 3) if n else 0.0,
             "avg_exception_fields_per_submission": round(avg_exceptions, 3),
             "estimated_class_40_review_minutes": round(est_40_min, 2),
-            "assumption": f"{seconds_per_exception_field:.1f}s per exception field (uncertain + incorrect), 40 students/class",
+            "assumption": f"{seconds_per_exception_field:.1f}s per field awaiting teacher review, 40 students/class",
             "total_cost_cny": round(total_cost, 4),
             "avg_cost_per_page_cny": round(total_cost / n, 4) if n else 0.0,
             "avg_latency_per_page_s": round((total_latency_ms / n) / 1000.0, 2) if n else 0.0,

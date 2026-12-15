@@ -1,0 +1,302 @@
+"""Independent visual evidence for objective questions, without using answer values."""
+
+from __future__ import annotations
+
+import io
+import re
+from dataclasses import dataclass
+from typing import Any
+
+import cv2 as cv
+import numpy as np
+from PIL import Image, ImageOps
+
+from .objective import objective_ids
+
+# Coordinates in the detector only. All crops use the original pixels.
+_WIDTH = 1200
+DIGIT_COLUMNS = 4
+
+
+@dataclass(frozen=True)
+class Evidence:
+    kind: str
+    image: bytes
+    prompt: str
+    boxes: dict[str, list[float]]
+
+
+def _encode(image: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    image.save(buf, "JPEG", quality=96)
+    return buf.getvalue()
+
+
+def _ink(image: Image.Image) -> np.ndarray:
+    small = image.convert("L").resize((_WIDTH, round(image.height * _WIDTH / image.width)))
+    return cv.adaptiveThreshold(
+        np.asarray(small), 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY_INV, 31, 10
+    )
+
+
+def _table_rect(ink: np.ndarray) -> tuple[int, int, int, int] | None:
+    """Require a large quadrilateral with internal rules in both directions."""
+    closed = cv.morphologyEx(ink, cv.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    contours = cv.findContours(closed, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE)[0]
+    for c in sorted(contours, key=cv.contourArea, reverse=True):
+        frac = cv.contourArea(c) / ink.size
+        if frac < 0.025:
+            break
+        if frac > 0.85:
+            continue
+        poly = cv.approxPolyDP(c, 0.018 * cv.arcLength(c, True), True)
+        if len(poly) != 4 or not cv.isContourConvex(poly):
+            continue
+        x, y, w, h = cv.boundingRect(poly)
+        if min(w, h) < 90:
+            continue
+        points = sorted(poly.reshape(4, 2).tolist(), key=lambda p: p[1])
+        corners = sorted(points[:2]) + sorted(points[2:], reverse=True)
+        dest = [[0, 0], [w, 0], [w, h], [0, h]]
+        matrix = cv.getPerspectiveTransform(np.float32(corners), np.float32(dest))
+        grid = cv.warpPerspective(ink, matrix, (w, h))
+        # Reject framed illustrations. Tolerate a slight bend in a book near the spine.
+        for rows in (grid, grid.T):
+            length = rows.shape[1]
+            interior = rows[len(rows) // 10 : -len(rows) // 10, :]
+            line = cv.morphologyEx(interior, cv.MORPH_OPEN, np.ones((1, max(10, length // 10)), np.uint8))
+            if np.mean(line, axis=1).max() < 255 * 0.25:
+                break
+        else:
+            return x, y, w, h
+    return None
+
+
+def _table(image: Image.Image, ink: np.ndarray, fields: list[dict]) -> Evidence | None:
+    rect = _table_rect(ink)
+    if not rect:
+        return None
+    x, y, w, h = rect
+    bounds = [
+        max(0, x - 18) / _WIDTH,
+        max(0, y - 18) / len(ink),
+        min(_WIDTH, x + w + 18) / _WIDTH,
+        min(len(ink), y + h + 18) / len(ink),
+    ]
+    tile = image.crop(tuple(round(f * size) for f, size in zip(bounds, image.size * 2)))
+    labels = "\n".join(f"{f['field_id']}  {f['prompt_label']}" for f in fields)
+    prompt = (
+        "核对表头、行名和每个空右边的印刷单位，逐行从左到右读，每个括号单独抄。"
+        "仅抄以下空号，表里没有对应位置就用 unclear。仔细看数字的起笔、转折和收笔，注意手写3、7、1的区别。\n"
+        + labels
+    )
+    return Evidence("table", _encode(tile), prompt, {f["field_id"]: bounds for f in fields})
+
+
+def _table_fields(q: dict, ids: set[str]) -> list[dict]:
+    fields = [f for f in q["fields"] if f["field_id"] in ids and f.get("prompt_label")]
+    if q.get("layout_kind") == "table" or re.search(r"表格|填表|量一量|测量|统计表", q.get("title", "")):
+        return fields
+    return []
+
+
+def evidence_views(image_bytes: bytes, key: dict[str, Any]) -> list[Evidence]:
+    ids = set(objective_ids(key))
+    groups = [fields for q in key["questions"] if (fields := _table_fields(q, ids))]
+    views = []
+    with Image.open(io.BytesIO(image_bytes)) as source:
+        image = ImageOps.exif_transpose(source).convert("RGB")
+    ink = _ink(image)
+    if len(groups) == 1:
+        table = _table(image, ink, groups[0])
+        if table:
+            views.append(table)
+    positions = _results(key, ink)
+    if positions:
+        views.append(_digits(image, ink, positions))
+    return views
+
+
+def _equals(ink: np.ndarray) -> list[tuple[int, int]]:
+    """Find pairs of short parallel strokes. A lone match is never enough."""
+    lines = cv.morphologyEx(ink, cv.MORPH_OPEN, np.ones((1, 16), np.uint8))
+    contours = cv.findContours(lines, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE)[0]
+    bars = [cv.boundingRect(c) for c in contours]
+    bars = sorted((y, x, w, h) for x, y, w, h in bars if 16 <= w <= 43 and h <= 6)
+    signs = []
+    for i, (y, x, w, h) in enumerate(bars):
+        for y2, x2, w2, _ in bars[i + 1 :]:
+            if y2 - y > 13:
+                break
+            if abs(x2 - x) <= 7 and abs(w2 - w) <= 9 and 0.18 < (y2 - y) / w < 0.51 and y2 - y >= 5:
+                signs.append((x + w // 2, (y + y2 + h) // 2))
+    return signs
+
+
+def _legacy_rows(fields: list[dict], signs: list[tuple[int, int]], height: int) -> dict[str, tuple[int, int]]:
+    # Approximate field starts in old keys identify which side of '=' is handwritten.
+    # Each retained row must have a full set of signs with a consistent translation.
+    rows: list[list] = []
+    for f in fields:
+        x, y, _w, h = f["rel_box"]
+        cy = (y + h / 2) * height
+        if not rows or abs(rows[-1][0][2] - cy) > 0.018 * height:
+            rows.append([])
+        rows[-1].append((f["field_id"], x * _WIDTH, cy))
+    out = {}
+    for row in rows:
+        if len(row) < 2:
+            continue
+        shifts = []
+        located = {}
+        for fid, x, y in row:
+            near = [(u, v) for u, v in signs if -24 <= x - u <= 105 and abs(y - v) <= 0.019 * height]
+            if not near:
+                break
+            u, v = min(near, key=lambda p: (x - 36 - p[0]) ** 2 + 4 * (y - p[1]) ** 2)
+            shifts.append((x - u, y - v))
+            located[fid] = (u, v)
+        if len(set(located.values())) != len(row):
+            continue
+        # Page margins and scale can vary. Require a nearly linear horizontal offset.
+        dx, dy = np.array(shifts).T
+        xs = np.array([x for x, _ in located.values()])
+        if np.any(np.diff(xs) < 140):
+            continue
+        slope = (dx[-1] - dx[0]) / (xs[-1] - xs[0])
+        residual = dx - dx[0] - slope * (xs - xs[0])
+        if abs(slope) < 0.2 and np.max(np.abs(residual)) <= 28 and np.ptp(dy) <= 32:
+            out.update(located)
+    return out if len(out) >= 4 else {}
+
+
+def _printed_rows(fields: list[dict], cols: int, signs: list[tuple[int, int]]) -> dict[str, tuple[int, int]]:
+    """Align a complete grid of printed equations. No guessed or padded cells."""
+    from itertools import combinations
+
+    rows = len(fields) // cols
+    if rows < 2 or cols < 2 or len(fields) % cols or len(signs) > 200:
+        return {}
+    # Collect vertical runs, then require matching first and last rows across columns.
+    columns = []
+    for x, y in signs:
+        chain = [(x, y)]
+        for _ in range(rows - 1):
+            u, v = chain[-1]
+            near = [(i, j) for i, j in signs if abs(i - u) < 26 and 48 <= j - v <= 96]
+            if len(chain) > 1:
+                near = [(i, j) for i, j in near if abs(j - v - (v - chain[-2][1])) < 12]
+            if not near:
+                break
+            chain.append(min(near, key=lambda p: abs(p[0] - u) + abs(p[1] - v - 68)))
+        if len(chain) == rows:
+            columns.append(chain)
+    if len(columns) > 40 or cols > 6:
+        return {}
+    matches = []
+    for start in columns:
+        x, y = start[0]
+        others = [c for c in columns if c[0][0] > x + 120 and abs(c[0][1] - y) < 55]
+        if len(others) > 10:
+            continue
+        for group in combinations(others, cols - 1):
+            grid = [start] + sorted(group)
+            if min(np.diff([c[0][0] for c in grid])) < 140:
+                continue
+            if np.ptp([c[-1][1] - c[0][1] for c in grid]) > 20:
+                continue
+            matches.append([pt for row in zip(*grid) for pt in row])
+    if not matches:
+        return {}
+    match = matches[0]
+    if any(np.max(np.abs(np.subtract(other, match))) > 12 for other in matches[1:]):
+        return {}
+    return {f["field_id"]: pt for f, pt in zip(fields, match)}
+
+
+def _results(key: dict, ink: np.ndarray) -> dict[str, tuple[int, int]]:
+    ids = {r["field_ids"][0] for r in key["rules"] if r["kind"] == "integer"}
+    signs = _equals(ink)
+    legacy = {}
+    grids = []
+    for q in key["questions"]:
+        fields = [f for f in q["fields"] if f["field_id"] in ids]
+        if len(fields) < 4:
+            continue
+        if all(f.get("rel_box") for f in fields):
+            legacy.update(_legacy_rows(fields, signs, len(ink)))
+            continue
+        run = []
+        for f in q["fields"]:
+            template = f.get("display_template") or ""
+            if f["field_id"] not in ids or not re.fullmatch(
+                r"[\d×÷+\-−＋－*/\s]+[=＝]\s*\{\{slot\}\}", template
+            ):
+                break
+            run.append(f)
+        cols = q.get("layout_cols") or 1
+        if cols >= 2 and len(run) >= 2 * cols:
+            grids.append((run, cols))
+    if len(grids) == 1 and not legacy:
+        return _printed_rows(*grids[0], signs)
+    return legacy
+
+
+def _digits(image: Image.Image, ink: np.ndarray, positions: dict[str, tuple[int, int]]) -> Evidence:
+    """Only show the equals sign and the handwriting, hiding all operands and answer hints."""
+    cols = min(DIGIT_COLUMNS, len(positions))
+    tw, th = 248, 132
+    sheet = Image.new("RGB", (tw * cols, th * ((len(positions) + cols - 1) // cols)), "#c6d2da")
+    bounds = {}
+    ids = list(positions)
+    for i, (fid, (x, y)) in enumerate(positions.items()):
+        box = [
+            max(0, x - 17) / _WIDTH,
+            max(0, y - 42) / len(ink),
+            min(_WIDTH, x + 130) / _WIDTH,
+            min(len(ink), y + 34) / len(ink),
+        ]
+        bounds[fid] = box
+        tile = image.crop(tuple(round(f * size) for f, size in zip(box, image.size * 2)))
+        sheet.paste(tile.resize((tw - 8, th - 8)), ((i % cols) * tw + 4, (i // cols) * th + 4))
+    rows = "\n".join("   ".join(ids[i : i + cols]) for i in range(0, len(ids), cols))
+    prompt = (
+        f"这张拼图每行最多{cols}个小框。按以下空号从左到右、从上到下抄每个框中央等号右边的手写数。"
+        "有的框没有手写字，必须记 blank，不要串格。忽略上下边缘的碎笔画，出现完整的印刷数或算式标 unclear。\n"
+        + rows
+    )
+    return Evidence("digits", _encode(sheet), prompt, bounds)
+
+
+def inspect_digit(image_bytes: bytes, sheet: Evidence, fid: str) -> Evidence:
+    """Enlarge one disputed glyph, with the same writer's other digits as visual context."""
+    with Image.open(io.BytesIO(image_bytes)) as original:
+        image = ImageOps.exif_transpose(original).convert("RGB")
+    box = sheet.boxes[fid]
+    tile = image.crop(tuple(round(f * size) for f, size in zip(box, image.size * 2)))
+    with Image.open(io.BytesIO(sheet.image)) as grid:
+        header = tile.resize((560, 290))
+        canvas = Image.new("RGB", (max(header.width, grid.width), 320 + grid.height), "white")
+        canvas.paste(header, ((canvas.width - header.width) // 2, 0))
+        canvas.paste(grid, (0, 320))
+    prompt = (
+        f"只需抄最上面放大的一个空 {fid}。下面小格仅用作同一个学生的字形对照。"
+        "寻找相似笔迹对比起笔、闭合、下半部分的走向和收笔。只抄最上面等号右边完整的手写数字。"
+        "若只有边缘的碎笔画，中央完全没写，记 blank。若笔迹有两种可能，请记 unclear。"
+    )
+    return Evidence("detail", _encode(canvas), prompt, {fid: box})
+
+
+def contextual_digit(image_bytes: bytes, sheet: Evidence, fid: str) -> Evidence:
+    """Recheck a disputed cutout against its original line and neighboring strokes."""
+    with Image.open(io.BytesIO(image_bytes)) as original:
+        image = ImageOps.exif_transpose(original).convert("RGB")
+    left, top, right, bottom = sheet.boxes[fid]
+    center = (top + bottom) / 2
+    box = [max(0, left - 0.16), max(0, center - 0.06), min(1, right + 0.01), min(1, center + 0.06)]
+    area = image.crop(tuple(round(f * size) for f, size in zip(box, image.size * 2)))
+    prompt = (
+        f"只抄图片正中间一行、最右侧等号后的手写数字，空号 {fid}。"
+        "对照附近同一个学生的笔形，逐位看清实际写的笔画，包括涂改和笔画收尾。不得参考计算结果。"
+    )
+    return Evidence("context", _encode(area), prompt, {fid: box})

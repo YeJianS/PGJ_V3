@@ -31,7 +31,7 @@ from .drafter import (
     normalize_blank_image_bytes,
 )
 from .collector_feedback import grade_summary, question_numbers, student_verdicts
-from .service import build_exception_list
+from .service import build_exception_list, needs_teacher, visible_field
 from .storage import PGJStore, UNASSIGNED_WORKBOOK_ID
 from .visual_audit import (
     locate_blank_page_slots,
@@ -195,7 +195,7 @@ def _effective_runs_with_overrides(subs: list[dict[str, Any]]) -> list[dict[str,
         recs = {}
         for fid, rec in run["records"].items():
             if fid in ovs:
-                recs[fid] = {**rec, "verdict": ovs[fid]["teacher_verdict"]}
+                recs[fid] = {**rec, "verdict": ovs[fid]["teacher_verdict"], "review_required": False}
             else:
                 recs[fid] = rec
         effective.append({**run, "records": recs})
@@ -208,12 +208,16 @@ def create_app(
     vlm_client_factory: Any = None,
     enable_worker: bool = True,
     prelocate_reviews: bool = False,
+    objective_readers: Any = None,
 ) -> FastAPI:
     store = PGJStore(Path(data_dir))
 
     def get_vlm() -> VLMClient:
         if vlm_client_factory is not None:
             return vlm_client_factory()
+        if objective_readers is not None:
+            # Capture prechecks and review localization must not silently use a legacy provider.
+            return objective_readers.primary
         return VLMClient()
 
     drafting_lock = threading.Lock()
@@ -369,7 +373,8 @@ def create_app(
         except Exception:
             pass
 
-    scan_boxes = ScanBoxCache(store.data_dir / "highlights", vlm_client_factory or VLMClient.for_display_locator)
+    locator_factory = get_vlm if objective_readers is not None else vlm_client_factory or VLMClient.for_display_locator
+    scan_boxes = ScanBoxCache(store.data_dir / "highlights", locator_factory)
 
     review_images = ReviewImageCache(store.data_dir / "highlights" / "jpeg")
     # Feed one question at a time, leaving the second locator available for interactive use.
@@ -379,7 +384,7 @@ def create_app(
     def enqueue_review(submission_id: str, teacher_id: str) -> None:
         warm_pool.submit(warm_review, submission_id, teacher_id, prelocate_reviews)
 
-    worker = GradingWorker(store, get_vlm, on_graded=enqueue_review)
+    worker = GradingWorker(store, get_vlm, on_graded=enqueue_review, objective_readers=objective_readers)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -544,6 +549,16 @@ def create_app(
                                 "literal": records[fid].get("literal", "")})
         return targets
 
+    def evidence_boxes(records: dict, fields: list[str]) -> dict:
+        # Coordinates from verified inputs only, never fetched from another submission.
+        # A table is a single piece of evidence. Do not claim to know the exact bracket.
+        if not fields or any(not records.get(fid, {}).get("evidence_box") for fid in fields):
+            return {}
+        boxes = {fid: [round(x * 1000) for x in records[fid]["evidence_box"]] for fid in fields}
+        if all(records[fid]["evidence_kind"] == "table" for fid in fields):
+            return {"question_box": boxes[fields[0]], "focus_boxes": {}, "exif_transposed": True}
+        return {"focus_boxes": boxes, "exif_transposed": True}
+
     def review_states(sub: dict[str, Any]) -> dict[str, str]:
         states = student_verdicts(sub["run"], {k: v["teacher_verdict"] for k, v in sub["overrides"].items()})
         return {k: "uncertain" if v == "review" else v for k, v in states.items()}
@@ -564,12 +579,11 @@ def create_app(
                     return
                 targets = question_targets(question, records, states)
                 fields = [t["field_id"] for t in targets
-                          if records[t["field_id"]]["status"] != "blank"
-                          and records[t["field_id"]]["verdict"] in ("incorrect", "uncertain")
+                          if needs_teacher(records[t["field_id"]])
                           and t["field_id"] not in sub["overrides"]]
                 if not fields:
                     continue
-                boxes = scan_boxes.get(photo, submission_id, question["question_id"],
+                boxes = evidence_boxes(records, fields) or scan_boxes.get(photo, submission_id, question["question_id"],
                                        question.get("title", ""), targets, wait=True,
                                        cache_only=not allow_locator)
                 if boxes:
@@ -603,7 +617,7 @@ def create_app(
         questions = scan_questions(rec)
         verdicts = student_verdicts(rec["run"], rec["overrides"])
         numbers = question_numbers(questions, verdicts)
-        summary = grade_summary(verdicts, numbers)
+        summary = grade_summary(verdicts, numbers, objective_only=rec["run"].get("scope") == "objective")
         detail.update({key: summary[key] for key in ("summary", "incorrect_questions", "review_questions")})
         detail["source"] = "teacher_review" if rec["overrides"] else "machine"
         missing = {fid for fid, verdict in verdicts.items() if verdict != "correct"}
@@ -612,7 +626,8 @@ def create_app(
             if not fields:
                 continue
             targets = question_targets(question, rec["run"]["records"], verdicts)
-            boxes = scan_boxes.get(photo, identifier, question["question_id"], question.get("title", ""), targets, wait=False)
+            boxes = evidence_boxes(rec["run"]["records"], fields) or scan_boxes.get(
+                photo, identifier, question["question_id"], question.get("title", ""), targets, wait=False)
             for fid in fields:
                 focus = boxes.get("focus_boxes", {}).get(fid)
                 box = focus or boxes.get("question_box")
@@ -854,9 +869,9 @@ def create_app(
             )
             ps["submissions"] += 1
             ovs = sub["overrides"]
-            sub_has_exc = False
+            sub_has_exc = bool(sub["run"].get("excluded_fields")) or not sub["run"]["records"]
             for fid, rec in sub["run"]["records"].items():
-                if rec["status"] == "blank":
+                if not visible_field(rec):
                     continue
                 ps["total_fields"] += 1
                 sa["total_fields"] += 1
@@ -984,7 +999,7 @@ def create_app(
                     "total_fields": tot,
                     "incorrect_fields": sa["incorrect_fields"],
                     "uncertain_fields": sa["uncertain_fields"],
-                    "accuracy": round(ok_cnt / tot, 4) if tot else 1.0,
+                    "accuracy": round(ok_cnt / tot, 4) if tot else None,
                     "wrong_questions": sa["wrong_questions"][:3],
                     "weak_knowledge": [k for k, _ in sa["weak_kps"].most_common(3)],
                 }
@@ -1033,7 +1048,7 @@ def create_app(
                 tot_f = inc_f = unc_f = 0
                 w_qs: list[str] = []
                 for fid, rec in sub["run"]["records"].items():
-                    if rec["status"] == "blank":
+                    if not visible_field(rec):
                         continue
                     tot_f += 1
                     eff_v = ovs[fid]["teacher_verdict"] if fid in ovs else rec["verdict"]
@@ -1045,6 +1060,10 @@ def create_app(
                         unc_f += 1
                 ok_f = max(0, tot_f - inc_f - unc_f)
                 row_status = "incorrect" if inc_f > 0 else ("uncertain" if unc_f > 0 else "clean")
+                if not tot_f:
+                    row_status = "ungraded"
+                elif row_status == "clean" and sub["run"].get("excluded_fields"):
+                    row_status = "partial"
                 page_roster_rows.append(
                     {
                         "student_id": sid,
@@ -1052,11 +1071,12 @@ def create_app(
                         "student_name": sname,
                         "student_label": slabel,
                         "status": row_status,
+                        "scope": sub["run"].get("scope", "all"),
                         "total_fields": tot_f,
                         "correct_fields": ok_f,
                         "incorrect_fields": inc_f,
                         "uncertain_fields": unc_f,
-                        "accuracy": round(ok_f / tot_f, 4) if tot_f else 1.0,
+                        "accuracy": round(ok_f / tot_f, 4) if tot_f else None,
                         "wrong_questions": w_qs[:4],
                         "submission_id": sub["id"],
                         "photo_url": f"/api/submissions/{sub['id']}/photo",
@@ -1471,7 +1491,7 @@ def create_app(
 
             grouped_sub: dict[str, list[dict[str, Any]]] = defaultdict(list)
             for fid, rec in sub["run"]["records"].items():
-                if rec["status"] == "blank":
+                if not visible_field(rec):
                     continue
                 if rec["verdict"] in ("uncertain", "incorrect"):
                     info = fid_info.get(
@@ -1505,6 +1525,11 @@ def create_app(
                         "status": rec["status"],
                         "literal": rec["literal"],
                         "machine_verdict": rec["verdict"],
+                        "review_required": needs_teacher(rec),
+                        "scope": sub["run"].get("scope", "all"),
+                        "alternatives": list(dict.fromkeys(
+                            r["literal"] for r in rec.get("readings", []) if r.get("literal")
+                        )),
                         "effective_verdict": eff_state,
                         "reason": rec["reason"],
                         "teacher_verdict": ov["teacher_verdict"] if ov else None,
@@ -1561,7 +1586,7 @@ def create_app(
         # historical calls. The foreground can request any image without waiting for this pass.
         if eff_workbook_id and eff_page and ordered_groups:
             for sub in subs:
-                if any(rec["status"] != "blank" and rec["verdict"] in ("incorrect", "uncertain")
+                if any(needs_teacher(rec)
                        and fid not in sub["overrides"] for fid, rec in sub["run"]["records"].items()):
                     warm_pool.submit(warm_review, sub["id"], teacher["id"], False, sub)
 
@@ -1642,8 +1667,9 @@ def create_app(
                     "literal": str(rec.get("literal") or ""),
                 }
             ]
-        boxes = scan_boxes.get(photo, submission_id, question_id, question.get("title", ""), targets,
-                               wait=True) if targets else {}
+        boxes = evidence_boxes(sub["run"]["records"], [field_id]) if field_id and mode != "question" else {}
+        if not boxes and targets:
+            boxes = scan_boxes.get(photo, submission_id, question_id, question.get("title", ""), targets, wait=True)
         # Old links may carry a stale state. Always draw the teacher's stored decision.
         if field_id and field_id not in sub["overrides"] and state in ("correct", "incorrect", "uncertain"):
             field_states[field_id] = state

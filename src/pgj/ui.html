@@ -200,6 +200,9 @@
       <div class="filter-bar">
         <div class="filter-row">
           <div class="pills" id="workbook-filter-pills"></div>
+          <label id="machine-filter" hidden>
+            <input type="checkbox" id="include-machine" /> 同时查看自动判错
+          </label>
           <label style="font-size:13px;display:flex;align-items:center;gap:6px;cursor:pointer;">
             <input type="checkbox" id="only-unreviewed" /> 仅看尚未人工确认的项
           </label>
@@ -826,8 +829,9 @@
 
     function renderBurdenMetrics() {
       const m = allExceptionData.teacher_burden_metrics;
+      $("machine-filter").hidden = !m.objective_submissions;
       $("burden-metrics").innerHTML = `
-        <div class="metric"><div class="muted">全对免看作业</div><div class="num">${m.clean_submissions} / ${m.total_submissions}</div></div>
+        <div class="metric"><div class="muted">需人工核对的作业${m.objective_submissions ? " · 含仅批客观题" : ""}</div><div class="num">${m.submissions_needing_review} / ${m.total_submissions}</div></div>
         <div class="metric"><div class="muted">待定格数</div><div class="num">${m.total_uncertain_fields}</div></div>
         <div class="metric"><div class="muted">判错格数</div><div class="num">${m.total_incorrect_fields}</div></div>
         <div class="metric"><div class="muted">折算40人班耗时</div><div class="num">${m.estimated_class_40_review_minutes} 分钟</div></div>
@@ -887,7 +891,8 @@
     }
 
     function reviewItems(group) {
-      return $("only-unreviewed").checked ? group.items.filter(it => !it.teacher_verdict) : group.items;
+      return group.items.filter(it => (it.review_required !== false || $("include-machine").checked)
+          && (!$("only-unreviewed").checked || !it.teacher_verdict));
     }
 
     function reviewHeader(g, index, items) {
@@ -916,12 +921,15 @@
       const stateLabel = eff === "correct" ? "对" : (eff === "incorrect" ? "错" : (it.teacher_verdict ? "无法判定" : "待核"));
       const qUrl = it.question_highlight_url || it.highlight_url;
       const litText = (it.literal || "").trim();
+      const evidence = (it.alternatives || []).length > 1 ? "读数有分歧 " + it.alternatives.join(" / ") : "";
+      const note = ({required_blank:"必填处可能漏答", measurement_policy:"请按本班实测值核对",
+          correction:"请区分初答与订正"})[it.reason] || "";
       return `
         <div id="review-card-${it.cardIndex}" class="stu-card st-${eff}">
           <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;gap:4px;">
             <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
               <strong>${esc(it.student_label || it.submission_id)}</strong>
-              <span class="badge ${eff}" style="margin-left:4px;">${stateLabel}${it.teacher_verdict ? "·已核" : ""}</span>
+              <span class="badge ${eff}" style="margin-left:4px;">${stateLabel}${it.teacher_verdict ? "·已核" : it.review_required === false ? "·机判" : ""}</span>
               ${litText ? `<span class="muted" style="margin-left:4px;font-size:12px;" title="识别内容">写:${esc(litText)}</span>` : ""}
             </div>
             <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
@@ -929,6 +937,7 @@
               <button type="button" class="crop-toggle" style="color:var(--muted);" onclick="openPreviewModal('${esc(it.full_photo_url)}','${esc((it.student_label || it.submission_id) + ' · 整页原图')}')" title="查看整页原图">整页↗</button>
             </div>
           </div>
+          ${note || evidence ? `<div class="muted">${esc([note, evidence].filter(Boolean).join(" · "))}</div>` : ""}
           ${it.teacher_note ? `<div class="muted">${esc(it.teacher_note)}</div>` : ""}
           <img class="review-img" data-src="${esc(it.highlight_url)}" alt="正在准备审核图片" onclick="openPreviewModal('${esc(it.full_photo_url)}','${esc((it.student_label || it.submission_id) + ' · 整页原图')}')" title="点击弹出整页原图（点空白处关闭）" />
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
@@ -989,8 +998,8 @@
           for (const [v, delta] of [[old, -1], [verdict, 1]]) {
             if (v === "correct") continue;
             m["total_" + v + "_fields"] += delta;
-            counts[id] = (counts[id] || 0) + delta;
           }
+          if (!item.teacher_verdict && item.review_required !== false) counts[id] = Math.max(0, (counts[id] || 0) - 1);
           item.teacher_verdict = item.effective_verdict = verdict;
           item.teacher_note = note;
           for (const k of ["highlight_url", "question_highlight_url"]) {
@@ -1027,8 +1036,9 @@
         }
       });
       if (!$("exception-groups").children.length) $("exception-groups").innerHTML = emptyReview;
-      m.clean_submissions = m.total_submissions - Object.values(counts).filter(n => n > 0).length;
-      const n = m.total_incorrect_fields + m.total_uncertain_fields;
+      m.submissions_needing_review = Object.values(counts).filter(n => n > 0).length;
+      const n = Object.values(counts).reduce((sum, value) => sum + value, 0);
+      m.review_fields = n;
       m.estimated_class_40_review_minutes = Number((n * 40 * 4 / 60 / (m.total_submissions || 1)).toFixed(2));
       renderBurdenMetrics();
       scheduleImages();
@@ -1084,6 +1094,7 @@
           ({submission_id, field_id, verdict})), "确认当前判定");
 
     $("only-unreviewed").onchange = renderExceptionGroups;
+    $("include-machine").onchange = renderExceptionGroups;
 
     /* ================= Tab 2: Workbook-style Answer Key Editor ================= */
     let selectedAkWorkbook = "";
@@ -2040,6 +2051,8 @@
         return;
       }
       const statusBadge = st => {
+        if (st === "ungraded") return "无客观题";
+        if (st === "partial") return "客观题全对";
         if (st === "clean") return `<span style="padding:2px 8px;border-radius:99px;background:rgba(74,222,128,0.16);color:#4ade80;font-weight:700;font-size:12px;">全对</span>`;
         if (st === "incorrect") return `<span style="padding:2px 8px;border-radius:99px;background:rgba(251,113,133,0.18);color:#fda4af;font-weight:700;font-size:12px;">有错</span>`;
         if (st === "uncertain") return `<span style="padding:2px 8px;border-radius:99px;background:rgba(251,191,36,0.18);color:#fcd34d;font-weight:700;font-size:12px;">待定</span>`;
@@ -2073,7 +2086,7 @@
               return `
                 <tr>
                   <td><strong>${esc(r.student_label)}</strong>${dupBadge}</td>
-                  <td>${statusBadge(r.status)}</td>
+                  <td>${statusBadge(r.status)}${r.scope === "objective" && ["incorrect","uncertain"].includes(r.status) ? " · 客观题" : ""}</td>
                   <td>${accPct == null ? `<span style="color:#64748b;">—</span>` : `
                     <div style="display:flex;align-items:center;gap:6px;">
                       <div class="bar-track" style="flex:1;height:8px;"><div style="height:100%;width:${accPct}%;background:${barColor};border-radius:99px;"></div></div>
@@ -2216,7 +2229,7 @@
       }
 
       const m = s.teacher_burden_metrics;
-      const cleanPct = m.total_submissions ? Math.round(m.clean_submissions / m.total_submissions * 100) : 0;
+      const reviewPct = m.total_submissions ? Math.round(m.submissions_needing_review / m.total_submissions * 100) : 0;
 
       $("dash-title").textContent = activePage != null
         ? `${curClass.name} · 第 ${activePage} 页批改统计与报告`
@@ -2232,7 +2245,7 @@
       }
       $("summary-metrics").innerHTML = `
         <div class="dash-kpi"><div><div class="k-lbl">已批作业份数</div><div class="k-val">${m.total_submissions}</div></div></div>
-        <div class="dash-kpi"><div><div class="k-lbl">全对免看率（${m.clean_submissions}/${m.total_submissions}）</div><div class="k-val green">${cleanPct}%</div></div>${renderDonutSvg(cleanPct)}</div>
+        <div class="dash-kpi"><div><div class="k-lbl">需人工核对（${m.submissions_needing_review}/${m.total_submissions}）${m.objective_submissions ? " · 含仅批客观题" : ""}</div><div class="k-val">${reviewPct}%</div></div>${renderDonutSvg(reviewPct)}</div>
         <div class="dash-kpi"><div><div class="k-lbl">总错题格 / 待定格</div><div class="k-val red">${m.total_incorrect_fields} <span style="font-size:15px;color:#fbbf24;">/ ${m.total_uncertain_fields}</span></div></div></div>
         <div class="dash-kpi"><div><div class="k-lbl">折算40人班审阅耗时</div><div class="k-val">${m.estimated_class_40_review_minutes} <span style="font-size:14px;color:#94a3b8;">分钟</span></div></div></div>
       `;
@@ -2331,7 +2344,7 @@
 
       // Student-dimension stats (Praise bar + focus students table)
       const stuList = s.student_stats || [];
-      const praise = stuList.filter(st => st.incorrect_fields === 0 && st.uncertain_fields === 0);
+      const praise = stuList.filter(st => st.pages_count && st.clean_pages === st.pages_count);
       $("student-praise-bar").innerHTML = praise.length
         ? `<span style="color:#4ade80;font-weight:700;font-size:13px;margin-right:8px;">★ 全对表扬榜（${praise.length}人）：</span>`
           + praise.map(st => `<span style="display:inline-block;padding:3px 9px;border-radius:99px;background:rgba(74,222,128,0.16);color:#86efac;font-size:12px;margin:2px 6px 2px 0;">${esc(st.student_label)}</span>`).join("")
@@ -2353,12 +2366,12 @@
                   <td>
                     <div style="display:flex;align-items:center;gap:8px;">
                       <div class="bar-track" style="flex:1;height:10px;"><div style="height:100%;width:${accPct}%;background:${barColor};border-radius:99px;"></div></div>
-                      <span style="min-width:38px;color:${barColor};font-weight:700;">${accPct}%</span>
+                      <span style="min-width:38px;color:${barColor};font-weight:700;">${st.accuracy == null ? "—" : accPct + "%"}</span>
                     </div>
                   </td>
                   <td><span style="color:${st.incorrect_fields ? "#fb7185" : "#4ade80"};font-weight:700;">${st.incorrect_fields}</span> / <span style="color:#fbbf24;">${st.uncertain_fields}</span></td>
                   <td>${(st.weak_knowledge || []).map(k => `<span class="tag-kp">${esc(k)}</span>`).join("") || "<span style='color:#64748b;'>无</span>"}</td>
-                  <td style="font-size:12px;color:#cbd5e1;">${esc((st.wrong_questions || []).join("；")) || "全部正确"}</td>
+                  <td style="font-size:12px;color:#cbd5e1;">${esc((st.wrong_questions || []).join("；")) || "—"}</td>
                 </tr>
               `;
             }).join("")}

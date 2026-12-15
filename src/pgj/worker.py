@@ -236,11 +236,13 @@ class GradingWorker:
         *,
         poll_interval_seconds: float = 2.0,
         on_graded: Callable[[str, str], None] | None = None,
+        objective_readers: Any = None,
     ) -> None:
         self.store = store
         self.vlm_factory = vlm_factory
         self.poll_interval_seconds = poll_interval_seconds
         self.on_graded = on_graded
+        self.objective_readers = objective_readers
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -415,14 +417,17 @@ class GradingWorker:
         )
         self.store.upsert_capture_page(**capture_page, status="processing")
         try:
-            run = grade_submission(
-                client,
-                submission_id=page_id,
-                image_path=img_path,
-                answer_key=ak,
-                enable_local_reread=False,
-                enable_blank_reread=True,
-            )
+            if self.objective_readers is not None:
+                from .objective_service import grade_objective_submission
+
+                run = grade_objective_submission(
+                    self.objective_readers, submission_id=page_id, image_path=img_path, answer_key=ak,
+                )
+            else:
+                run = grade_submission(
+                    client, submission_id=page_id, image_path=img_path, answer_key=ak,
+                    enable_local_reread=False, enable_blank_reread=True,
+                )
             self.store.save_submission(
                 submission_id=page_id, teacher_id=teacher_id, class_id=class_id, student_id=student_id, run=run,
             )

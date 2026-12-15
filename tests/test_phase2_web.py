@@ -125,6 +125,45 @@ class Phase2WebTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/capture-device/cleanup", headers=headers).json(), [])
         self.assertEqual(self.client.get("/api/capture-device/ota", headers=headers).status_code, 200)
 
+    def test_objective_review_queue_is_independent_of_error_report(self) -> None:
+        sha, _ = self.store.store_photo_bytes(_make_jpeg_bytes(500, 700))
+        run = {
+            "submission_id": "obj", "page": 8, "workbook_id": "WB-G2A-2025",
+            "scope": "objective", "excluded_fields": ["drawing"],
+            "frozen_inputs": {"photo_sha256": sha}, "totals": {},
+            "display_questions": [{"question_id": "q1", "title": "填表", "fields": [
+                {"field_id": "a", "prompt_label": "米"}, {"field_id": "b", "prompt_label": "厘米"},
+            ]}],
+            "records": {
+                "a": {"source": "objective", "status": "written", "literal": "7", "verdict": "incorrect",
+                      "review_required": False, "reason": "mismatch", "readings": [{"literal": "7"}]},
+                "b": {"source": "objective", "status": "blank", "literal": "", "verdict": "uncertain",
+                      "review_required": True, "reason": "required_blank",
+                      "evidence_box": [0.1, 0.4, 0.9, 0.68], "evidence_kind": "table"},
+            },
+        }
+        self.store.save_submission(submission_id="obj", teacher_id="t1", class_id="c205", student_id="s01", run=run)
+        self.client.post("/api/auth/login", json={"username": "teacher1", "password": "pw1"})
+        review = self.client.get("/api/review/exceptions").json()
+        self.assertEqual(review["exception_counts"], {"obj": 1})
+        fields = {item["field_id"]: item for group in review["groups"] for item in group["items"]}
+        self.assertFalse(fields["a"]["review_required"])
+        self.assertIsNone(fields["a"]["teacher_verdict"])
+        self.assertTrue(fields["b"]["review_required"])
+        crop = self.client.get(fields["b"]["highlight_url"])
+        self.assertEqual(crop.status_code, 200)
+        self.assertLess(Image.open(io.BytesIO(crop.content)).height, 400)
+        summary = self.client.get("/api/classes/c205/summary?page=8").json()
+        self.assertEqual(summary["page_roster_rows"][0]["total_fields"], 2)
+        self.assertEqual(summary["page_roster_rows"][0]["incorrect_fields"], 1)
+        for fid in ("a", "b"):
+            r = self.client.post(f"/api/submissions/obj/fields/{fid}/override", json={"verdict": "correct"})
+            self.assertEqual(r.status_code, 200)
+        summary = self.client.get("/api/classes/c205/summary?page=8").json()
+        self.assertEqual(summary["page_roster_rows"][0]["status"], "partial")
+        self.assertEqual(summary["teacher_burden_metrics"]["clean_submissions"], 0)
+        self.assertEqual(summary["teacher_burden_metrics"]["review_fields"], 0)
+
     def test_teacher_review_highlight_override_and_isolation(self) -> None:
         # Seed answer key & submission for teacher1
         ak = {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import tempfile
 import unittest
@@ -35,6 +36,20 @@ def _fake_vlm_resp(parsed_json: dict) -> SimpleNamespace:
 
 
 class ReviewImageCacheTests(unittest.TestCase):
+    def test_objective_coordinates_follow_exif_without_reusing_legacy_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            photo = directory / "scan.jpg"
+            exif = Image.Exif()
+            exif[274] = 6
+            Image.new("RGB", (600, 300), "white").save(photo, exif=exif)
+            cache = ReviewImageCache(directory / "jpeg")
+            boxes = {"question_box": [0, 0, 1000, 1000], "focus_boxes": {}}
+            for oriented, expected in ((False, (600, 300)), (True, (300, 600))):
+                crop = cache.render(photo, {**boxes, "exif_transposed": oriented}, {}, None, "question")
+                with Image.open(io.BytesIO(crop)) as im:
+                    self.assertEqual(im.size, expected)
+
     def test_cache_only_miss_never_starts_a_locator(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
@@ -110,6 +125,12 @@ class TestVisualAuditCropMatching(unittest.TestCase):
         self.assertFalse(_crop_read_matches("2025", "1994308"))
         self.assertFalse(_crop_read_matches("81", "42"))
         self.assertFalse(_crop_read_matches("9", "5"))
+
+    def test_numbers_cannot_use_neighboring_digits_for_validation(self):
+        self.assertTrue(_crop_read_matches("（ ２ ）米", "2"))
+        self.assertTrue(_crop_read_matches("(35)厘米", "35"))
+        for value in ("(2)米(35)厘米", "135", "3.5", "-35", "035", "(3)(5)", "3 5"):
+            self.assertFalse(_crop_read_matches(value, "35"), value)
 
     def test_null_crop_read_behavior(self) -> None:
         # Short 1-2 char marks (×/√/single digits) keep the verification-approved box on null.

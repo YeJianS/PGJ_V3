@@ -24,7 +24,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 from .canonical import normalize_text
 from .drafter import _prepare_blank_image_bytes
@@ -125,6 +125,15 @@ def _crop_read_matches(observed: Any, expected: str) -> bool:
         # Short 1-2 char marks (e.g. ×, √, single digits) often read as null out of context;
         # keep the already verification-approved box. Longer answers with empty crop are rejected.
         return len(exp) <= 2
+    # A short numerical answer must be one intact token. A printed unit is fine,
+    # but a neighboring answer, a sign, a decimal point or an extra digit is not.
+    number = unicodedata.normalize("NFKC", expected).strip()
+    if re.fullmatch(r"[0-9]{1,3}", number):
+        crop = unicodedata.normalize("NFKC", observed).strip()
+        return bool(re.fullmatch(
+            rf"[\(\[【]?\s*{number}\s*[\)\]】]?\s*(?:厘米|毫米|千米|米|分米|cm|mm|dm|km|m|元|角|分|个)?",
+            crop, re.IGNORECASE,
+        ))
     obs = _literal_signature(observed)
     if obs == exp:
         return True
@@ -374,6 +383,9 @@ class ReviewImageCache:
         colors = {k: states.get(k, "incorrect") for k in focus}
         # Include only the colors actually drawn. Editing a sibling must not invalidate this crop.
         inputs = ["jpeg-v1", mode if focus else "question", question, focus, colors]
+        orient = bool(boxes.get("exif_transposed"))
+        if orient:
+            inputs.append("exif-transposed")
         digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
         path = self.directory / photo.stem / (digest + ".jpg")
         with self.locks[int(digest[:2], 16) % len(self.locks)]:
@@ -385,6 +397,7 @@ class ReviewImageCache:
                 pass
             data = render_highlighted_question_crop(
                 photo, question_box=question, focus_boxes=focus, field_states=colors, mode=mode,
+                exif_transposed=orient,
             )
             temporary = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
             try:
@@ -456,6 +469,7 @@ def render_highlighted_question_crop(
     default_state: str = "incorrect",
     pad_ratio: float = 0.035,
     mode: str = "focus",
+    exif_transposed: bool = False,
 ) -> bytes:
     """Render a JPEG crop with state-colored highlight boxes (no internal IDs).
 
@@ -471,7 +485,8 @@ def render_highlighted_question_crop(
     eff_pad = 0.0 if use_focus_crop else pad_ratio
 
     with Image.open(image_path) as img:
-        base = img.convert("RGBA")
+        # Objective detection works on upright pixels. Legacy locator coordinates use the stored raster.
+        base = (ImageOps.exif_transpose(img) if exif_transposed else img).convert("RGBA")
         w, h = base.size
 
         if crop_box is not None:
