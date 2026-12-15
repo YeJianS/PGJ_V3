@@ -379,14 +379,20 @@ class Phase2WebTests(unittest.TestCase):
             )
             with patch("pgj.web.ScanBoxCache.get", return_value={}) as lookup:
                 res = self.client.get(f"/api/submissions/{sid}/highlight/q?field_id=f")
-                self.assertEqual(res.headers["X-Review-Scope"], "context" if sid == "fit" else "page")
+                self.assertEqual(res.headers["X-Review-Scope"], "nearby" if sid == "fit" else "page")
                 if sid == "fit":
                     self.assertLess(Image.open(io.BytesIO(res.content)).height, 300)
+                    # An anchor alone, without a matching local band, is context only.
+                    with patch("pgj.review_context.scan_slots", return_value={}):
+                        context = self.client.get(f"/api/submissions/{sid}/highlight/q?field_id=f")
+                        self.assertEqual(context.headers["X-Review-Scope"], "context")
                     self.assertTrue(all(call.kwargs["cache_only"] for call in lookup.call_args_list))
 
-    def test_student_full_page_shows_all_slots_without_paid_requests(self):
+    def test_student_full_page_and_teacher_crops_share_slots(self):
         from pgj.service import _sha256_json
+        from pgj.visual_audit import render_highlighted_question_crop, scan_region
         from PIL import ImageDraw
+        import numpy as np
         import random
 
         rng = random.Random(3)
@@ -426,7 +432,11 @@ class Phase2WebTests(unittest.TestCase):
         )
         headers = {"Authorization": f"Bearer {self.device_token}"}
         url = "/api/capture-device/scans/all"
-        with patch("pgj.web.ScanBoxCache.get", return_value={"question_box": [20, 30, 960, 900]}) as lookup:
+        # Legacy context includes both rows and an incorrect answer box on another row.
+        legacy = {"question_box": [20, 30, 960, 900], "focus_boxes": {"a": [400, 500, 520, 600]}}
+        with patch("pgj.web.ScanBoxCache.get", return_value=legacy) as lookup, patch(
+            "pgj.visual_audit.render_highlighted_question_crop", wraps=render_highlighted_question_crop
+        ) as render:
             data = self.client.get(url, headers=headers).json()
             self.assertEqual(data["unlocated"], [])
             self.assertNotIn("private", str(data))
@@ -439,9 +449,36 @@ class Phase2WebTests(unittest.TestCase):
                 self.assertLess(box["height"], .05)
             self.assertEqual(self.client.get(url + "/photo", headers=headers).content,
                              self.store.photo_path(photo_sha).read_bytes())
+
+            def crop(fid, index, state, mode="focus"):
+                params = {"field_id": fid, "mode": mode}
+                if fid == "a":
+                    params["state"] = "incorrect"
+                res = self.client.get("/api/submissions/all/highlight/one", params=params)
+                self.assertEqual(res.status_code, 200)
+                args = render.call_args.kwargs
+                self.assertEqual(args["field_states"], {fid: state})
+                self.assertEqual(list(args["focus_boxes"]), [fid])
+                self.assertEqual(scan_region(args["focus_boxes"][fid], "field"), data["marks"][index]["region"])
+                image = Image.open(io.BytesIO(res.content))
+                if mode == "focus":
+                    self.assertEqual(res.headers["X-Review-Scope"], "field")
+                    self.assertLess(image.height, 400)
+                return np.asarray(image, dtype=int).transpose(2, 0, 1)
+
+            red, green, blue = crop("a", 0, "incorrect")
+            self.assertGreater(((red > green + 90) & (red > blue + 90)).sum(), 100)
+            crop("b", 1, "uncertain")
             self.client.post("/api/submissions/all/fields/a/override", json={"verdict": "correct"})
             self.assertEqual(self.client.get(url, headers=headers).json()["marks"], data["marks"][1:])
+            red, green, blue = crop("a", 0, "correct")  # Old URL must reflect the stored override.
+            self.assertGreater(((green > red + 70) & (green > blue + 30)).sum(), 100)
             self.assertTrue(all(call.kwargs["cache_only"] for call in lookup.call_args_list))
+            crop("a", 0, "correct", "question")
+            self.assertEqual(render.call_args.kwargs["question_box"], legacy["question_box"])
+            legacy["question_box"] = [200, 430, 900, 800]
+            crop("a", 0, "correct", "question")
+            self.assertIsNone(render.call_args.kwargs["question_box"])
 
     def test_review_warmup_and_restart_reuse_geometry_without_billing(self) -> None:
         sha, _ = self.store.store_photo_bytes(_make_jpeg_bytes())

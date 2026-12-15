@@ -69,6 +69,20 @@ class ReviewImageCacheTests(unittest.TestCase):
                 with Image.open(io.BytesIO(crop)) as im:
                     self.assertEqual(im.size, expected)
 
+    def test_approximate_box_is_dashed_and_cached_separately(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            photo = Path(tmp) / "scan.jpg"
+            Image.new("RGB", (1000, 1000), "white").save(photo)
+            cache = ReviewImageCache(Path(tmp) / "jpeg")
+            boxes = {"focus_boxes": {"a": [400, 450, 600, 550]}}
+            for nearby in (False, True):
+                data = cache.render(photo, {**boxes, "nearby": nearby}, {"a": "incorrect"}, "a", "question")
+                with Image.open(io.BytesIO(data)) as im:
+                    # The shared 6/1000 padding moves the top edge to y=444.
+                    edge = [im.getpixel((x, 445))[1] < 140 for x in range(400, 600)]
+                    self.assertTrue(any(edge))
+                    self.assertEqual(all(edge), not nearby)
+
     def test_cache_only_miss_never_starts_a_locator(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)

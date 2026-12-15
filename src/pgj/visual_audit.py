@@ -382,7 +382,8 @@ class ReviewImageCache:
             return photo.read_bytes()
         colors = {k: states.get(k, "incorrect") for k in focus}
         # Include only the colors actually drawn. Editing a sibling must not invalidate this crop.
-        inputs = ["jpeg-v1", mode if focus else "question", question, focus, colors]
+        nearby = bool(boxes.get("nearby"))
+        inputs = ["jpeg-v2", mode if focus else "question", question, focus, colors, nearby]
         orient = bool(boxes.get("exif_transposed"))
         if orient:
             inputs.append("exif-transposed")
@@ -397,7 +398,7 @@ class ReviewImageCache:
                 pass
             data = render_highlighted_question_crop(
                 photo, question_box=question, focus_boxes=focus, field_states=colors, mode=mode,
-                exif_transposed=orient,
+                exif_transposed=orient, nearby=nearby,
             )
             temporary = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
             try:
@@ -415,11 +416,15 @@ class ReviewImageCache:
             return data
 
 
-def scan_region(box: list[int], scope: str) -> dict[str, Any]:
+def _padded_bounds(box: list[int]) -> tuple[int, int, int, int]:
     x0, y0, x1, y1 = box
-    left, top = max(0, x0 - 6), max(0, y0 - 6)
-    return {"x": left / 1000, "y": top / 1000, "width": (min(1000, x1 + 6) - left) / 1000,
-            "height": (min(1000, y1 + 6) - top) / 1000, "scope": scope}
+    return max(0, x0 - 6), max(0, y0 - 6), min(1000, x1 + 6), min(1000, y1 + 6)
+
+
+def scan_region(box: list[int], scope: str) -> dict[str, Any]:
+    left, top, right, bottom = _padded_bounds(box)
+    return {"x": left / 1000, "y": top / 1000, "width": (right - left) / 1000,
+            "height": (bottom - top) / 1000, "scope": scope}
 
 
 def _build_focus_crop_box(
@@ -470,6 +475,7 @@ def render_highlighted_question_crop(
     pad_ratio: float = 0.035,
     mode: str = "focus",
     exif_transposed: bool = False,
+    nearby: bool = False,
 ) -> bytes:
     """Render a JPEG crop with state-colored highlight boxes (no internal IDs).
 
@@ -510,15 +516,25 @@ def render_highlighted_question_crop(
         )
 
         for fid, fb in focus_boxes.items():
-            fx0 = max(2, int(fb[0] / 1000.0 * w) - px0 - 6)
-            fy0 = max(2, int(fb[1] / 1000.0 * h) - py0 - 6)
-            fx1 = min(cw - 2, int(fb[2] / 1000.0 * w) - px0 + 6)
-            fy1 = min(ch - 2, int(fb[3] / 1000.0 * h) - py0 + 6)
+            left, top, right, bottom = _padded_bounds(fb)
+            fx0 = max(2, round(left * w / 1000) - px0)
+            fy0 = max(2, round(top * h / 1000) - py0)
+            fx1 = min(cw - 2, round(right * w / 1000) - px0)
+            fy1 = min(ch - 2, round(bottom * h / 1000) - py0)
             if fx1 <= fx0 or fy1 <= fy0:
                 continue
             st = (field_states or {}).get(fid, default_state)
             fill_rgba, border_rgba = STATE_COLORS.get(st, STATE_COLORS["incorrect"])
-            draw.rectangle([fx0, fy0, fx1, fy1], fill=fill_rgba, outline=border_rgba, width=stroke)
+            if nearby:
+                dash = stroke * 3
+                for y in (fy0, fy1):
+                    for x in range(fx0, fx1, dash * 2):
+                        draw.line((x, y, min(x + dash, fx1), y), fill=border_rgba, width=stroke)
+                for x in (fx0, fx1):
+                    for y in range(fy0, fy1, dash * 2):
+                        draw.line((x, y, x, min(y + dash, fy1)), fill=border_rgba, width=stroke)
+            else:
+                draw.rectangle([fx0, fy0, fx1, fy1], fill=fill_rgba, outline=border_rgba, width=stroke)
 
         composed = Image.alpha_composite(cropped, overlay).convert("RGB")
         buf = io.BytesIO()

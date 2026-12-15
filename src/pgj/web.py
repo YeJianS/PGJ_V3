@@ -567,15 +567,39 @@ def create_app(
         states = student_verdicts(sub["run"], {k: v["teacher_verdict"] for k, v in sub["overrides"].items()})
         return {k: "uncertain" if v == "review" else v for k, v in states.items()}
 
+    def field_geometry(records: dict, fid: str, slots: dict, cached: dict) -> dict:
+        """Choose the same answer location for a teacher crop and a student's full page."""
+        evidence = evidence_boxes(records, [fid])
+        if fid in evidence.get("focus_boxes", {}):
+            return evidence
+        scope, box = slots.get(fid, (None, None))
+        # A printed opening takes priority over a legacy box spanning adjacent rows.
+        if scope != "field" and fid in (cached.get("focus_boxes") or {}):
+            return cached
+        if box:
+            return {"focus_boxes": {fid: box}, "exif_transposed": True, "nearby": scope == "nearby"}
+        return evidence
+
     def focus_geometry(sub: dict, photo: Path, question: dict, targets: list, fid: str,
-                       *, cache_only: bool = False) -> dict:
-        boxes = evidence_boxes(sub["run"]["records"], [fid])
+                       *, slots: dict, cache_only: bool = False, whole: bool = False) -> dict:
+        args = (photo, sub["id"], question["question_id"], question.get("title", ""), targets)
+        cached = scan_boxes.get(*args, wait=whole, cache_only=not whole)
+        boxes = field_geometry(sub["run"]["records"], fid, slots, cached)
+        if whole:
+            region = cached.get("question_box")
+            focus = (boxes.get("focus_boxes") or {}).get(fid)
+            if region and focus and boxes.get("exif_transposed"):
+                from PIL import Image
+
+                # A legacy question box is in raw pixels. Fall back to a marked page
+                # if rotated or if the old crop would hide the selected answer.
+                with Image.open(photo) as img:
+                    if (img.getexif().get(274, 1) == 1 and region[0] <= focus[0] and region[1] <= focus[1]
+                            and region[2] >= focus[2] and region[3] >= focus[3]):
+                        boxes = {**boxes, "question_box": region}
+            return boxes or cached
         if boxes:
             return boxes
-        args = (photo, sub["id"], question["question_id"], question.get("title", ""), targets)
-        cached = scan_boxes.get(*args, wait=False, cache_only=True)
-        if fid in (cached.get("focus_boxes") or {}):
-            return cached
         # A blank anchor is only an approximate neighborhood, never a verified answer.
         # Read existing anchors only. Do not invoke the paid blank-page locator.
         region = review_neighborhood(sub, photo, fid)
@@ -596,9 +620,8 @@ def create_app(
             photo = store.photo_path(sub["photo_sha256"])
             records = sub["run"]["records"]
             states = review_states(sub)
-            if any(state != "correct" for state in states.values()):
-                # Include automatic mistakes hidden from the default teacher queue.
-                student_slots(sub, photo)
+            # Include automatic mistakes hidden from the default teacher queue.
+            slots = aligned_slots(sub, photo) if any(s != "correct" for s in states.values()) else {}
             for question in scan_questions(sub):
                 if stopping.is_set() or not photo.is_file():
                     return
@@ -609,7 +632,8 @@ def create_app(
                 if not fields:
                     continue
                 for fid in fields:
-                    boxes = focus_geometry(sub, photo, question, targets, fid, cache_only=not allow_locator)
+                    boxes = focus_geometry(sub, photo, question, targets, fid, slots=slots,
+                                           cache_only=not allow_locator)
                     if boxes:
                         review_images.render(photo, boxes, states, fid, "focus")
         except Exception as exc:
@@ -644,7 +668,7 @@ def create_app(
         detail.update({key: summary[key] for key in ("summary", "incorrect_questions", "review_questions")})
         detail["source"] = "teacher_review" if rec["overrides"] else "machine"
         missing = {fid for fid, verdict in verdicts.items() if verdict != "correct"}
-        slots = student_slots(rec, photo) if missing else {}
+        slots = aligned_slots(rec, photo) if missing else {}
         for question in questions:
             fields = [f["field_id"] for f in question["fields"] if f["field_id"] in missing]
             if not fields:
@@ -653,19 +677,13 @@ def create_app(
             args = (photo, identifier, question["question_id"], question.get("title", ""), targets)
             cached = scan_boxes.get(*args, wait=False, cache_only=True)
             for fid in fields:
-                evidence = evidence_boxes(rec["run"]["records"], [fid])
-                scope, box = slots.get(fid, (None, None))
-                # Prefer the actual printed opening over a cached box spanning adjacent lines.
-                focus = evidence.get("focus_boxes", {}).get(fid)
-                if not focus and scope != "field":
-                    focus = cached.get("focus_boxes", {}).get(fid)
-                if focus:
-                    scope, box = "field", focus
+                boxes = field_geometry(rec["run"]["records"], fid, slots, cached) or cached
+                if not boxes:
+                    boxes = scan_boxes.get(*args, wait=False)
+                box = (boxes.get("focus_boxes") or {}).get(fid)
+                scope = "nearby" if boxes.get("nearby") else "field"
                 if not box:
-                    # Start the existing on-demand lookup only for unresolved fields.
-                    boxes = evidence or cached or scan_boxes.get(*args, wait=False)
-                    focus = boxes.get("focus_boxes", {}).get(fid)
-                    scope, box = ("field", focus) if focus else ("question", boxes.get("question_box"))
+                    scope, box = "question", boxes.get("question_box")
                 if not box:
                     continue
                 mark = {"region": scan_region(box, scope), "verdict": verdicts[fid],
@@ -1254,7 +1272,7 @@ def create_app(
         except ImportError:
             return None
 
-    def student_slots(sub: dict, photo: Path) -> dict:
+    def aligned_slots(sub: dict, photo: Path) -> dict:
         ref = review_reference(sub)
         if not ref:
             return {}
@@ -1752,8 +1770,9 @@ def create_app(
                 }
             ]
         boxes = {}
-        if field_id and mode != "question":
-            boxes = focus_geometry(sub, photo, question, targets, field_id)
+        if field_id:
+            boxes = focus_geometry(sub, photo, question, targets, field_id, slots=aligned_slots(sub, photo),
+                                   whole=mode == "question")
         elif targets:
             boxes = scan_boxes.get(photo, submission_id, question_id, question.get("title", ""), targets, wait=True)
         # Old links may carry a stale state. Always draw the teacher's stored decision.
@@ -1762,6 +1781,7 @@ def create_app(
         eff_mode = mode if mode in ("focus", "question") else ("focus" if field_id else "question")
         rendered = review_images.render(photo, boxes, field_states, field_id, eff_mode)
         scope = ("context" if boxes.get("context_only") else
+                 "nearby" if eff_mode == "focus" and boxes.get("nearby") else
                  "field" if eff_mode == "focus" and field_id in (boxes.get("focus_boxes") or {}) else
                  "question" if boxes.get("question_box") else "page")
         return Response(rendered, media_type="image/jpeg",
