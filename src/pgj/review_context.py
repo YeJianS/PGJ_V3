@@ -101,8 +101,8 @@ def _blank_slots(path: Path):
 
 
 def _local_box(ink, scan, matrix, slots, anchor):
-    # Work in the rectified blank's pixels. Search less than a line above/below
-    # the anchor so a repeated exercise cannot pull the box onto the next line.
+    # Match a band containing neighboring rows. At curled edges, the global
+    # projection can be off by half a line and adjacent prompts can be identical.
     ax, ay = round(anchor[0]), round(anchor[1] * 1.5)
     nearby = [(l, t, r, b) for l, t, r, b in slots
               if l <= ax <= r and abs((t + b) / 2 - ay) <= min(24, b - t)]
@@ -115,11 +115,11 @@ def _local_box(ink, scan, matrix, slots, anchor):
         x, y = ax, ay
         dx, dy = 72, 28
         scope = "nearby"
-    left, top = max(0, x - 150), max(0, y - 34)
-    right, bottom = min(1000, x + 150), min(1500, y + 34)
+    left, top = max(0, x - 150), max(48, y - 94)
+    right, bottom = min(1000, x + 150), min(1452, y + 94)
     patch = cv.GaussianBlur(ink[top:bottom, left:right], (7, 7), 1.5)
-    sx, sy = max(0, left - 24), max(0, top - 20)
-    window = scan[sy:bottom + 20, sx:right + 24]
+    sx, sy = max(0, left - 36), top - 48
+    window = scan[sy:bottom + 48, sx:right + 36]
     window = cv.GaussianBlur(window, (7, 7), 1.5)
     # Ignore handwriting in the expected opening. Align by its printed surroundings.
     mask = np.full_like(patch, 255)
@@ -130,7 +130,7 @@ def _local_box(ink, scan, matrix, slots, anchor):
     scores = cv.matchTemplate(window, patch, cv.TM_CCORR_NORMED, mask=mask)
     scores[~np.isfinite(scores)] = 0
     _, score, _, (mx, my) = cv.minMaxLoc(scores)
-    if score < 0.42:
+    if score < 0.42 or my in (0, scores.shape[0] - 1):
         return None
     x += sx + mx - left
     y += sy + my - top

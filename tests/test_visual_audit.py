@@ -36,6 +36,25 @@ def _fake_vlm_resp(parsed_json: dict) -> SimpleNamespace:
 
 
 class ReviewImageCacheTests(unittest.TestCase):
+    def test_repeated_rows_with_projection_offset_use_neighboring_print(self):
+        import cv2 as cv
+        import numpy as np
+        from pgj.review_context import _local_box
+
+        ink = np.zeros((1500, 1000), np.uint8)
+        slots = []
+        for i, y in enumerate((1320, 1380), 1):
+            cv.putText(ink, str(i), (130, y + 25), cv.FONT_HERSHEY_SIMPLEX, 1, 180, 2)
+            cv.putText(ink, "answer", (300, y + 25), cv.FONT_HERSHEY_SIMPLEX, 1, 180, 2)
+            cv.rectangle(ink, (200, y), (280, y + 30), 180, 2)
+            slots.append((200, y, 280, y + 30))
+        # The second row projects closer to the first than to its own answer.
+        scan = np.roll(ink, 34, axis=0)
+        scope, box = _local_box(ink, scan, np.eye(3), slots, (240, 930))
+        self.assertEqual(scope, "field")
+        self.assertAlmostEqual((box[1] + box[3]) / 2, (1395 + 34) / 1.5, delta=2)
+        self.assertIsNone(_local_box(ink, np.zeros_like(scan), np.eye(3), slots, (240, 930)))
+
     def test_objective_coordinates_follow_exif_without_reusing_legacy_image(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
