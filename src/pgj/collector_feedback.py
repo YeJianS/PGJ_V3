@@ -44,7 +44,16 @@ def question_numbers(questions: list[dict[str, Any]], verdicts: dict[str, str]) 
     return numbers
 
 
-def grade_summary(verdicts: dict[str, str], numbers: dict[str, str], *, objective_only: bool = False) -> dict[str, Any]:
+def omitted_labels(run: dict) -> list[str]:
+    excluded = set(run.get("excluded_fields") or [])
+    labels = {f["field_id"]: f"第{n}题 " + (f.get("prompt_label") or f"第{i}空")
+              for n, q in enumerate(run.get("display_questions") or [], 1)
+              for i, f in enumerate(q["fields"], 1) if f["field_id"] in excluded}
+    return [labels.get(fid, fid) for fid in run.get("excluded_fields") or []]
+
+
+def grade_summary(verdicts: dict[str, str], numbers: dict[str, str], *, objective_only: bool = False,
+                  omitted: list[str] | None = None) -> dict[str, Any]:
     wrong = list(dict.fromkeys(n for fid, n in numbers.items() if n and verdicts.get(fid) == "incorrect"))
     review = list(dict.fromkeys(n for fid, n in numbers.items() if n and verdicts.get(fid) == "review"))
     unknown_wrong = any(not numbers[fid] and v == "incorrect" for fid, v in verdicts.items())
@@ -67,6 +76,10 @@ def grade_summary(verdicts: dict[str, str], numbers: dict[str, str], *, objectiv
             return {"grade": "未评", "state": "ungraded", "summary": "本页没有可判的客观题",
                     "incorrect_questions": [], "review_questions": []}
         parts.insert(0, "仅批客观题" if parts else "仅批客观题，均判对")
+    if omitted:
+        if grade == "全对":
+            grade = "已批全对"
+        parts.append("未批：" + "、".join(omitted))
     return {
         "grade": grade,
         "state": "review" if pending else "graded",

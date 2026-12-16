@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 from .canonical import matches_with_pinyin
 from .collector_feedback import display_questions
 from .grader import grade_deterministic
+from .length_sum import SUM_VERSION, grade_length, sum_prompt
 from .objective import (
     OBJECTIVE_SYSTEM,
     OBJECTIVE_VERSION,
@@ -41,7 +42,7 @@ from .service import GRADING_RUN_SCHEMA, _sha256_json
 from .time_utils import beijing_now_iso
 from .vlm import VLMClient
 
-POLICY_VERSION = "objective-consensus-v4"
+POLICY_VERSION = "objective-consensus-v5"
 
 
 @dataclass(frozen=True)
@@ -97,7 +98,7 @@ def _read(
         "model": reader.model,
         "view": view.kind,
         "field_ids": ids,
-        "prompt_version": OBJECTIVE_VERSION,
+        "prompt_version": SUM_VERSION if view.kind == "sum" else OBJECTIVE_VERSION,
         "image_sha256": hashlib.sha256(view.image).hexdigest(),
         "prompt_sha256": _sha256_json([OBJECTIVE_SYSTEM, view.prompt]),
     }
@@ -277,7 +278,15 @@ def _grade_fields(
             if row.view in votes:
                 votes[row.view].append(row.value)
         _equivalent_spellings(votes, rule)
-        if rule.get("fixed_equation"):
+        if rule.get("length_terms"):
+            sum_votes = [r.value for r in rows if r.view == "sum"]
+            value = _winner(sum_votes)
+            if len(sum_votes) != 3 or any(v is not None and v != value for v in sum_votes):
+                value = None
+            method = "sum_consensus" if value is not None else "equation_conflict"
+            if value is None and sum_votes.count("") >= 2:
+                method = "possible_blank"
+        elif rule.get("fixed_equation"):
             value = _winner(votes["page"])
             # Do not vote on individual parts of an equation. Only a proven shift
             # of unchanged complete rows can be reconciled below.
@@ -320,6 +329,11 @@ def _grade_fields(
             value, method = recovered[fid]
         if len({(r.model, r.view) for r in rows}) != len(rows):
             value, method = None, "duplicate_reader"
+        if (rule["kind"] == "integer"
+                and re.search(r"(?:边|底|腰|高)长", field.get("prompt_label") or "")
+                and len({v for v in votes["page"] if v is not None}) > 1
+                and method in ("page_consensus", "page_alignment")):
+            value, method = None, "dimension_conflict"
         reading = {
             "status": "unclear"
             if value is None
@@ -333,7 +347,8 @@ def _grade_fields(
             selected = rows[0].call
         basis = calls[selected] if selected is not None else {}
         # Apply exactly the approved integer/range/choice rule, after visual reconciliation.
-        judgment = grade_deterministic({"rules": [rule]}, {fid: reading})[0][fid]
+        judgment = (grade_length(rule, value) if rule.get("length_terms")
+                    else grade_deterministic({"rules": [rule]}, {fid: reading})[0][fid])
         verdict = judgment.verdict
         reason = judgment.reason
         if value is None:
@@ -342,7 +357,9 @@ def _grade_fields(
             reason = "required_blank"
         elif verdict == "incorrect":
             measured = re.search(r"实测|测量|实际量", field.get("prompt_label") or "")
-            if measured:
+            if rule.get("length_terms") and sum_votes.count(value) != 3:
+                verdict, reason = "uncertain", "equation_conflict"
+            elif measured:
                 verdict, reason = "uncertain", "measurement_policy"
             elif votes["table"] and any(
                 v not in (None, value) for v in votes["page"] + votes["table"]
@@ -361,7 +378,7 @@ def _grade_fields(
         records[fid] = {
             "field_id": fid,
             "rule_id": rule["rule_id"],
-            "kind": rule["kind"],
+            "kind": judgment.kind,
             **reading,
             "canonical_value": judgment.canonical_value,
             "verdict": verdict,
@@ -406,12 +423,16 @@ def replay_objective_records(run: dict, answer_key: dict) -> dict:
     ):
         raise ValueError("需要同一份客观题试批记录和当次答案表")
     key = objective_key(answer_key)
+    # Old captures have no readings for newly supported solution areas.
+    for rule in key["rules"]:
+        if rule.get("length_terms") and rule["field_ids"][0] in run.get("excluded_fields", []):
+            rule["kind"] = "skip"
     ids = set(objective_ids(key))
     calls = run["calls"]["objective"]
     if set(run["records"]) != ids or any(
         not ids.issuperset(c["field_ids"])
         or (
-            c["view"] in ("page", "equation", "check", "layout")
+            c["view"] in ("page", "equation", "sum", "check", "layout")
             and c["image_sha256"] != frozen["photo_sha256"]
         )
         for c in calls
@@ -434,8 +455,9 @@ def grade_objective_submission(
 ) -> dict[str, Any]:
     key = objective_key(answer_key)
     equation_text, equations = equation_prompt(key)
+    sum_text, sums = sum_prompt(key)
     all_ids = objective_ids(key)
-    ids = [fid for fid in all_ids if fid not in equations]
+    ids = [fid for fid in all_ids if fid not in equations and fid not in sums]
     photo = image_path.read_bytes()
     excluded = [
         f["field_id"]
@@ -471,6 +493,8 @@ def grade_objective_submission(
                         prior["superseded"] = True
                         calls.append(_read(readers.third, view, fields, thinking=True))
 
+            if sums:
+                collect(readers.clients, Evidence("sum", photo, sum_text, {fid: [] for fid in sums}))
             if equations:
                 collect(
                     readers.clients,
@@ -558,7 +582,7 @@ def grade_objective_submission(
             "photo_sha256": hashlib.sha256(photo).hexdigest(),
             "answer_key_sha256": _sha256_json(answer_key),
             "model": [r.model for r in readers.clients],
-            "prompt_versions": {"objective": OBJECTIVE_VERSION},
+            "prompt_versions": {"objective": OBJECTIVE_VERSION, **({"sum": SUM_VERSION} if sums else {})},
             **(
                 {"digit_ocr": [readers.digit_ocr.model, OCR_VERSION]}
                 if readers.digit_ocr

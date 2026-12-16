@@ -12,7 +12,8 @@ from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw
 
-from pgj.collector_feedback import grade_summary
+from pgj.collector_feedback import grade_summary, omitted_labels
+from pgj.length_sum import grade_length, length_rule, normalize_sum, sum_prompt
 from pgj.objective import (
     equation_prompt,
     normalize_reading,
@@ -98,6 +99,29 @@ class Reader:
 
 
 class ProjectionTests(unittest.TestCase):
+    def test_ungraded_items_named_even_when_every_scored_answer_matches(self):
+        key = make_key({"kind": "integer"}, {"kind": "open_question", "label": "作图"})
+        labels = omitted_labels({"display_questions": key["questions"], "excluded_fields": ["a2"]})
+        result = grade_summary({"a1": "correct"}, {"a1": "1"}, objective_only=True, omitted=labels)
+        self.assertEqual(result["grade"], "已批全对")
+        self.assertIn("未批：第1题 作图", result["summary"])
+
+    def test_length_sum_requires_explicit_consistent_approved_examples(self):
+        field = {"prompt_label": "长方形周长"}
+        rule = {"kind": "open_question", "field_ids": ["s"], "rule_id": "r", "requires_solution": True}
+        for basis in ("", "【标准结果】周长是20厘米。", "【标准结果】周长是20厘米。【允许解法】7＋3＝10（厘米）",
+                      "【标准结果】周长是20厘米。【允许解法】7＋3＋7＋3＝20（厘米）、7＋3＝10（厘米）"):
+            self.assertIsNone(length_rule({**rule, "basis": basis}, field))
+        rule.update(basis="【标准结果】周长是20厘米。【允许解法】7＋3＋7＋3＝20（厘米）。", ordered_factors=True)
+        projected = length_rule(rule, field)
+        for verdict, samples in {
+            "correct": ["3＋3＋7＋7＝20（厘米）", "7cm×2+3cm×2=20cm", "3x2+7十7=20(Cm)"],
+            "incorrect": ["3+7+7+3=22cm", "3+7+7+3+3=23cm", "2×7+2×3=20cm", "7>3"],
+            "uncertain": ["", "20厘米", "7+7+3+3=20", "10×2=20cm", "7+7+3+3=2 0cm", "不清楚"],
+        }.items():
+            for text in samples:
+                self.assertEqual(grade_length(projected, normalize_sum(text)).verdict, verdict, text)
+
     def test_glm_reference_rates_and_cache(self):
         self.assertAlmostEqual(estimate_cost_cny("glm-ocr", 1000, 100), 0.00022)
         self.assertAlmostEqual(
@@ -216,6 +240,46 @@ class ProjectionTests(unittest.TestCase):
 
 @unittest.skipIf(Readers is None, "requires the optional capture dependencies")
 class ConsensusTests(unittest.TestCase):
+    def test_sums_have_their_own_answer_free_view_and_replay(self):
+        key = make_key({"kind": "integer", "label": "左边长", "expected": 6},
+                       {"kind": "open_question", "label": "三角形的总长", "requires_solution": True,
+                        "basis": "【标准结果】总长为18厘米。【允许解法】6＋6＋6＝18（厘米）。"})
+        before = copy.deepcopy(key)
+        text, ids = sum_prompt(objective_key(key))
+        self.assertEqual(ids, ["a2"])
+        self.assertNotIn("18", text)
+        self.assertNotIn("a2", page_prompt(objective_key(key)))
+        readers = Readers(*(Reader(m, [{"a2": "6+6+6=19cm"}, {"a1": n}])
+                            for m, n in zip("ABC", ["6", "6", "8"], strict=True)))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "page.jpg"
+            path.write_bytes(jpeg())
+            run = grade_objective_submission(readers, image_path=path, answer_key=key, submission_id="s")
+        self.assertEqual(key, before)
+        self.assertEqual(run["excluded_fields"], [])
+        self.assertEqual(run["records"]["a2"]["verdict"], "incorrect")
+        self.assertEqual(run["records"]["a1"]["reason"], "dimension_conflict")
+        self.assertEqual(replay_objective_records(run, key), run["records"])
+        legacy = copy.deepcopy(run)
+        legacy["excluded_fields"] = ["a2"]
+        del legacy["records"]["a2"]
+        legacy["calls"]["objective"] = legacy["calls"]["objective"][3:]
+        self.assertEqual(list(replay_objective_records(legacy, key)), ["a1"])
+
+    def test_no_automatic_pass_on_conflicting_or_missing_solution(self):
+        key = objective_key(make_key({"kind": "open_question", "label": "总长", "requires_solution": True,
+                                     "basis": "【标准结果】总长是9厘米。【允许解法】2＋3＋4＝9（厘米）。"}))
+        for values, reason in [
+            (["", "", "9"], "possible_blank"),
+            (["", "", ""], "required_blank"),
+            (["2+3+4=9cm", "2+3+4=9cm", "2+3+4=8cm"], "equation_conflict"),
+            (["2+3+4=8cm", "2+3+4=8cm", None], "equation_conflict"),
+        ]:
+            calls = self.calls("sum", "ABC", *[[s] for s in values])
+            rec = _grade_fields(key, calls, [])["a1"]
+            self.assertTrue(rec["review_required"])
+            self.assertEqual(rec["reason"], reason)
+
     @staticmethod
     def calls(view, models, *answers):
         calls = []

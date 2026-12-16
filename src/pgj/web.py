@@ -30,7 +30,7 @@ from .drafter import (
     materialize_question_figures,
     normalize_blank_image_bytes,
 )
-from .collector_feedback import grade_summary, question_numbers, student_verdicts
+from .collector_feedback import grade_summary, omitted_labels, question_numbers, student_verdicts
 from .service import _sha256_json, build_exception_list, needs_teacher, visible_field
 from .storage import PGJStore, UNASSIGNED_WORKBOOK_ID
 from .visual_audit import (
@@ -573,6 +573,8 @@ def create_app(
         if fid in evidence.get("focus_boxes", {}):
             return evidence
         scope, box = slots.get(fid, (None, None))
+        if scope == "question":
+            return {"question_box": box, "exif_transposed": True, "context_only": True}
         # A printed opening takes priority over a legacy box spanning adjacent rows.
         if scope != "field" and fid in (cached.get("focus_boxes") or {}):
             return cached
@@ -583,9 +585,13 @@ def create_app(
     def focus_geometry(sub: dict, photo: Path, question: dict, targets: list, fid: str,
                        *, slots: dict, cache_only: bool = False, whole: bool = False) -> dict:
         args = (photo, sub["id"], question["question_id"], question.get("title", ""), targets)
-        cached = scan_boxes.get(*args, wait=whole, cache_only=not whole)
+        cached = scan_boxes.get(*args, wait=False, cache_only=True)
         boxes = field_geometry(sub["run"]["records"], fid, slots, cached)
         if whole:
+            if boxes.get("context_only"):
+                return boxes
+            if not cached and not boxes:
+                cached = scan_boxes.get(*args, wait=True)
             region = cached.get("question_box")
             focus = (boxes.get("focus_boxes") or {}).get(fid)
             if region and focus and boxes.get("exif_transposed"):
@@ -664,7 +670,8 @@ def create_app(
         questions = scan_questions(rec)
         verdicts = student_verdicts(rec["run"], rec["overrides"])
         numbers = question_numbers(questions, verdicts)
-        summary = grade_summary(verdicts, numbers, objective_only=rec["run"].get("scope") == "objective")
+        summary = grade_summary(verdicts, numbers, objective_only=rec["run"].get("scope") == "objective",
+                                omitted=omitted_labels(rec["run"]))
         detail.update({key: summary[key] for key in ("summary", "incorrect_questions", "review_questions")})
         detail["source"] = "teacher_review" if rec["overrides"] else "machine"
         missing = {fid for fid, verdict in verdicts.items() if verdict != "correct"}
@@ -1134,6 +1141,7 @@ def create_app(
                         "uncertain_fields": unc_f,
                         "accuracy": round(ok_f / tot_f, 4) if tot_f else None,
                         "wrong_questions": w_qs[:4],
+                        "omitted": omitted_labels(sub["run"]),
                         "submission_id": sub["id"],
                         "photo_url": f"/api/submissions/{sub['id']}/photo",
                         "submission_count": len(stu_subs),
@@ -1248,7 +1256,7 @@ def create_app(
         cache_file = cache_dir / f"ak_anchors_{safe_wb}_p{page}_{str(blank_sha)[:12]}_{fids_sig}.json"
         return ak, str(blank_sha), p, all_fids, cache_file
 
-    def review_reference(sub: dict) -> tuple[Path, dict] | None:
+    def review_reference(sub: dict) -> tuple[Path, dict, bool] | None:
         frozen = sub["run"].get("frozen_inputs", {}).get("answer_key_sha256")
         if not frozen:
             return None
@@ -1256,8 +1264,9 @@ def create_app(
             key, _, blank, _, path = _slot_anchors_context(sub["workbook_id"], sub["page"])
             if not blank or not path or not path.is_file() or frozen != _sha256_json(key):
                 return None
-            anchors = json.loads(path.read_text(encoding="utf-8"))["anchors"]
-            return (blank, anchors) if isinstance(anchors, dict) else None
+            cache = json.loads(path.read_text(encoding="utf-8"))
+            anchors = cache["anchors"]
+            return (blank, anchors, cache.get("labeled") is True) if isinstance(anchors, dict) else None
         except (OSError, ValueError, KeyError, TypeError, HTTPException):
             return None
 
@@ -1276,16 +1285,20 @@ def create_app(
         ref = review_reference(sub)
         if not ref:
             return {}
-        blank, anchors = ref
+        blank, anchors, labeled = ref
         points = tuple((fid, *pt) for fid, pt in sorted(anchors.items())
                        if isinstance(pt, list) and len(pt) == 2
                        and all(type(x) in (float, int) and 0 < x < 1000 for x in pt))
         if not points:
             return {}
         try:
-            from .review_context import scan_slots
+            from .review_context import guard_diagram_slots, scan_slots
 
-            return scan_slots(blank, photo, points)
+            questions = scan_questions(sub)
+            lines = tuple(f["field_id"] for q in questions for f in q["fields"]
+                          if sub["run"]["records"].get(f["field_id"], {}).get("kind") == "open_question"
+                          and any(s in (f.get("prompt_label") or "") for s in ("总长", "周长")))
+            return guard_diagram_slots(questions, scan_slots(blank, photo, points, lines), labeled=labeled)
         except ImportError:
             return {}
 
@@ -1315,7 +1328,7 @@ def create_app(
             anchors, _ = locate_blank_page_slots(get_vlm(), p, ak)
             if anchors:
                 tmp = cache_file.with_suffix(".tmp")
-                tmp.write_text(json.dumps({"anchors": anchors}, ensure_ascii=False), encoding="utf-8")
+                tmp.write_text(json.dumps({"anchors": anchors, "labeled": True}, ensure_ascii=False), encoding="utf-8")
                 tmp.replace(cache_file)
             return {"anchors": anchors, "has_blank": True, "cached": False}
         except Exception as exc:
@@ -1337,9 +1350,11 @@ def create_app(
 
         valid_set = set(all_fids)
         merged: dict[str, list[int]] = {}
+        labeled = False
         if cache_file.is_file():
             try:
                 existing = json.loads(cache_file.read_text(encoding="utf-8"))
+                labeled = existing.get("labeled") is True
                 if isinstance(existing.get("anchors"), dict):
                     for k, v in existing["anchors"].items():
                         if k in valid_set and isinstance(v, (list, tuple)) and len(v) >= 2:
@@ -1362,7 +1377,7 @@ def create_app(
 
         tmp = cache_file.with_suffix(".tmp")
         tmp.write_text(
-            json.dumps({"anchors": merged, "manual_edited": True}, ensure_ascii=False),
+            json.dumps({"anchors": merged, "manual_edited": True, "labeled": labeled}, ensure_ascii=False),
             encoding="utf-8",
         )
         tmp.replace(cache_file)

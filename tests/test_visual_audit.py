@@ -19,6 +19,7 @@ from pgj.visual_audit import (
     _confirm_crop_contents,
     _crop_read_matches,
     _literal_signature,
+    locate_blank_page_slots,
     locate_question_and_exceptions,
     render_highlighted_question_crop,
 )
@@ -36,6 +37,44 @@ def _fake_vlm_resp(parsed_json: dict) -> SimpleNamespace:
 
 
 class ReviewImageCacheTests(unittest.TestCase):
+    def test_diagram_labels_and_untrusted_openings(self):
+        from pgj.review_context import guard_diagram_slots
+
+        fields = [{"field_id": f, "prompt_label": label, "display_template": "（{{slot}}）cm"}
+                  for f, label in (("a", "竖边长"), ("b", "斜边长"), ("c", "总长"))]
+        questions = [{"question_id": "x", "fields": fields}]
+        client = Mock()
+        client.call_json.return_value = _fake_vlm_resp({"anchors": {}})
+        with patch("pgj.visual_audit._prepare_blank_image_bytes", return_value=b""):
+            locate_blank_page_slots(client, Path("blank"), {"questions": questions})
+        prompt = client.call_json.call_args.kwargs["user_text"]
+        for label in ("竖边长", "斜边长"):
+            self.assertIn(label, prompt)
+        slots = {"a": ("field", [60, 200, 100, 230]), "b": ("nearby", [300, 180, 355, 210]),
+                 "c": ("line", [50, 350, 380, 410])}
+        guarded = guard_diagram_slots(questions, slots, labeled=False)
+        self.assertEqual({x[0] for x in guarded.values()}, {"question"})
+        guarded = guard_diagram_slots(questions, slots, labeled=True)
+        self.assertEqual(guarded["a"], slots["a"])
+        self.assertEqual(guarded["b"][0], "question")
+        self.assertEqual(guarded["c"][0], "nearby")
+
+    def test_solution_line_requires_matching_print(self):
+        import numpy as np
+        from pgj.review_context import _solution_line, _underlines
+        from PIL import ImageDraw
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "blank.png"
+            page = Image.new("L", (1000, 1500), "white")
+            ImageDraw.Draw(page).line((100, 600, 410, 600), fill=0, width=2)
+            page.save(path)
+            bars = _underlines(path)
+        scan = np.zeros((1500, 1000), np.uint8)
+        self.assertIsNone(_solution_line(bars, scan, np.eye(3), (255, 380)))
+        scan[610:612, 100:410] = 255
+        self.assertEqual(_solution_line(bars, scan, np.eye(3), (255, 380))[0], "line")
+        self.assertIsNone(_solution_line(bars * 2, scan, np.eye(3), (255, 380)))
+
     def test_repeated_rows_with_projection_offset_use_neighboring_print(self):
         import cv2 as cv
         import numpy as np

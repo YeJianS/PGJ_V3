@@ -2,12 +2,42 @@
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from pathlib import Path
 
 import cv2 as cv
 import numpy as np
 from PIL import Image, ImageOps
+
+
+def guard_diagram_slots(questions: list[dict], slots: dict, *, labeled: bool) -> dict:
+    """Do not frame a neighboring field's answer when a diagram has interchangeable openings."""
+    result = dict(slots)
+    for question in questions:
+        fields = question["fields"]
+        edges = [f["field_id"] for f in fields
+                 if re.search(r"(?:竖|斜|横|底|上|下|左|右)边", f.get("prompt_label") or "")]
+        if len(edges) < 2:
+            continue
+        boxes = [slots[f["field_id"]][1] for f in fields if f["field_id"] in slots]
+        if len(boxes) < len(fields):
+            # One of the original positions is missing. Keep the entire page available.
+            region = [0, 0, 1000, 1000]
+        else:
+            region = [max(0, min(b[0] for b in boxes) - 105), max(0, min(b[1] for b in boxes) - 105),
+                      min(1000, max(b[2] for b in boxes) + 105), min(1000, max(b[3] for b in boxes) + 65)]
+        for f in fields:
+            fid = f["field_id"]
+            if fid in edges and (not labeled or slots.get(fid, (None,))[0] != "field"):
+                result[fid] = ("question", region)
+            if re.search(r"总长|周长", f.get("prompt_label") or ""):
+                # A small point on a line says nothing about the width of the solution.
+                if labeled and slots.get(fid, (None,))[0] == "line":
+                    result[fid] = ("nearby", slots[fid][1])
+                else:
+                    result[fid] = ("question", region)
+    return result
 
 
 def _features(path: Path):
@@ -100,6 +130,38 @@ def _blank_slots(path: Path):
     return ink, slots
 
 
+@lru_cache(maxsize=6)
+def _underlines(blank: Path):
+    ink, _ = _blank_slots(blank)
+    mask = cv.threshold(ink, 24, 255, cv.THRESH_BINARY)[1]
+    bars = cv.morphologyEx(mask, cv.MORPH_OPEN, np.ones((1, 120), np.uint8))
+    return [(x, y, w) for x, y, w, h, _ in cv.connectedComponentsWithStats(bars)[2][1:].tolist()
+            if h <= 6 and w >= 160]
+
+
+def _solution_line(bars, scan, matrix, anchor):
+    """Confirm a unique printed baseline on this scan before outlining the answer area."""
+    ax, ay = anchor[0], anchor[1] * 1.5
+    matches = [(x, y, w) for x, y, w in bars if x + 20 < ax < x + w - 20 and 0 <= y - ay <= 65]
+    if len(matches) != 1:
+        return None
+    x, y, w = matches[0]
+    # Within the rectified band, allow a slight slope and local page curl.
+    start = max(0, y - 26)
+    band = scan[start:y + 27, x + 12:x + w - 12]
+    ink = cv.dilate(band, np.ones((7, 1), np.uint8))
+    support = (ink > 24).mean(axis=1)
+    if support.max() < .70:
+        return None
+    baseline = start + int(np.argmax(support))
+    points = np.float32([[[u, v / 1.5] for u in (x, x + w) for v in (baseline - 57, baseline + 9)]])
+    corners = cv.perspectiveTransform(points, matrix)[0]
+    box = np.rint([*corners.min(axis=0), *corners.max(axis=0)])
+    if (box < 0).any() or (box > 1000).any():
+        return None
+    return "line", box.astype(int).tolist()
+
+
 def _local_box(ink, scan, matrix, slots, anchor):
     # Match a band containing neighboring rows. At curled edges, the global
     # projection can be off by half a line and adjacent prompts can be identical.
@@ -142,15 +204,15 @@ def _local_box(ink, scan, matrix, slots, anchor):
 
 
 @lru_cache(maxsize=256)
-def scan_slots(blank: Path, photo: Path, anchors: tuple) -> dict:
+def scan_slots(blank: Path, photo: Path, anchors: tuple, line_ids: tuple = ()) -> dict:
     """Map printed slots to this scan, independently of grades and answer values."""
     try:
-        return _scan_slots(blank, photo, anchors)
+        return _scan_slots(blank, photo, anchors, line_ids)
     except (cv.error, OSError, ValueError):
         return {}
 
 
-def _scan_slots(blank: Path, photo: Path, anchors: tuple) -> dict:
+def _scan_slots(blank: Path, photo: Path, anchors: tuple, line_ids: tuple = ()) -> dict:
     match = _alignment(blank, photo)
     if match is None:
         return {}
@@ -161,7 +223,8 @@ def _scan_slots(blank: Path, photo: Path, anchors: tuple) -> dict:
     ink, slots = _blank_slots(blank)
     regions = {}
     for fid, x, y in anchors:
-        result = _local_box(ink, scan, matrix, slots, (x, y))
+        result = (_solution_line(_underlines(blank), scan, matrix, (x, y)) if fid in line_ids
+                  else _local_box(ink, scan, matrix, slots, (x, y)))
         if result:
             regions[fid] = result
     # Two different field IDs mapped to the same printed opening are ambiguous.

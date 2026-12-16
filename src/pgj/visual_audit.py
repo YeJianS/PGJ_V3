@@ -547,6 +547,7 @@ BLANK_SLOT_LOCATOR_SYSTEM = (
     "给定一张空白作业页扫描图和本页各题的空号列表，请找出每个空号对应的印刷作答位置（如括号 ( )、分数分子/分母空位、横线或大题空白作答区中心），"
     "返回整张图上的归一化中心点坐标 [x, y]（整数范围 0 到 1000，左上角为 [0, 0]，右下角为 [1000, 1000]）。\n"
     "注意：同一句话中有多个括号时，严格按从左到右、从上到下的阅读顺序依次对应各 field_id；分数先分子（上）后分母（下）。\n"
+    "图形周围的空按图形名称和边的位置对应，不按空号顺序猜测；不确定的空省略。\n"
     "仅输出合法 JSON：{\"anchors\": {\"q1_f1\": [x, y], \"q1_f2\": [x, y], ...}}。"
 )
 
@@ -583,8 +584,9 @@ def locate_blank_page_slots(
             if not fid:
                 continue
             valid_fids.append(fid)
-            tpl = (f.get("display_template") or f.get("prompt_label") or f.get("question_text") or "").strip()
-            lines.append(f"  - {fid}: {tpl[:80]}")
+            label = (f.get("prompt_label") or f.get("question_text") or "").strip()
+            tpl = (f.get("display_template") or "").strip()
+            lines.append(f"  - {fid}: {label[:100]} {tpl[:80]}".rstrip())
 
     if not valid_fids:
         return {}, {}

@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from .collector_feedback import grade_summary, question_numbers, student_verdicts
+from .collector_feedback import grade_summary, omitted_labels, question_numbers, student_verdicts
 from .time_utils import beijing_now_iso, iso_to_epoch_seconds, to_beijing_iso
 
 # Statuses that appear in the teacher's actionable "待处理照片" inbox badge
@@ -1075,7 +1075,7 @@ class PGJStore:
                     questions = legacy_questions[key]
                 verdicts = student_verdicts(run, overrides.get(sid, {}))
                 summary = grade_summary(verdicts, question_numbers(questions, verdicts),
-                                        objective_only=run.get("scope") == "objective")
+                                        objective_only=run.get("scope") == "objective", omitted=omitted_labels(run))
                 captured = iso_to_epoch_seconds(row["captured_at"])
                 latest = iso_to_epoch_seconds(row["last_capture"])
                 results[wb, page, student] = {

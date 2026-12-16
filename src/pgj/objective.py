@@ -7,6 +7,7 @@ import unicodedata
 from typing import Any
 
 from .answer_key import build_transcription_checklist
+from .length_sum import length_rule, normalize_sum
 
 OBJECTIVE_VERSION = "objective-page-v1"
 OBJECTIVE_SYSTEM = (
@@ -31,9 +32,11 @@ _DASHES = str.maketrans("—–－﹣‐‑", "------")
 _EQUATION = re.compile(r"[0-9]+[×÷+\-][0-9]+=[0-9]+")
 
 
-def _objective_rule(rule: dict, field: dict) -> dict:
+def _objective_rule(rule: dict, field: dict, *, approved: bool) -> dict:
     if rule["kind"] in ("integer", "choice"):
         return rule
+    if approved and (projected := length_rule(rule, field)):
+        return projected
     # Older drafts sometimes used a solution area for a single fixed identifier.
     # Only a separately stated literal is actionable. Never parse a worked solution.
     if (
@@ -77,7 +80,7 @@ def objective_key(answer_key: dict[str, Any]) -> dict[str, Any]:
     rules = [
         {**r, "kind": "skip"}
         if excluded.intersection(r["field_ids"])
-        else _objective_rule(r, fields[r["field_ids"][0]])
+        else _objective_rule(r, fields[r["field_ids"][0]], approved=answer_key.get("status") == "teacher_approved")
         for r in answer_key["rules"]
     ]
     codes = {r["field_ids"][0] for r in rules if r.get("fixed_code")}
@@ -94,7 +97,8 @@ def objective_ids(key: dict[str, Any]) -> list[str]:
 
 def page_prompt(key: dict[str, Any]) -> str:
     # Some keys have text labels, others have only legacy approximate row positions.
-    rules = [{**r, "kind": "skip"} if r.get("fixed_equation") else r for r in key["rules"]]
+    rules = [{**r, "kind": "skip"} if r.get("fixed_equation") or r.get("length_terms") else r
+             for r in key["rules"]]
     questions = [
         {
             **q,
@@ -150,6 +154,8 @@ def normalize_reading(tr: dict, rule: dict) -> str | None:
     if tr["status"] == "blank":
         return ""
     text = tr["literal"].strip()
+    if rule.get("length_terms"):
+        return normalize_sum(text) or None
     if rule.get("fixed_equation"):
         text = re.sub(r"\s", "", unicodedata.normalize("NFKC", text))
         text = re.sub(r"\(([0-9]+)\)", r"\1", text)

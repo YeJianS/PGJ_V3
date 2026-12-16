@@ -947,6 +947,10 @@
           : (!litText && readings.length ? "候选读数 " + readings[0] : "");
       const note = ({
         required_blank:"必填处可能漏答", measurement_policy:"请按本班实测值核对",
+        possible_blank:"多数读数为空白，请核对是否漏答",
+        dimension_conflict:"边长读数有分歧，请核对对应的边", check_solution:"请核对列式和计算过程",
+        check_unit:"请核对单位", length_sum_mismatch:"请核对各边与计算结果",
+        comparison_instead_of_sum:"写了大小比较，未求总长", factor_order:"请核对因数顺序",
         correction:"请区分初答、演算与订正", figure_unconfirmed:"请核对插图中的笔迹",
         letter_conflict:"请核对写的是字母还是汉字", mark_conflict:"勾叉读数相反",
         equation_conflict:"请逐行核对完整等式", digit_conflict:"整页与局部读数未能确认",
@@ -2127,7 +2131,9 @@
                     </div>`}
                   </td>
                   <td>${r.status === "missing" ? `<span style="color:#64748b;">—</span>` : `<span style="color:#4ade80;">${r.correct_fields}</span> / <span style="color:${r.incorrect_fields ? "#fb7185" : "#64748b"};font-weight:700;">${r.incorrect_fields}</span> / <span style="color:${r.uncertain_fields ? "#fbbf24" : "#64748b"};">${r.uncertain_fields}</span>`}</td>
-                  <td style="font-size:12px;color:#cbd5e1;">${r.status === "missing" ? `<span style="color:#64748b;">未检测到提交</span>` : (esc((r.wrong_questions || []).join("；")) || `<span style="color:#4ade80;">全部正确</span>`)}</td>
+                  <td style="font-size:12px;color:#cbd5e1;">${esc((r.wrong_questions || []).join("；")) ||
+                    ({missing:"未检测到提交",clean:"全部正确",partial:"已批部分正确",ungraded:"未批",uncertain:"待核对"}[r.status] || "")}
+                    ${r.omitted?.length ? `<div style="color:#fcd34d;">未批：${esc(r.omitted.join("、"))}</div>` : ""}</td>
                   <td>${actionHtml}</td>
                 </tr>
               `;
