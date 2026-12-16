@@ -38,6 +38,10 @@ def ca_cert_path(root=None):
     raise ValueError('无法读取高拍仪SDK根证书（权限不足），请把该证书复制到采集端数据目录（czur-root-ca.crt 或 local-runtime-root-ca.crt），或用安装SDK的Windows账号运行采集端')
 
 
+class OnlineAuthUnavailable(RuntimeError):
+    """The SDK explicitly rejected capture before issuing a task."""
+
+
 class CaptureHeld(Exception):
     """Original is durable; paging or a later hash mismatch needs review, not a retake."""
     def __init__(self, reason):
@@ -239,6 +243,11 @@ class CzurSession:
                 records.append(dict(method=method, response=clean,
                                     elapsed_ms=round((time.monotonic()-started)*1000, 3)))
             if response.get('code') != 0:
+                if (method == 'capture.take' and response.get('code') == 1109
+                        and response.get('data') == {}
+                        and str(response.get('message')).lower().startswith(
+                            'online auth request failed: failed to read connection')):
+                    raise OnlineAuthUnavailable('SDK capture.take code=1109')
                 raise RuntimeError('SDK ' + method + ' code=' + str(response.get('code')))
             return response.get('data', {})
 

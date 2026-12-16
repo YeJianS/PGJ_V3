@@ -14,13 +14,14 @@ from cat_images import for_display
 from .presence import PresenceDetector
 from . import calibration
 from .preview import CzurPreview
-from .czur import CzurCapture, CzurSession, CaptureHeld
+from .czur import CzurCapture, CzurSession, CaptureHeld, OnlineAuthUnavailable
 from .runtime import PAPER_QUEUED as DONE, PAPER_HELD as HELD, PAPER_FAILED as FAILED_AFTER_RAW
 from .runtime import PAPER_CAPTURING, PAPER_PROCESSING, PAPER_SAVED
 
 # ET28 约一小时无拍摄会休眠关灯。已验证的唤醒是重新打开设备并启动预览，提前于休眠做一次。
 DEVICE_WAKE_SECONDS = 45 * 60
 WAKE_ATTEMPTS = 3
+AUTH_RETRY_DELAYS = (5, 15, 30)
 
 
 class CadenceGate:
@@ -261,9 +262,26 @@ class AutomaticCapture:
         self.update('waiting_preview','高拍仪预览中断，正在重新打开')
         return True
 
+    def recover_auth(self, session, attempts):
+        """Spend one shared budget on reconnects and rejected captures."""
+        with self.lock:
+            self.gate.interrupt()
+        while attempts < len(AUTH_RETRY_DELAYS):
+            delay = AUTH_RETRY_DELAYS[attempts]
+            attempts += 1
+            self.update('connecting', f'高拍仪认证连接中断，本次未拍到。请勿翻页，{delay} 秒后重连（{attempts}/{len(AUTH_RETRY_DELAYS)}）')
+            if self.stop_event.wait(delay):
+                return None
+            if self.reopen(session):
+                self.update('waiting_stability', '预览已重连，请保持作业本平稳，等待拍摄成功。')
+                return attempts
+        self.update('error', '高拍仪在线认证仍未恢复，本次未拍到。请教师检查网络后重新开启采集。')
+        self.speak('拍摄暂停，请联系教师。')
+        return None
+
     def run(self):
         preview=None;session=None;sequence=0;misses=0
-        unsaved_failures=0
+        auth_attempts=0
         try:
             while not self.stop_event.is_set():
                 frame_error=False
@@ -415,15 +433,19 @@ class AutomaticCapture:
                     if not source_mode:
                         self.runtime.fail_capture(identifier)
                         if not saved['ok']:
-                            unsaved_failures+=1
-                            if saved['raw_received'] or unsaved_failures >= 2 or not self.shared:
-                                detail = ('原图已回传，本地保存登记失败' if saved['raw_received']
-                                          else '原图保存未确认')
-                                self.update('error', f'{detail}，拍摄已暂停，请教师查看采集端日志（{type(exc).__name__}）。')
-                                self.speak('拍摄暂停，请联系教师。')
-                                return
+                            if (self.shared and session is not None and not saved['raw_received']
+                                    and isinstance(exc, OnlineAuthUnavailable)):
+                                self.speak('本次未拍到，请勿翻页，正在重连。')
+                                auth_attempts = self.recover_auth(session, auth_attempts)
+                                if auth_attempts is None:return
+                                continue
+                            detail = ('原图已回传，本地保存登记失败' if saved['raw_received']
+                                      else '原图保存未确认')
+                            self.update('error', f'{detail}，拍摄已暂停，请教师查看采集端日志（{type(exc).__name__}）。')
+                            self.speak('拍摄暂停，请联系教师。')
+                            return
                     if saved['ok']:
-                        unsaved_failures=0
+                        auth_attempts=0
                         with self.lock:self.gate.complete()
                         message=self.status['source_result'] if source_mode else FAILED_AFTER_RAW
                         self.update('saved',message)
@@ -435,7 +457,7 @@ class AutomaticCapture:
                     self.update('error','拍摄暂停，请联系教师。')
                     if not saved['ok'] and not source_mode:self.speak('刚才未拍好，请重新放好作业本。')
                     return
-                unsaved_failures=0
+                auth_attempts=0
                 with self.lock:self.gate.complete()
                 if source_mode:
                     if held_source:
