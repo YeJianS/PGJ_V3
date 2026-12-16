@@ -12,6 +12,7 @@ from typing import Any, Callable
 from PIL import Image
 
 from .service import grade_submission
+from .stamp_routing import for_device
 from .storage import PGJStore, workbook_by_prefix
 from .vlm import VLMClient
 
@@ -538,6 +539,7 @@ class GradingWorker:
                         )
                     )
 
+            verified = for_device(self.store, device_id, headers, allowed_classes)
             labels = {h["class_label"] for _, _, h in headers if h and h["class_label"]}
             numbers = {h["student_number"] for _, _, h in headers if h and h["student_number"]}
             prefixes = {h["workbook_prefix"] for _, _, h in headers if h and h["workbook_prefix"]}
@@ -575,6 +577,8 @@ class GradingWorker:
 
                 eff_class_label = h["class_label"] or shared_class
                 eff_student_no = h["student_number"] or shared_student
+                if verified is not None:
+                    eff_class_label, eff_student_no = verified
                 raw_prefix = h["workbook_prefix"]
                 eff_prefix = raw_prefix if raw_prefix not in (None, "?") else (shared_prefix or raw_prefix)
                 eff_class_id = self.store.match_class_label(allowed_classes, eff_class_label)
@@ -612,7 +616,7 @@ class GradingWorker:
                 )
 
                 # Silent Rule 1: D39 (>50% teacher red marks) -> archive directly with blue-star flag, never enter inbox
-                if h["already_teacher_marked"]:
+                if h["already_teacher_marked"] and (verified is None or eff_stu_id):
                     self.store.upsert_capture_page(
                         page_id=page_id,
                         event_id=event_id,
