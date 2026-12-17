@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 
 from pypinyin import Style, pinyin as _pypinyin
 
@@ -261,3 +262,214 @@ def matches_with_pinyin(student_text: str, expected_text: str) -> bool:
             return False
         reachable = nxt
     return n in reachable
+
+
+@dataclass(frozen=True)
+class UnitSpec:
+    dimension: str  # "length" | "mass" | "time" | "money"
+    factor: int
+    canonical_cn: str
+    aliases_cn: tuple[str, ...] = ()
+    aliases_en: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class CanonicalQuantity:
+    state: str  # "quantity" | "missing_unit" | "wrong_unit" | "blank" | "unclear" | "unparsed"
+    base_value: Decimal | None
+    normalized_text: str
+
+
+_STANDARD_UNITS: tuple[UnitSpec, ...] = (
+    # Length (base: mm = 1)
+    UnitSpec("length", 1, "毫米", (), ("mm",)),
+    UnitSpec("length", 10, "厘米", (), ("cm",)),
+    UnitSpec("length", 100, "分米", (), ("dm",)),
+    UnitSpec("length", 1000, "米", (), ("m",)),
+    UnitSpec("length", 1_000_000, "千米", ("公里",), ("km",)),
+    # Mass (base: g = 1)
+    UnitSpec("mass", 1, "克", (), ("g",)),
+    UnitSpec("mass", 1000, "千克", ("公斤",), ("kg",)),
+    UnitSpec("mass", 1_000_000, "吨", (), ("t",)),
+    # Time (base: s = 1)
+    UnitSpec("time", 1, "秒", ("秒钟",), ("s",)),
+    UnitSpec("time", 60, "分", ("分钟",), ("min",)),
+    UnitSpec("time", 3600, "时", ("小时",), ("h",)),
+    # Money (base: 分 = 1)
+    UnitSpec("money", 1, "分", (), ()),
+    UnitSpec("money", 10, "角", (), ()),
+    UnitSpec("money", 100, "元", (), ()),
+)
+
+_AMBIGUOUS_UNIT_NAMES = frozenset({"分"})
+_QTY_NUM_UNIT_RE = re.compile(
+    r"([0-9]+(?:\.[0-9]{1,3})?|[零〇一二两三四五六七八九十百]+)\s*"
+    r"([^\d\s.零〇一二两三四五六七八九十百+×÷=\-－﹣−]+)"
+)
+_QTY_CALC_PREFIX_RE = re.compile(
+    r"^([0-9]{1,6}[+×÷-][0-9]{1,6}=[0-9]{1,6})\s*([^\d\s.]+)$"
+)
+
+
+def resolve_unit_spec(
+    unit_text: str,
+    *,
+    dimension: str | None = None,
+    allow_pinyin: bool = True,
+) -> UnitSpec | None:
+    """Resolve a unit token (Chinese, standard ASCII abbreviation, or pinyin) to a UnitSpec."""
+    cleaned = _PAREN_STRIP_RE.sub("", spelling(unit_text))
+    if not cleaned:
+        return None
+    if dimension is None and cleaned in _AMBIGUOUS_UNIT_NAMES:
+        return None
+    lower = cleaned.lower()
+    candidates = [u for u in _STANDARD_UNITS if dimension is None or u.dimension == dimension]
+
+    # Exact match on Chinese canonical/alias or case-insensitive ASCII abbreviation
+    for spec in candidates:
+        if cleaned == spec.canonical_cn or cleaned in spec.aliases_cn:
+            return spec
+        if lower in spec.aliases_en:
+            return spec
+
+    if allow_pinyin and _LATIN_RE.search(cleaned):
+        matched: list[UnitSpec] = []
+        for spec in candidates:
+            cn_names = (spec.canonical_cn, *spec.aliases_cn)
+            if any(matches_with_pinyin(cleaned, cn) for cn in cn_names):
+                matched.append(spec)
+        if len(matched) == 1:
+            return matched[0]
+    return None
+
+
+def is_standard_unit_choice(accepted_list: list[str]) -> bool:
+    """Return True if any accepted option is a recognized standard unit with aliases/abbreviations."""
+    for item in accepted_list:
+        spec = resolve_unit_spec(str(item), allow_pinyin=False)
+        if spec is not None and (spec.aliases_en or spec.aliases_cn):
+            return True
+    return False
+
+
+def matches_unit_choice(student_text: str, accepted_list: list[str]) -> bool:
+    """Match equivalent unit spellings (e.g. 'cm'/'CM'/'limi' for '厘米', 'm'/'M' for '米').
+
+    Only activates when an accepted choice is itself a recognized standard unit, so ordinary
+    letter choices ('A'-'D'), judgement marks, or Chinese phrases are never affected.
+    """
+    stu = _PAREN_STRIP_RE.sub("", spelling(student_text))
+    if not stu:
+        return False
+    for item in accepted_list:
+        exp_spec = resolve_unit_spec(str(item), allow_pinyin=False)
+        if exp_spec is None or not (exp_spec.aliases_en or exp_spec.aliases_cn):
+            continue
+        stu_spec = resolve_unit_spec(stu, dimension=exp_spec.dimension, allow_pinyin=True)
+        if stu_spec is not None and stu_spec == exp_spec:
+            return True
+    return False
+
+
+def normalize_unit_reading(text: str) -> str:
+    """Losslessly normalize spacing and ASCII unit letter casing for answer-free consensus."""
+    norm = "".join(unicodedata.normalize("NFKC", text).split())
+    if not norm:
+        return ""
+    return re.sub(r"[A-Za-z]+", lambda m: m.group(0).lower(), norm)
+
+
+def _parse_qty_number(token: str) -> Decimal | None:
+    if re.fullmatch(r"[0-9]+(?:\.[0-9]{1,3})?", token):
+        try:
+            return Decimal(token)
+        except InvalidOperation:
+            return None
+    cn = parse_chinese_integer(token)
+    if cn is not None:
+        return Decimal(cn)
+    return None
+
+
+def parse_quantity_answer(
+    status: str,
+    literal: str,
+    expected_unit: str,
+) -> CanonicalQuantity:
+    """Parse a transcribed 'number + unit' answer (including compound units like '1米20厘米')."""
+    if status == "blank":
+        return CanonicalQuantity("blank", None, "")
+    if status == "unclear" or "?" in literal or "？" in literal:
+        return CanonicalQuantity("unclear", None, literal.strip())
+
+    raw = literal.strip()
+    if not raw:
+        return CanonicalQuantity("blank", None, "")
+
+    lines = [normalize_text(line, math=True) for line in raw.splitlines() if line.strip()]
+    if not lines:
+        return CanonicalQuantity("blank", None, "")
+    if len(lines) > 2:
+        return CanonicalQuantity("unparsed", None, "\n".join(lines))
+
+    joined = lines[0] if len(lines) == 1 else "".join(lines)
+    if joined.startswith("="):
+        joined = joined[1:].strip()
+
+    # Pure number with no unit -> missing_unit
+    if _INT_RE.fullmatch(joined) or parse_chinese_integer(joined) is not None:
+        return CanonicalQuantity("missing_unit", None, joined)
+
+    # Strip parentheses around units such as "120(厘米)" -> "120厘米"
+    compact = re.sub(r"\s+", "", _PAREN_STRIP_RE.sub("", joined))
+
+    # Allow a valid single arithmetic calculation followed by a unit, e.g. "6×20=120厘米"
+    calc_m = _QTY_CALC_PREFIX_RE.fullmatch(compact)
+    if calc_m:
+        calc_res = _valid_calculation_result(calc_m.group(1))
+        if calc_res is None:
+            return CanonicalQuantity("unparsed", None, compact)
+        compact = f"{calc_res}{calc_m.group(2)}"
+
+    # Tokenize into consecutive (number, unit) pairs covering the entire string
+    pairs: list[tuple[Decimal, str]] = []
+    pos = 0
+    for m in _QTY_NUM_UNIT_RE.finditer(compact):
+        if m.start() != pos:
+            return CanonicalQuantity("unparsed", None, compact)
+        num_val = _parse_qty_number(m.group(1))
+        if num_val is None:
+            return CanonicalQuantity("unparsed", None, compact)
+        pairs.append((num_val, m.group(2)))
+        pos = m.end()
+
+    if not pairs or pos != len(compact):
+        return CanonicalQuantity("unparsed", None, compact)
+
+    exp_unit_clean = _PAREN_STRIP_RE.sub("", spelling(expected_unit))
+    exp_spec = resolve_unit_spec(exp_unit_clean, allow_pinyin=False)
+
+    if exp_spec is not None:
+        total_base = Decimal(0)
+        prev_factor: int | None = None
+        for num_val, unit_tok in pairs:
+            tok_spec = resolve_unit_spec(unit_tok, dimension=exp_spec.dimension, allow_pinyin=True)
+            if tok_spec is None:
+                return CanonicalQuantity("wrong_unit", None, compact)
+            # Compound units must be strictly descending in unit size (e.g. 1米20厘米)
+            if prev_factor is not None and tok_spec.factor >= prev_factor:
+                return CanonicalQuantity("unparsed", None, compact)
+            prev_factor = tok_spec.factor
+            total_base += num_val * Decimal(tok_spec.factor)
+        return CanonicalQuantity("quantity", total_base, compact)
+
+    # Custom (non-standard-dimension) unit: require single (integer, unit) matching expected_unit
+    if len(pairs) != 1:
+        return CanonicalQuantity("unparsed", None, compact)
+    num_val, unit_tok = pairs[0]
+    if num_val != int(num_val):
+        return CanonicalQuantity("unparsed", None, compact)
+    if spelling(unit_tok).lower() == exp_unit_clean.lower() or matches_with_pinyin(unit_tok, exp_unit_clean):
+        return CanonicalQuantity("quantity", num_val, compact)
+    return CanonicalQuantity("wrong_unit", None, compact)

@@ -232,7 +232,7 @@ def recover_readings(
     key: dict, evidence: dict[str, list[Observation]]
 ) -> dict[str, tuple[str, str]]:
     """Additional evidence for unresolved readings. No inferred or completed digits."""
-    integers = {r["field_ids"][0] for r in key["rules"] if r["kind"] == "integer"}
+    integers = {r["field_ids"][0] for r in key["rules"] if r["kind"] == "integer" and not str(r.get("unit") or "").strip()}
     equations = {r["field_ids"][0] for r in key["rules"] if r.get("fixed_equation")}
     recovered: dict[str, tuple[str, str]] = {}
     for question in key["questions"]:

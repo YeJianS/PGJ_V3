@@ -1480,10 +1480,34 @@
     };
 
     function _formatIntegerRuleVal(r) {
+      const unit = String(r.unit || "").trim();
       if (typeof r.expected_min === "number" && typeof r.expected_max === "number") {
-        return r.expected_min === r.expected_max ? String(r.expected_min) : `${r.expected_min}-${r.expected_max}`;
+        const base = r.expected_min === r.expected_max ? String(r.expected_min) : `${r.expected_min}-${r.expected_max}`;
+        return `${base}${unit}`;
       }
-      return r.expected ?? "";
+      return r.expected != null && r.expected !== "" ? `${r.expected}${unit}` : "";
+    }
+
+    function _parseIntegerRuleInput(raw) {
+      const v = String(raw || "").trim();
+      if (!v) return { empty: true };
+      const rm = v.match(/^(-?\d+)\s*[-~～至到]\s*(-?\d+)\s*([^\d\s\/／,，]+)?$/);
+      if (rm) {
+        return { expected_min: Number(rm[1]), expected_max: Number(rm[2]), unit: (rm[3] || "").trim() };
+      }
+      const sm = v.match(/^(-?\d+)\s*([^\d\s\/／,，]+)?$/);
+      if (sm) {
+        return { expected: Number(sm[1]), unit: (sm[2] || "").trim() };
+      }
+      // Allow teacher shorthand like "120厘米 / 120cm" when numeric value is identical
+      const parts = v.split(/[\/／]/).map(s => s.trim()).filter(Boolean);
+      if (parts.length >= 2) {
+        const parsed = parts.map(p => p.match(/^(-?\d+)\s*([^\d\s\/／,，]+)$/));
+        if (parsed.every(Boolean) && parsed.every(m => Number(m[1]) === Number(parsed[0][1]))) {
+          return { expected: Number(parsed[0][1]), unit: parsed[0][2].trim() };
+        }
+      }
+      return { invalid: true, raw: v };
     }
 
     let selectedLinkByQ = {};
@@ -1603,6 +1627,7 @@
         delete r.expected;
         delete r.expected_min;
         delete r.expected_max;
+        delete r.unit;
         delete r.accepted;
         if (!String(r.basis || "").trim()) r.basis = "按实际作答情况判定，符合题意即可。";
         r.requires_solution = false;
@@ -1612,22 +1637,49 @@
         delete r.expected;
         delete r.expected_min;
         delete r.expected_max;
+        delete r.unit;
         delete r.accepted;
         delete r.requires_solution;
         delete r.ordered_factors;
         if (!String(r.basis || "").trim()) r.basis = "作图题，暂不批改";
+      } else if (targetKind === "choice") {
+        const seed = r.kind === "integer" ? _formatIntegerRuleVal(r) : "";
+        r.kind = "choice";
+        delete r.expected;
+        delete r.expected_min;
+        delete r.expected_max;
+        delete r.unit;
+        delete r.requires_solution;
+        delete r.ordered_factors;
+        r.accepted = Array.isArray(r.accepted) && r.accepted.length ? r.accepted : (seed ? [seed] : []);
       } else if (targetKind === "integer") {
+        const seedText = r.kind === "choice" && Array.isArray(r.accepted) && r.accepted.length ? String(r.accepted[0]) : "";
         r.kind = "integer";
         delete r.requires_solution;
         delete r.ordered_factors;
         delete r.accepted;
-        const m = String(r.basis || "").match(/(\d+)\s*[-~～至到]\s*(\d+)/);
-        if (m && Number(m[1]) <= Number(m[2])) {
-          r.expected_min = Number(m[1]);
-          r.expected_max = Number(m[2]);
+        const parsedSeed = _parseIntegerRuleInput(seedText);
+        if (parsedSeed.expected_min != null && parsedSeed.expected_min <= parsedSeed.expected_max) {
+          r.expected_min = parsedSeed.expected_min;
+          r.expected_max = parsedSeed.expected_max;
           delete r.expected;
+          if (parsedSeed.unit) r.unit = parsedSeed.unit;
+          else delete r.unit;
+        } else if (parsedSeed.expected != null) {
+          r.expected = parsedSeed.expected;
+          delete r.expected_min;
+          delete r.expected_max;
+          if (parsedSeed.unit) r.unit = parsedSeed.unit;
+          else delete r.unit;
         } else {
-          r.expected = typeof r.expected === "number" ? r.expected : 0;
+          const m = String(r.basis || "").match(/(\d+)\s*[-~～至到]\s*(\d+)/);
+          if (m && Number(m[1]) <= Number(m[2])) {
+            r.expected_min = Number(m[1]);
+            r.expected_max = Number(m[2]);
+            delete r.expected;
+          } else {
+            r.expected = typeof r.expected === "number" ? r.expected : 0;
+          }
         }
       }
       for (const fid of (r.field_ids || [])) {
@@ -1707,17 +1759,20 @@
           const normTpl = _normStemCmp(tpl);
           if (tpl.includes("{{slot}}") && normTitle && normTpl && (normTitle === normTpl || normTpl.includes(normTitle) || normTitle.includes(normTpl))) {
             const val = r.kind === "integer" ? _formatIntegerRuleVal(r) : (r.accepted || []).join(" / ");
-            const ph = r.kind === "integer" ? "整数或区间如15-20" : "多项用/分隔";
+            const ph = r.kind === "integer" ? "如120、15-20或120厘米" : "多项用/分隔";
             const wPx = _calcInputPx(val, r.kind);
             const inputHtml = `<input class="wb-inline-input" style="width:${wPx}px;" oninput="autoResizeSlotInput(this)" data-rule-id="${esc(r.rule_id)}" data-kind="${esc(r.kind)}" value="${esc(val)}" placeholder="${ph}" />`;
             const fidBadge = `<span class="wb-fid" title="内部空号（悬停可对照左侧原图）">${esc(f.field_id)}</span>`;
+            const altKindBtn = r.kind === "integer"
+              ? `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','choice')" title="切换为「文本/多写法」固定判分">转文本</button>`
+              : `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','integer')" title="切换为「数字/区间/带单位」精确判分">转数字</button>`;
             const toOpenBtn = `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','open_question')" title="切换为「开放判分」并编辑模型判分提示语">转开放</button>`;
             const hoverAttrs = `data-slot-fids="${esc(f.field_id)}" onmouseenter="highlightFieldPair(['${esc(f.field_id)}'],true)" onmouseleave="highlightFieldPair(['${esc(f.field_id)}'],false)"`;
             const sIdx = tpl.indexOf("{{slot}}");
             const before = tpl.slice(0, sIdx);
             const after = tpl.slice(sIdx + "{{slot}}".length).replace(/\{\{slot\}\}/g, "( )");
             const tip = r.basis ? `备注说明（固定判分不发模型）：${r.basis}` : "固定答案/区间精确判分";
-            inlineTitleHtml = `<div class="wb-q-title" style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;" title="${esc(tip)}" ${hoverAttrs}><span>${esc(before)}${inputHtml}${esc(after)}</span><span class="wb-slot-actions" style="margin-left:auto;">${fidBadge}${toOpenBtn}</span></div>`;
+            inlineTitleHtml = `<div class="wb-q-title" style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;" title="${esc(tip)}" ${hoverAttrs}><span>${esc(before)}${inputHtml}${esc(after)}</span><span class="wb-slot-actions" style="margin-left:auto;">${fidBadge}${altKindBtn}${toOpenBtn}</span></div>`;
           }
         }
 
@@ -1748,13 +1803,16 @@
             const { f, r, itemType } = it;
             if (itemType === "short") {
               const val = r.kind === "integer" ? _formatIntegerRuleVal(r) : (r.accepted || []).join(" / ");
-              const ph = r.kind === "integer" ? "整数或区间如15-20" : "多项用/分隔";
+              const ph = r.kind === "integer" ? "如120、15-20或120厘米" : "多项用/分隔";
               const wPx = _calcInputPx(val, r.kind);
               const inputHtml = `<input class="wb-inline-input" style="width:${wPx}px;" oninput="autoResizeSlotInput(this)" data-rule-id="${esc(r.rule_id)}" data-kind="${esc(r.kind)}" value="${esc(val)}" placeholder="${ph}" />`;
               const fidBadge = `<span class="wb-fid" title="内部空号（悬停可对照左侧原图）">${esc(f.field_id)}</span>`;
               const linkCb = shortCount >= 2
                 ? `<input type="checkbox" class="wb-link-cb" ${qSel.includes(f.field_id) ? "checked" : ""} onchange="toggleLinkField('${esc(q.question_id)}','${esc(f.field_id)}',this.checked)" title="勾选同大题的多个空，合并为条件联动空（如顺序可互换）" />`
                 : "";
+              const altKindBtn = r.kind === "integer"
+                ? `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','choice')" title="切换为「文本/多写法」固定判分">转文本</button>`
+                : `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','integer')" title="切换为「数字/区间/带单位」精确判分">转数字</button>`;
               const toOpenBtn = `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','open_question')" title="切换为「开放判分」并编辑模型判分提示语">转开放</button>`;
               const tpl = (f.display_template || "").trim();
               const lbl = (f.prompt_label || "").trim();
@@ -1767,7 +1825,7 @@
                   <input data-f-tpl="${esc(f.field_id)}" value="${esc(tpl || (lbl + "{{slot}}"))}" placeholder="题面模板（用 {{slot}} 标记填空位）" style="flex:1;min-width:160px;padding:4px 7px;border:1px solid var(--border);border-radius:4px;font-size:13px;font-family:inherit;" />
                   <span class="muted" style="font-size:12px;">答案:</span>${inputHtml}
                   <input data-short-basis="${esc(r.rule_id)}" value="${esc(r.basis || "")}" placeholder="备注说明（仅展示，不发模型）" style="width:180px;padding:4px 7px;border:1px solid var(--border);border-radius:4px;font-size:12px;font-family:inherit;color:#57606a;" />
-                  ${toOpenBtn}
+                  ${altKindBtn}${toOpenBtn}
                 </div>`;
               }
 
@@ -1789,7 +1847,7 @@
               const rowBreak = startsNewSubq && cols > 1 ? `<div style="grid-column:1 / -1;height:0;"></div>` : "";
               const spanFull = cols > 1 && tplSemantic.length > 18 ? `style="grid-column:1 / -1;"` : "";
               const tip = r.basis ? `备注说明（固定判分不发模型）：${r.basis}` : "固定答案/区间精确判分";
-              return `${rowBreak}<div class="wb-slot" ${spanFull} title="${esc(tip)}" ${hoverAttrs}>${linkCb}${inner}<span class="wb-slot-actions">${fidBadge}${toOpenBtn}</span></div>`;
+              return `${rowBreak}<div class="wb-slot" ${spanFull} title="${esc(tip)}" ${hoverAttrs}>${linkCb}${inner}<span class="wb-slot-actions">${fidBadge}${altKindBtn}${toOpenBtn}</span></div>`;
             }
 
             const fids = r.field_ids || [];
@@ -1833,7 +1891,7 @@
             const ordChecked = typeof r.ordered_factors === "boolean" ? r.ordered_factors : (isGrade2 && !!r.requires_solution);
             const canToInt = fids.length === 1;
             const toIntBtn = canToInt
-              ? `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','integer')" title="切换为固定数字或数字区间（如 15-20）快速精确判分">转数字/区间</button>`
+              ? `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','integer')" title="切换为固定数字、区间或带单位（如 120厘米）快速精确判分">转数字/单位</button> <button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','choice')" title="切换为固定文本/多写法判分">转文本</button>`
               : `<button type="button" class="wb-mode-btn" onclick="splitOpenRule('${esc(r.rule_id)}')" title="拆回为各自独立的单空规则">拆回独立空</button>`;
             const toSkipBtn = `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','skip')" title="作图题等暂不纳入批改与审核">设为忽略</button>`;
             const fidTag = `<span class="wb-fid">${esc(fids.join(" + "))}</span>`;
@@ -1873,7 +1931,7 @@
           <h2>数学课堂作业本 · 第 ${ak.page} 页</h2>
           <span class="badge ${ak.status === "teacher_approved" ? "correct" : "uncertain"}">${ak.status === "teacher_approved" ? "已审核发布" : "草稿 · 待教师核对"}</span>
         </div>
-        ${qHtml ? `<div class="wb-tip-bar">💡 数字空支持单个整数或区间（如 <code>15-20</code>）；同大题勾选多个空可一键合并为「条件联动空（<code>open_question</code>）」（如两空答案可互换），每个空右侧已标注内部空号。</div>` : ""}
+        ${qHtml ? `<div class="wb-tip-bar">💡 数字空支持整数、区间或带必写单位（如 <code>120厘米</code>、<code>15-20cm</code>），默认互通中英文单位、拼音及等值换算（如 <code>1米20厘米</code>）；同大题勾选多个空可一键合并为「条件联动空（<code>open_question</code>）」。</div>` : ""}
         ${qHtml || `<div style="padding:20px 10px;text-align:center;">
           <p class="muted" style="margin-bottom:12px;">该作业页已导入空白原页图，尚未生成结构化题目与答案草稿。</p>
           <button class="btn primary" onclick="draftFromExistingBlank()">基于左侧空白原页，一键 AI 起草</button>
@@ -1914,15 +1972,29 @@
         if (!r) return;
         const v = inp.value.trim();
         if (r.kind === "integer") {
-          const rm = v.match(/^(-?\d+)\s*[-~～至到]\s*(-?\d+)$/);
-          if (rm) {
-            r.expected_min = Number(rm[1]);
-            r.expected_max = Number(rm[2]);
-            delete r.expected;
-          } else {
-            r.expected = v === "" ? null : Number(v);
+          const parsed = _parseIntegerRuleInput(v);
+          if (parsed.empty) {
+            r.expected = null;
             delete r.expected_min;
             delete r.expected_max;
+            delete r.unit;
+          } else if (parsed.expected_min != null) {
+            r.expected_min = parsed.expected_min;
+            r.expected_max = parsed.expected_max;
+            delete r.expected;
+            if (parsed.unit) r.unit = parsed.unit;
+            else delete r.unit;
+          } else if (parsed.expected != null) {
+            r.expected = parsed.expected;
+            delete r.expected_min;
+            delete r.expected_max;
+            if (parsed.unit) r.unit = parsed.unit;
+            else delete r.unit;
+          } else {
+            r.expected = Number(v);
+            delete r.expected_min;
+            delete r.expected_max;
+            delete r.unit;
           }
         } else if (r.kind === "choice") {
           r.accepted = v.split(/[\/／,，]/).map(s => s.trim()).filter(Boolean);

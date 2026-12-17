@@ -295,6 +295,172 @@ class CanonicalAndGraderTests(unittest.TestCase):
         self.assertEqual(ak["questions"][0]["fields"][1]["prompt_label"], "⑤科技城的___面有学校和（ ）")
         self.assertEqual(validate_answer_key(ak), [])
 
+    def test_integer_with_unit_and_compound_unit_conversion(self) -> None:
+        from pgj.answer_key import format_integer_expected
+
+        ak = {
+            "schema": SCHEMA_VERSION,
+            "page": 38,
+            "status": "teacher_approved",
+            "questions": [
+                {
+                    "question_id": "q4",
+                    "title": "4. 测量吉他",
+                    "fields": [
+                        {
+                            "field_id": "q4_f1",
+                            "prompt_label": "吉他的长约（ ）",
+                            "display_template": "吉他的长约({{slot}})",
+                            "slot_kind": "integer",
+                        },
+                        {
+                            "field_id": "q4_f2",
+                            "prompt_label": "估算宽约（ ）",
+                            "display_template": "估算宽约({{slot}})",
+                            "slot_kind": "integer",
+                        },
+                        {
+                            "field_id": "q4_f3",
+                            "prompt_label": "共（ ）个",
+                            "display_template": "共({{slot}})",
+                            "slot_kind": "integer",
+                        },
+                    ],
+                }
+            ],
+            "rules": [
+                {"rule_id": "r1", "field_ids": ["q4_f1"], "kind": "integer", "expected": 120, "unit": "厘米"},
+                {
+                    "rule_id": "r2",
+                    "field_ids": ["q4_f2"],
+                    "kind": "integer",
+                    "expected_min": 55,
+                    "expected_max": 65,
+                    "unit": "cm",
+                },
+                {"rule_id": "r3", "field_ids": ["q4_f3"], "kind": "integer", "expected": 6, "unit": "个"},
+            ],
+        }
+        self.assertEqual(validate_answer_key(ak), [])
+        self.assertEqual(format_integer_expected(ak["rules"][0]), "120厘米")
+        self.assertEqual(format_integer_expected(ak["rules"][1]), "55-65cm")
+        checklist = build_transcription_checklist(ak)
+        self.assertIn("数值+单位空，请连同手写单位原样抄录", checklist)
+
+        # Invalid unit containing digits should fail validation
+        bad_ak = {
+            **ak,
+            "rules": [
+                {"rule_id": "r1", "field_ids": ["q4_f1"], "kind": "integer", "expected": 120, "unit": "12cm"},
+                ak["rules"][1],
+                ak["rules"][2],
+            ],
+        }
+        self.assertTrue(any("unit must be" in e for e in validate_answer_key(bad_ak)))
+
+        # Equivalent unit spellings and compound unit conversions -> correct
+        for literal in (
+            "120厘米",
+            "120cm",
+            "120 CM",
+            "120 Cm",
+            "120limi",
+            "120(厘米)",
+            "=120cm",
+            "1米20厘米",
+            "1m20cm",
+            "1米20cm",
+            "1mi20limi",
+            "1.2米",
+            "1米2分米",
+            "12分米",
+            "1200毫米",
+            "6×20=120厘米",
+        ):
+            with self.subTest(correct_literal=literal):
+                judgments, _ = grade_deterministic(
+                    {"rules": [ak["rules"][0]]},
+                    {"q4_f1": {"status": "written", "literal": literal}},
+                )
+                self.assertEqual(judgments["q4_f1"].verdict, "correct")
+
+        # Missing unit, wrong unit, or wrong value -> incorrect
+        for literal, expected_prefix in (
+            ("120", "missing_unit"),
+            ("一百二十", "missing_unit"),
+            ("120米", "expected_120厘米_got_"),
+            ("120克", "wrong_unit"),
+            ("120个", "wrong_unit"),
+            ("100厘米", "expected_120厘米_got_"),
+            ("1米10厘米", "expected_120厘米_got_"),
+        ):
+            with self.subTest(incorrect_literal=literal):
+                judgments, _ = grade_deterministic(
+                    {"rules": [ak["rules"][0]]},
+                    {"q4_f1": {"status": "written", "literal": literal}},
+                )
+                self.assertEqual(judgments["q4_f1"].verdict, "incorrect")
+                self.assertTrue(judgments["q4_f1"].reason.startswith(expected_prefix), judgments["q4_f1"].reason)
+
+        # Malformed compound order -> uncertain (safe teacher review)
+        for literal in ("20厘米1米", "10厘米20厘米", "6×20=100厘米"):
+            with self.subTest(uncertain_literal=literal):
+                judgments, _ = grade_deterministic(
+                    {"rules": [ak["rules"][0]]},
+                    {"q4_f1": {"status": "written", "literal": literal}},
+                )
+                self.assertEqual(judgments["q4_f1"].verdict, "uncertain")
+
+        # Range + unit
+        j_range, _ = grade_deterministic(
+            {"rules": [ak["rules"][1]]},
+            {"q4_f2": {"status": "written", "literal": "6分米"}},
+        )
+        self.assertEqual(j_range["q4_f2"].verdict, "correct")
+        j_range_miss, _ = grade_deterministic(
+            {"rules": [ak["rules"][1]]},
+            {"q4_f2": {"status": "written", "literal": "60"}},
+        )
+        self.assertEqual(j_range_miss["q4_f2"].verdict, "incorrect")
+
+        # Custom unit (non-standard dimension)
+        j_custom_ok, _ = grade_deterministic(
+            {"rules": [ak["rules"][2]]},
+            {"q4_f3": {"status": "written", "literal": "6ge"}},
+        )
+        self.assertEqual(j_custom_ok["q4_f3"].verdict, "correct")
+        j_custom_miss, _ = grade_deterministic(
+            {"rules": [ak["rules"][2]]},
+            {"q4_f3": {"status": "written", "literal": "6"}},
+        )
+        self.assertEqual(j_custom_miss["q4_f3"].verdict, "incorrect")
+
+    def test_choice_unit_equivalence_without_affecting_ordinary_choices(self) -> None:
+        rules = {
+            "rules": [
+                {"rule_id": "r1", "field_ids": ["f_cm"], "kind": "choice", "accepted": ["厘米"]},
+                {"rule_id": "r2", "field_ids": ["f_m"], "kind": "choice", "accepted": ["米"]},
+                {"rule_id": "r3", "field_ids": ["f_letter"], "kind": "choice", "accepted": ["A"]},
+            ]
+        }
+        # Standard unit choice accepts Chinese, English abbreviation (case-insensitive), and pinyin
+        for lit in ("厘米", "cm", "CM", "Cm", "limi"):
+            j, _ = grade_deterministic(rules, {"f_cm": {"status": "written", "literal": lit}})
+            self.assertEqual(j["f_cm"].verdict, "correct", lit)
+        for lit in ("米", "m", "M", "mi"):
+            j, _ = grade_deterministic(rules, {"f_m": {"status": "written", "literal": lit}})
+            self.assertEqual(j["f_m"].verdict, "correct", lit)
+
+        # Wrong unit is still rejected
+        j_wrong, _ = grade_deterministic(rules, {"f_cm": {"status": "written", "literal": "m"}})
+        self.assertEqual(j_wrong["f_cm"].verdict, "incorrect")
+        j_wrong2, _ = grade_deterministic(rules, {"f_m": {"status": "written", "literal": "cm"}})
+        self.assertEqual(j_wrong2["f_m"].verdict, "incorrect")
+
+        # Ordinary letter choices remain strict
+        j_let, _ = grade_deterministic(rules, {"f_letter": {"status": "written", "literal": "m"}})
+        self.assertEqual(j_let["f_letter"].verdict, "incorrect")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -77,14 +77,16 @@ def _is_strict_int(val: Any) -> bool:
 
 
 def format_integer_expected(rule: dict[str, Any]) -> str:
-    """Format an integer rule's expected value or inclusive [expected_min, expected_max] range."""
+    """Format an integer rule's expected value or inclusive [expected_min, expected_max] range (with optional unit)."""
+    unit = str(rule.get("unit") or "").strip()
     emin = rule.get("expected_min")
     emax = rule.get("expected_max")
     if _is_strict_int(emin) and _is_strict_int(emax):
-        return str(emin) if emin == emax else f"{emin}-{emax}"
+        base = str(emin) if emin == emax else f"{emin}-{emax}"
+        return f"{base}{unit}"
     exp = rule.get("expected")
     if _is_strict_int(exp):
-        return str(exp)
+        return f"{exp}{unit}"
     return ""
 
 
@@ -214,6 +216,9 @@ def validate_answer_key(
                 errors.append(
                     f"integer rule {rid} must have 1 field_id and int expected or valid [expected_min, expected_max] range"
                 )
+            if "unit" in r and r["unit"] is not None:
+                if not isinstance(r["unit"], str) or not r["unit"].strip() or re.search(r"[\d\r\n]", r["unit"]):
+                    errors.append(f"integer rule {rid} unit must be a non-empty string without digits or newlines")
         elif kind == "choice":
             if len(fids) != 1 or not isinstance(r.get("accepted"), list):
                 errors.append(f"choice rule {rid} must have 1 field_id and accepted list (empty list allowed for expected-blank checkboxes)")
@@ -263,7 +268,8 @@ def build_transcription_checklist(ak: dict[str, Any]) -> str:
     lines = [
         f"本页是小学数学作业本第 {ak['page']} 页，请逐空原样转写以下所有空号（不含任何答案，切勿漏空）："
     ]
-    rule_kind_by_fid = {fid: r["kind"] for r in ak["rules"] for fid in r["field_ids"]}
+    rule_by_fid = {fid: r for r in ak["rules"] for fid in r["field_ids"]}
+    rule_kind_by_fid = {fid: r["kind"] for fid, r in rule_by_fid.items()}
 
     for q_idx, q in enumerate(ak["questions"], start=1):
         fids = [f for f in q["fields"] if rule_kind_by_fid.get(f["field_id"]) != "skip"]
@@ -284,10 +290,15 @@ def build_transcription_checklist(ak: dict[str, Any]) -> str:
             for f in fids:
                 fid = f["field_id"]
                 kind = f.get("slot_kind") or rule_kind_by_fid.get(fid, "unknown")
+                rule_unit = str((rule_by_fid.get(fid) or {}).get("unit") or "").strip()
                 tag = (
                     "解答/开放区"
                     if kind == "open_question"
-                    else ("口诀/文字空" if kind == "choice" else "数字空")
+                    else (
+                        "口诀/文字空"
+                        if kind == "choice"
+                        else ("数值+单位空，请连同手写单位原样抄录" if rule_unit else "数字空")
+                    )
                 )
                 raw_label = str(f.get("prompt_label", ""))
                 label = (

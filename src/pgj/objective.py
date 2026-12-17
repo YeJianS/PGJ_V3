@@ -7,6 +7,7 @@ import unicodedata
 from typing import Any
 
 from .answer_key import build_transcription_checklist
+from .canonical import is_standard_unit_choice, normalize_unit_reading
 from .length_sum import length_rule, normalize_sum
 
 OBJECTIVE_VERSION = "objective-page-v1"
@@ -172,6 +173,8 @@ def normalize_reading(tr: dict, rule: dict) -> str | None:
         if not match:
             return None
         return re.sub(r"[ \t]", "", match[1])
+    if rule["kind"] == "integer" and str(rule.get("unit") or "").strip():
+        return normalize_unit_reading(text) or None
     if rule["kind"] == "choice":
         accepted = rule.get("accepted", [])
         if accepted and all(str(a) in "√✓✔×✗✘✕" for a in accepted):
@@ -186,4 +189,6 @@ def normalize_reading(tr: dict, rule: dict) -> str | None:
                 text = match[1]
             elif len(text) > 2:
                 return None
+        if accepted and is_standard_unit_choice([str(a) for a in accepted]):
+            return normalize_unit_reading(text) or None
     return unicodedata.normalize("NFKC", text).strip() or None

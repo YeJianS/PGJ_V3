@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 from .answer_key import default_ordered_factors
 from .canonical import (
     matches_choice_symbol,
+    matches_unit_choice,
     matches_with_pinyin,
     normalize_choice_answer,
     parse_integer_answer,
+    parse_quantity_answer,
+    resolve_unit_spec,
     spelling,
 )
 
@@ -67,6 +71,79 @@ def grade_deterministic(
             assert len(fids) == 1, f"Expected single field_id for integer rule {rule_id}"
             fid = fids[0]
             tr = transcriptions.get(fid, {"status": "unclear", "literal": ""})
+            expected_unit = str(rule.get("unit") or "").strip()
+            if expected_unit:
+                parsed_q = parse_quantity_answer(
+                    tr.get("status", "unclear"),
+                    str(tr.get("literal", "")),
+                    expected_unit,
+                )
+                if parsed_q.state in ("blank", "unclear"):
+                    judgments[fid] = FieldJudgment(
+                        field_id=fid,
+                        rule_id=rule_id,
+                        kind=kind,
+                        verdict="uncertain",
+                        reason=parsed_q.state,
+                        source="blank_or_unclear",
+                    )
+                elif parsed_q.state in ("missing_unit", "wrong_unit"):
+                    judgments[fid] = FieldJudgment(
+                        field_id=fid,
+                        rule_id=rule_id,
+                        kind=kind,
+                        verdict="incorrect",
+                        reason=f"{parsed_q.state}:{parsed_q.normalized_text}",
+                        source="deterministic",
+                        canonical_value=parsed_q.normalized_text,
+                    )
+                elif parsed_q.state == "quantity" and parsed_q.base_value is not None:
+                    exp_spec = resolve_unit_spec(expected_unit, allow_pinyin=False)
+                    factor = Decimal(exp_spec.factor) if exp_spec is not None else Decimal(1)
+                    emin = rule.get("expected_min")
+                    emax = rule.get("expected_max")
+                    if (
+                        isinstance(emin, int)
+                        and not isinstance(emin, bool)
+                        and isinstance(emax, int)
+                        and not isinstance(emax, bool)
+                        and emin <= emax
+                    ):
+                        ok = Decimal(emin) * factor <= parsed_q.base_value <= Decimal(emax) * factor
+                        reason = (
+                            f"quantity_in_range_{emin}_{emax}_{expected_unit}"
+                            if ok
+                            else f"expected_{emin}_{emax}{expected_unit}_got_{parsed_q.normalized_text}"
+                        )
+                    else:
+                        expected = int(rule["expected"])
+                        ok = parsed_q.base_value == Decimal(expected) * factor
+                        reason = (
+                            "exact_quantity_match"
+                            if ok
+                            else f"expected_{expected}{expected_unit}_got_{parsed_q.normalized_text}"
+                        )
+                    judgments[fid] = FieldJudgment(
+                        field_id=fid,
+                        rule_id=rule_id,
+                        kind=kind,
+                        verdict="correct" if ok else "incorrect",
+                        reason=reason,
+                        source="deterministic",
+                        canonical_value=parsed_q.normalized_text,
+                    )
+                else:
+                    judgments[fid] = FieldJudgment(
+                        field_id=fid,
+                        rule_id=rule_id,
+                        kind=kind,
+                        verdict="uncertain",
+                        reason=f"unparsed_quantity:{parsed_q.normalized_text}",
+                        source="deterministic",
+                        canonical_value=parsed_q.normalized_text,
+                    )
+                continue
+
             parsed = parse_integer_answer(tr.get("status", "unclear"), str(tr.get("literal", "")))
             if parsed.state in ("blank", "unclear"):
                 judgments[fid] = FieldJudgment(
@@ -193,6 +270,16 @@ def grade_deterministic(
                         kind=kind,
                         verdict="correct",
                         reason="choice_pinyin_match",
+                        source="deterministic",
+                        canonical_value=text,
+                    )
+                elif matches_unit_choice(text, [str(a) for a in rule.get("accepted", []) if str(a).strip()]):
+                    judgments[fid] = FieldJudgment(
+                        field_id=fid,
+                        rule_id=rule_id,
+                        kind=kind,
+                        verdict="correct",
+                        reason="choice_unit_match",
                         source="deterministic",
                         canonical_value=text,
                     )

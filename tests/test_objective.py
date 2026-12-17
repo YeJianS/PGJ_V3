@@ -854,3 +854,41 @@ class ServiceTests(unittest.TestCase):
         self.assertFalse(build_exception_list([run])["needs_review"])
         self.assertEqual(build_exception_list([run])["clean_submission_ids"], [])
         store.save_field_override.assert_not_called()
+
+    def test_unit_integer_and_unit_choice_consensus_normalizes_case_and_spaces(self):
+        key = make_key(
+            {"kind": "integer", "expected": 120, "unit": "厘米"},
+            {"kind": "choice", "accepted": ["厘米"]},
+        )
+        run = self.run_with(
+            key,
+            {"a1": "120 cm", "a2": "CM"},
+            {"a1": "120CM", "a2": "cm"},
+            {"a1": "120cm", "a2": "Cm"},
+        )
+        self.assertEqual(run["records"]["a1"]["verdict"], "correct")
+        self.assertEqual(run["records"]["a1"]["literal"], "120cm")
+        self.assertFalse(run["records"]["a1"]["review_required"])
+        self.assertEqual(run["records"]["a2"]["verdict"], "correct")
+        self.assertEqual(run["records"]["a2"]["literal"], "cm")
+        self.assertFalse(run["records"]["a2"]["review_required"])
+
+        # Compound unit "1米20厘米" is directly graded correct; missing unit "120" is graded incorrect
+        run2 = self.run_with(
+            key,
+            {"a1": "1米20厘米", "a2": "limi"},
+            {"a1": "1 米 20 厘米", "a2": "limi"},
+            {"a1": "1米20厘米", "a2": "limi"},
+        )
+        self.assertEqual(run2["records"]["a1"]["verdict"], "correct")
+        self.assertEqual(run2["records"]["a2"]["verdict"], "correct")
+
+        run3 = self.run_with(
+            key,
+            {"a1": "120", "a2": "m"},
+            {"a1": "120", "a2": "m"},
+            {"a1": "120", "a2": "m"},
+        )
+        self.assertEqual(run3["records"]["a1"]["verdict"], "incorrect")
+        self.assertTrue(run3["records"]["a1"]["reason"].startswith("missing_unit:"))
+        self.assertEqual(run3["records"]["a2"]["verdict"], "incorrect")

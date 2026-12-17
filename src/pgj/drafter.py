@@ -50,7 +50,7 @@ STRUCTURE_SYSTEM_PROMPT = (
     "【硬性要求】每个单空 field 的 display_template 只能包含 1 个 {{slot}}！若一句话里有两个空（如“铅笔长( )厘米，橡皮长( )厘米”），必须拆分为两个独立的短模板（如“（1）铅笔长({{slot}})厘米”与“橡皮长({{slot}})厘米”），严禁把整句含两个空重复填进两个 field！\n"
     "     * question_text：若是应用题/解答题或带独立小问文字，填写该小问的完整原题文字。\n"
     "3. 判法 kind 仅允许三种：\n"
-    "   - integer：单格填写确定整数（口算、括号填数、看图数数、尺子读数），给出整数 expected（若为确定整数区间也可给 expected_min 与 expected_max）和简短 basis。\n"
+    "   - integer：单格填写确定整数（口算、括号填数、看图数数、尺子读数），给出整数 expected（若为确定整数区间也可给 expected_min 与 expected_max）和简短 basis；若题面括号后【没有印刷单位】且学生必须连同单位一起填写（例如“长约（ ）”需填 120厘米），必须额外给出字符串 unit（如 \"厘米\"）。\n"
     "   - choice：单格填写固定文字/符号/乘法口诀/选项，给出 accepted 数组和简短 basis。\n"
     "   - open_question：需要列式解答的应用题、看图解答题，或无唯一固定数值的实测/开放文字填空（如“用步测教室的长和宽”“填出不同的算式”），先给出简短占位 basis 和布尔值 requires_solution："
     "需要写算式或解答步骤的应用题设 requires_solution=true；只需直接填数/文字的开放填空必须设 requires_solution=false。\n"
@@ -455,6 +455,9 @@ def draft_answer_key_from_blank_page(
                         if py_ans is not None:
                             exp = py_ans
                     item["expected"] = exp
+                raw_unit = r.get("unit")
+                if isinstance(raw_unit, str) and raw_unit.strip() and not re.search(r"[\d\r\n]", raw_unit):
+                    item["unit"] = raw_unit.strip()
             elif kind == "choice":
                 acc = r.get("accepted", [])
                 item["accepted"] = [str(x) for x in acc] if isinstance(acc, list) else [str(acc)]

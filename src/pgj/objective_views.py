@@ -285,7 +285,7 @@ def _printed_rows(fields: list[dict], cols: int, signs: list[tuple[int, int]]) -
 
 
 def _results(key: dict, ink: np.ndarray) -> dict[str, tuple[int, int]]:
-    ids = {r["field_ids"][0] for r in key["rules"] if r["kind"] == "integer"}
+    ids = {r["field_ids"][0] for r in key["rules"] if r["kind"] == "integer" and not str(r.get("unit") or "").strip()}
     signs = _equals(ink)
     legacy = {}
     grids = []
