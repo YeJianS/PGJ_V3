@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import gzip
 import hashlib
 import json
 import logging
@@ -15,7 +16,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from .answer_key import (
@@ -31,6 +32,7 @@ from .drafter import (
     normalize_blank_image_bytes,
 )
 from .collector_feedback import grade_summary, omitted_labels, question_numbers, student_verdicts
+from .report_data import class_report_data
 from .service import _sha256_json, build_exception_list, needs_teacher, visible_field
 from .storage import PGJStore, UNASSIGNED_WORKBOOK_ID
 from .visual_audit import (
@@ -840,6 +842,38 @@ def create_app(
         if not ok:
             raise HTTPException(status_code=404, detail="班级不存在或无权操作")
         return {"ok": True, "id": class_id}
+
+    @app.get("/report-assets/{name}")
+    def report_asset(name: str) -> Response:
+        if name not in {"report.css", "report_metrics.js", "report_paper.js", "report.js"}:
+            raise HTTPException(status_code=404)
+        return Response(
+            UI_HTML_PATH.with_name(name).read_bytes(),
+            media_type="text/css" if name.endswith(".css") else "text/javascript",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @app.get("/api/classes/{class_id}/learning-report")
+    def learning_report(
+        class_id: str, request: Request, workbook_id: str | None = None,
+        comparison: bool = False,
+    ) -> Response:
+        teacher = require_teacher(request)
+        if class_id not in {c["id"] for c in _visible_classes(teacher)}:
+            raise HTTPException(status_code=403, detail="无权查看该班级")
+        headers = {"Cache-Control": "private, no-store", "Vary": "Accept-Encoding"}
+        try:
+            report = class_report_data(
+                store, class_id, workbook_id, include_bank=not comparison, comparison=comparison,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="该班无此作业本") from exc
+        result = JSONResponse(report, headers=headers)
+        encodings = {e.strip().lower() for e in request.headers.get("accept-encoding", "").split(",")}
+        if "gzip" in encodings and len(result.body) >= 4096:
+            headers["Content-Encoding"] = "gzip"
+            return Response(gzip.compress(result.body, compresslevel=3), media_type="application/json", headers=headers)
+        return result
 
     @app.get("/api/classes/{class_id}/summary")
     def class_summary(class_id: str, request: Request, page: int | None = None) -> dict[str, Any]:

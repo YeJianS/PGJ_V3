@@ -22,6 +22,7 @@ capture = [
 ]
 
 [tool.setuptools.package-data]
+pgj = ["ui.html", "report*.js", "report.css", "curriculum/*.json"]
 cat_collector = ["static/*", "VERSION"]
 
 [build-system]

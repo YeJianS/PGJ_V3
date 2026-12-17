@@ -32,6 +32,29 @@ DEFAULT_WORKBOOKS = [
 ]
 UNASSIGNED_WORKBOOK_ID = "__UNASSIGNED__"
 
+# Collector and teacher reports share the same eligible scans. A scan can
+# arrive late, be reassigned, or be withdrawn after a submission was saved.
+GRADED_SCAN_HISTORY = """
+    SELECT sub.id, sub.workbook_id, sub.page, sub.student_id,
+           COALESCE(e.captured_at, sub.created_at) AS captured_at
+    FROM submissions sub
+    JOIN students s ON s.id=sub.student_id AND s.class_id=sub.class_id AND s.active=1
+    LEFT JOIN capture_pages p ON p.id=sub.id OR p.submission_id=sub.id
+    LEFT JOIN capture_events e ON e.event_id=p.event_id
+    WHERE sub.class_id=? AND (p.id IS NULL OR (p.status='graded'
+          AND p.class_id=sub.class_id AND p.student_id=sub.student_id))
+"""
+
+UNSCORED_SCAN_HISTORY = """
+    SELECT p.id, p.workbook_id, p.page, p.student_id, p.status, p.updated_at,
+           COALESCE(e.captured_at, p.created_at) AS captured_at
+    FROM capture_pages p JOIN students s ON s.id=p.student_id AND s.class_id=p.class_id AND s.active=1
+    LEFT JOIN capture_events e ON e.event_id=p.event_id
+    WHERE p.class_id=? AND p.page IS NOT NULL AND p.workbook_id IS NOT NULL
+      AND p.status IN ('archived_marked','awaiting_answer_key','requeued','processing','failed')
+    ORDER BY julianday(COALESCE(e.captured_at, p.created_at)), p.id
+"""
+
 
 def _normalize_class_digits(label: str | None) -> str:
     if not label:
@@ -64,6 +87,15 @@ def _normalize_seat_no(raw: str) -> str:
 
 def _bj_ts(value: str | None) -> str | None:
     return to_beijing_iso(value) if value else value
+
+
+def decode_answer_key(data_json: str) -> dict[str, Any]:
+    """Normalize the same document used to compute a submission's frozen key hash."""
+    ak = json.loads(data_json)
+    dm = ak.get("draft_meta")
+    if isinstance(dm, dict) and dm.get("created_at"):
+        dm["created_at"] = _bj_ts(dm.get("created_at"))
+    return ak
 
 
 def hash_password(password: str, *, salt: str | None = None) -> str:
@@ -586,11 +618,7 @@ class PGJStore:
             ).fetchone()
         if not row:
             return None
-        ak = json.loads(row["data_json"])
-        dm = ak.get("draft_meta")
-        if isinstance(dm, dict) and dm.get("created_at"):
-            dm["created_at"] = _bj_ts(dm.get("created_at"))
-        return ak
+        return decode_answer_key(row["data_json"])
 
     def list_answer_keys(self, workbook_id: str | None = None) -> list[dict[str, Any]]:
         with self._conn() as conn:
@@ -1026,17 +1054,8 @@ class PGJStore:
             conn.execute("BEGIN")
             names = dict(conn.execute("SELECT id, name FROM workbooks"))
             # Rank by capture time, including late uploads, before loading large run documents.
-            first_scans = conn.execute("""
-                WITH history AS (
-                    SELECT sub.id, sub.workbook_id, sub.page, sub.student_id,
-                           COALESCE(e.captured_at, sub.created_at) AS captured_at
-                    FROM submissions sub
-                    JOIN students s ON s.id=sub.student_id AND s.class_id=sub.class_id AND s.active=1
-                    LEFT JOIN capture_pages p ON p.id=sub.id OR p.submission_id=sub.id
-                    LEFT JOIN capture_events e ON e.event_id=p.event_id
-                    WHERE sub.class_id=? AND (p.id IS NULL OR (p.status='graded'
-                          AND p.class_id=sub.class_id AND p.student_id=sub.student_id))
-                ), ranked AS (
+            first_scans = conn.execute(f"""
+                WITH history AS ({GRADED_SCAN_HISTORY}), ranked AS (
                     SELECT *, ROW_NUMBER() OVER (PARTITION BY workbook_id, page, student_id
                                   ORDER BY julianday(captured_at), id) AS scan_number,
                            FIRST_VALUE(captured_at) OVER (PARTITION BY workbook_id, page, student_id
@@ -1056,14 +1075,7 @@ class PGJStore:
                 overrides.setdefault(sid, {})[row["field_id"]] = row["teacher_verdict"]
                 last_review[sid] = max(last_review.get(sid, 0.0), iso_to_epoch_seconds(row["reviewed_at"]))
 
-            pages = conn.execute("""
-                SELECT p.*, COALESCE(e.captured_at, p.created_at) AS captured_at
-                FROM capture_pages p JOIN students s ON s.id=p.student_id AND s.class_id=p.class_id AND s.active=1
-                LEFT JOIN capture_events e ON e.event_id=p.event_id
-                WHERE p.class_id=? AND p.page IS NOT NULL AND p.workbook_id IS NOT NULL
-                  AND p.status IN ('archived_marked','awaiting_answer_key','requeued','processing','failed')
-                ORDER BY julianday(COALESCE(e.captured_at, p.created_at)), p.id
-            """, (class_id,)).fetchall()
+            pages = conn.execute(UNSCORED_SCAN_HISTORY, (class_id,)).fetchall()
 
             results = {}
             legacy_questions = {}
