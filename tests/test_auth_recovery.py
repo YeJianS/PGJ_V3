@@ -26,7 +26,7 @@ class AuthRecoveryTests(unittest.TestCase):
             self.assertEqual(isinstance(err.exception, OnlineAuthUnavailable), retry)
 
     def device(self):
-        runtime = Mock(root=Path('.'))
+        runtime = Mock(root=Path('.'), manual_class_unavailable=False)
         device = Mock(spec=['connect', 'close', 'next_frame', 'capture'])
         auto = AutomaticCapture(runtime, device_factory=lambda root: device)
         auto.log_exception = Mock()
@@ -35,8 +35,19 @@ class AuthRecoveryTests(unittest.TestCase):
         frame = Image.new('RGB', (240, 180), 'white')
         auto.detector = Mock(source_shape=frame.size)
         auto.detector.observe.return_value.state = 'occupied'
-        device.next_frame.side_effect = [(frame, t) for t in range(20)]
+        def frames():
+            for t in range(20):
+                yield frame, t
+            auto.stop_event.set()
+        device.next_frame.side_effect = frames()
         return auto, device
+
+    def test_unavailable_class_interrupts_automatic_capture(self):
+        auto, dev = self.device()
+        auto.runtime.manual_class_unavailable = True
+        auto.run()
+        auto.runtime.begin_maintenance_capture.assert_not_called()
+        dev.capture.assert_not_called()
 
     def test_transient_rejection_rechecks_stability_then_saves_once(self):
         auto, dev = self.device()

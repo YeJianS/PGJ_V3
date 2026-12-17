@@ -298,6 +298,63 @@ class ManagementAndInboxTests(unittest.TestCase):
         self.client.patch("/api/devices/shared/classes", json={"class_id":"c206", "allowed_class_ids":["c301"]})
         self.assertIsNone(self.client.get("/api/devices").json()["devices"][0]["unlabeled_class_id"])
 
+    def test_manual_capture_is_authorized_immutable_and_independent_of_the_board(self):
+        token = self.store.issue_device_token(
+            device_id="shared", teacher_id="admin1", class_id="c206",
+            allowed_class_ids=["c205"], unlabeled_class_id="c206",
+        )
+        headers = {"Authorization": f"Bearer {token}"}
+        url = "/api/capture-device/events/manual"
+        img = base64.b64encode(_jpeg_bytes()).decode()
+        payload = dict(event_id="fixed", captured_at="2026-12-17T09:00:00+08:00",
+                       original=img, pages=[img, img])
+
+        def send(**extra):
+            return self.client.post(url, headers=headers, json={**payload, **extra})
+
+        self.assertEqual(send().status_code, 422)
+        self.assertEqual(send(manual_class_id="c301").status_code, 403)
+        self.assertFalse(send(manual_class_id="c205").json()["duplicate"])
+        self.assertTrue(send(manual_class_id="c205").json()["duplicate"])
+        self.assertEqual(send(manual_class_id="c206").status_code, 409)
+        self.assertEqual(self.client.post("/api/capture-device/events", headers=headers,
+                                          json=payload).status_code, 409)
+        self.store.save_answer_key(_approved_ak("WB-G2A-2025", 54), approved_by="fixture")
+        self.vlm._responses = [
+            dict(page=54, class_label="206", student_number="01", workbook_prefix=None),
+            dict(page=55, class_label="?", already_teacher_marked=True, workbook_prefix=None),
+            {"fields": {"q1_f1": {"status": "written", "literal": "36"}}},
+        ]
+        self.assertTrue(self.worker.process_one())
+        for pos, status in enumerate(("graded", "archived_marked"), 1):
+            page = self.store.get_capture_page(f"fixed-p{pos}", teacher_id="admin1")
+            self.assertEqual((page["class_id"], page["student_id"], page["status"]),
+                             ("c205", "s205-01", status))
+        self.assertEqual(self.client.get("/api/capture-device/events/fixed", headers=headers).json()["state"],
+                         "complete")
+        self.assertEqual(self.client.get("/api/capture-device/roster", headers=headers).json()[0]["id"], "c206")
+
+        self.assertTrue(send(event_id="revoked", manual_class_id="c205").json()["accepted"])
+        self.store.update_device_classes("shared", teacher_id="admin1", class_id="c206", allowed_class_ids=[])
+        self.assertTrue(self.worker.process_one())
+        page = self.store.get_capture_page("revoked-p1", teacher_id="admin1")
+        self.assertEqual((page["status"], page["class_id"], page["student_id"]), ("unknown_class", None, None))
+
+    def test_manual_class_cannot_be_replaced_by_another_classes_workbook_prefix(self):
+        self.store.upsert_workbook(workbook_id="other", name="经典", grade=3,
+                                   curriculum_file="curriculum-g3.json", prefix_tag="经典")
+        self.store.set_class_workbooks("c206", ["other"], default_workbook_id="other")
+        token = self.store.issue_device_token(device_id="shared", teacher_id="admin1", class_id="c206",
+                                              allowed_class_ids=["c205"], unlabeled_class_id="c205")
+        self.vlm._responses = [dict(page=54, class_label=None, student_number="01", workbook_prefix="经典")]
+        response = self.client.post("/api/capture-device/events/manual",
+            headers={"Authorization": f"Bearer {token}"}, json=dict(event_id="prefix", manual_class_id="c205",
+            captured_at="2026-12-17T09:00:00+08:00", original=base64.b64encode(_jpeg_bytes()).decode()))
+        self.assertTrue(response.json()["accepted"])
+        self.assertTrue(self.worker.process_one())
+        page = self.store.get_capture_page("prefix-p1", teacher_id="admin1")
+        self.assertEqual((page["status"], page["class_id"], page["workbook_id"]), ("unknown_workbook", "c205", None))
+
     def test_blank_source_follows_explicit_prefix_and_common_default(self) -> None:
         _, photo = self.store.store_photo_bytes(_jpeg_bytes())
         candidates = [{"id":"g2", "prefix_tag":""}, {"id":"g3", "prefix_tag":"经典"}]

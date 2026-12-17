@@ -6,10 +6,38 @@ header{padding:10px 20px}header strong{font-size:19px}main{padding:12px 20px 40p
 
 #capture{min-height:0;padding:12px 0}.capture-content{width:100%}#capture h1{font-size:clamp(28px,4vw,52px);margin:0 0 12px}.student-preview{position:relative;width:min(640px,100%);height:min(48vh,400px);margin:0 auto 14px;background:#e1e7e0;border-radius:16px;overflow:hidden;display:grid;place-items:center}.student-preview img{width:100%;height:100%;object-fit:contain;min-height:0}.student-preview p{padding:20px;margin:0;color:#3b5448;font-size:20px}#captureResults{min-height:44px;padding:10px 24px}
 .header-controls{display:flex;align-items:center;gap:10px}header{gap:12px;flex-wrap:wrap}.header-controls button{font-size:14px;padding:7px 12px;min-height:36px}#start{max-width:640px;text-align:left}#results .rg-table tr,#results .rg-table td{height:38px}#results .rg-table td{padding:5px;font-size:16px}#results .rg-cell-button{height:28px;line-height:28px}.class-tabs{border-bottom:1px solid #dbe5dc;margin-bottom:4px;padding-bottom:6px}.class-tabs button{font-weight:600;padding:6px 14px}</style><link rel="stylesheet" href="/assets/results-grid.css"><script src="/assets/results-grid.js"></script>
-<header><div><strong>CAT · 采集端</strong><span id="className"></span></div><div class="header-controls"><button id="start" class="secondary" title="查看采集提示"><span id="deviceSummary" role="status">正在连接本地服务…</span></button><button id="teacherSwitch" class="secondary">切换教师</button></div></header>
+<style>
+#className::before{content:"看板 · "}#className{font-size:15px}
+.header-controls{flex-wrap:wrap}
+#captureClass{display:flex;align-items:center;gap:10px;font-size:15px}
+#classSwitch{display:flex;align-items:center;gap:8px;color:#253e37;background:transparent;padding:6px 0}
+#classSwitch::before{content:"";width:38px;height:22px;border-radius:12px;background:radial-gradient(circle at 11px,white 8px,transparent 9px),#78867f}
+#classSwitch[aria-checked=true]::before{background:radial-gradient(circle at 27px,white 8px,transparent 9px),#286b53}
+#autoClass{color:#62705f}
+#changeClass{font-size:17px;font-weight:600;padding:7px 14px}
+#classDialog{border:0;border-radius:18px;padding:24px;width:min(440px,92vw);color:inherit}
+#classDialog::backdrop{background:#12261e66}
+#classDialog h2{margin:0;font-size:23px}
+#classChoices{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-bottom:16px}
+#classChoices button{font-size:21px;font-weight:600;overflow-wrap:anywhere}
+#classCancel{width:100%;min-height:42px;padding:8px}
+</style>
+<header><div><strong>CAT · 采集端</strong><span id="className"></span></div>
+<div id="captureClass" hidden>
+ <button id="classSwitch" type="button" role="switch" aria-checked="false">手动选班</button>
+ <span id="autoClass">自动识别班级</span>
+ <button id="changeClass" type="button" aria-haspopup="dialog" hidden></button>
+</div>
+<div class="header-controls"><button id="start" class="secondary" title="查看采集提示"><span id="deviceSummary" role="status">正在连接本地服务…</span></button><button id="teacherSwitch" class="secondary">切换教师</button></div></header>
+<dialog id="classDialog" aria-labelledby="classTitle">
+ <h2 id="classTitle">选择采集班级</h2>
+ <p>请先移开作业本。选好后，从下一次拍摄开始固定班级，学号仍自动识别。</p>
+ <div id="classChoices"></div>
+ <button id="classCancel" class="secondary">取消</button>
+</dialog>
 <main>
 
-<section id="setup" hidden class="hero"><h1>请教师先初始化班级</h1><p>这台采集端固定服务一个教室，完成绑定后学生无需切换班级。</p><a href="/maintenance">进入教师维护</a></section>
+<section id="setup" hidden class="hero"><h1>请教师先初始化班级</h1><p>完成绑定并同步名单后，即可自动识别班级或手动选班。</p><a href="/maintenance">进入教师维护</a></section>
 <section id="results" hidden><div class="result-page-tabs class-tabs" id="classTabs" role="tablist" aria-label="班级切换"></div><div class="result-page-tabs" id="assignmentTabs"><span class="tab">班级名单</span></div><div class="result-grid" id="rosters"></div><p id="emptyRoster" hidden>班级名单为空，请教师在数据端导入后同步。</p></section>
 <section id="capture" hidden><div class="capture-content"><h1 id="captureHeading">请放书。</h1><div id="studentPreviewBox" class="student-preview"><img id="studentPreview" alt="当前拍摄区实时预览" hidden><p id="previewHint">开启自动采集后显示拍摄区预览</p></div><button id="captureResults" class="secondary">查结果</button></div></section>
 <div id="message" role="status" aria-live="polite"></div>
@@ -32,6 +60,49 @@ function studentPages(assignments,nowMs){
 function boardList(){if(Array.isArray(state?.boards)&&state.boards.length)return state.boards;if(state?.config)return [{class_id:state.config.class_id,class_name:state.config.class_name||state.config.class_id,default:true,students:state.students||[],assignments:state.assignments||[]}];return []}
 function activeBoard(){const boards=boardList(),defaultCid=state?.default_class_id||state?.config?.class_id||boards[0]?.class_id||null;if(!userSelectedClass||!boards.some(b=>b.class_id===selectedClassId)){selectedClassId=defaultCid;userSelectedClass=false}return {boards,defaultCid,current:boards.find(b=>b.class_id===selectedClassId)||boards[0]||null}}
 function classTabLabel(name){const text=String(name||'').trim();if(!text)return '未命名班';return text.endsWith('班')?text:text+'班'}
+let classRevision=0;
+function drawCaptureClass(){
+ const id=state.manual_class_id,board=boardList().find(b=>b.class_id===id);
+ $('className').hidden=state.view!=='results'||!!state.source?.active;
+ $('captureClass').hidden=!state.config||!!state.source?.active;
+ $('classSwitch').setAttribute('aria-checked',String(!!id));
+ $('autoClass').hidden=!!id;
+ $('changeClass').hidden=!id;
+ if(id)$('changeClass').textContent=state.manual_class_unavailable||!board?'暂停 · 请重新选班 ▾':classTabLabel(board.class_name)+' ▾';
+ if($('captureClass').hidden&&$('classDialog').open)$('classDialog').close();
+}
+async function setCaptureClass(id){
+ if(working)return;
+ working=true;classRevision++;
+ $('classDialog').close();
+ $('classSwitch').disabled=$('changeClass').disabled=true;
+ try{
+  csrf=(await api('/api/session')).csrf;
+  const saved=await api('/api/capture-class',{manual_class_id:id});
+  state.manual_class_id=saved.manual_class_id;
+  state.manual_class_unavailable=false;
+  drawCaptureClass();
+  $('message').textContent='';
+ }catch(e){$('message').textContent='选班未确认，请核对顶部采集状态。'+e.message}
+ finally{working=false;$('classSwitch').disabled=$('changeClass').disabled=false}
+}
+function chooseCaptureClass(){
+ if(working)return;
+ const choices=$('classChoices');
+ choices.replaceChildren();
+ for(const board of boardList()){
+  const b=document.createElement('button');
+  b.type='button';b.disabled=!board.students?.length;
+  b.textContent=classTabLabel(board.class_name)+(b.disabled?'（无名单）':'');
+  b.className=board.class_id===state.manual_class_id?'':'secondary';
+  b.onclick=()=>setCaptureClass(board.class_id);
+  choices.append(b);
+ }
+ $('classDialog').showModal();
+}
+$('classSwitch').onclick=()=>state.manual_class_id?setCaptureClass(null):chooseCaptureClass();
+$('changeClass').onclick=chooseCaptureClass;
+$('classCancel').onclick=()=>$('classDialog').close();
 function drawResults(){const {boards,defaultCid,current}=activeBoard();const cTabs=$('classTabs');cTabs.replaceChildren();cTabs.hidden=!boards.length;for(const board of boards){const b=document.createElement('button');b.type='button';b.setAttribute('role','tab');const on=board.class_id===current?.class_id;b.className=on?'on':'';b.textContent=classTabLabel(board.class_name);b.setAttribute('aria-selected',String(on));b.onclick=()=>{selectedClassId=board.class_id;userSelectedClass=(board.class_id!==defaultCid);assignmentId=null;drawResults()};cTabs.append(b)}$('className').textContent=current?.class_name||state.config?.class_name||'尚未绑定班级';const students=[...(current?.students||[])].sort((a,b)=>a.number.localeCompare(b.number,'zh-CN',{numeric:true}));const pages=studentPages(current?.assignments||[],Date.now());if(!pages.some(a=>a.id===assignmentId))assignmentId=pages[0]?.id||null;const tabs=$('assignmentTabs');tabs.replaceChildren();tabs.hidden=!pages.length;for(const assignment of pages){const b=document.createElement('button');b.className=assignment.id===assignmentId?'on':'';b.textContent=assignment.title;b.setAttribute('aria-selected',String(assignment.id===assignmentId));b.onclick=()=>{assignmentId=assignment.id;drawResults()};tabs.append(b)}const assignment=pages.find(a=>a.id===assignmentId);ResultGrid.render($('rosters'),{students,results:assignment?.results||[],studentView:true,onOpen:(result,student)=>StudentScan.open(result,student,assignment?.page)});$('emptyRoster').hidden=!!students.length;}
 async function playLatest(events){if(!events.length)return;const event=events[events.length-1];if(event.id<=lastVoice)return;lastVoice=event.id;if(!audioReady)return;try{const response=await fetch('/api/voice/'+event.id);if(!response.ok){$('voiceStatus').textContent='语音：本地文件未准备';return}const url=URL.createObjectURL(await response.blob());const audio=new Audio(url);audio.onended=()=>URL.revokeObjectURL(url);await audio.play();$('voiceStatus').textContent='语音：已启用'}catch{$('voiceStatus').textContent='语音：请检查播放权限'}}
 let enteringSource=false;
@@ -39,7 +110,7 @@ async function enterSource(){if(enteringSource)return;enteringSource=true;try{cs
 function render(next){state=next;if(next.source_entry_available)enterSource();state.students.sort((a,b)=>a.number.localeCompare(b.number,'zh-CN',{numeric:true}));$('className').textContent=activeBoard().current?.class_name||state.config?.class_name||'尚未绑定班级';$('deviceSummary').textContent=state.device.connected?'设备预览已连接':state.automatic?.phase==='error'?'设备预览连接异常，请联系教师':state.automatic?.enabled?'正在连接设备预览':'采集预览未开启，请教师开启';$('presence').textContent='台面：'+({empty:'空台',occupied:'占用',unknown:'未知'}[state.device.presence]);$('dataStatus').textContent='数据端：'+(state.sync.connected?'已连接':'未连接，使用最近缓存')+(state.sync.updated_at?' · '+new Date(state.sync.updated_at*1000).toLocaleTimeString():'');
 const auto=state.automatic||{};if(auto.message&&(auto.enabled||auto.phase==='error'))$('deviceSummary').textContent=auto.message;if(auto.enabled)$('voiceStatus').textContent='语音：本机播放';screen(state.view);if(state.view==='capture')document.querySelectorAll('.rg-dialog').forEach(d=>d.close());const fingerprint=JSON.stringify([beijingDay(Date.now()/1000),state.default_class_id,state.boards||null,state.students,state.assignments]);if(lastRoster!==fingerprint){lastRoster=fingerprint;drawResults()}$('start').disabled=!state.students.length;
 const source=state.source||{};if(source.active){$('captureHeading').textContent=state.source_operation?.state==='pending'?state.source_operation.message:(auto.message||source.message);$('captureResults').hidden=true;screen('capture')}else{$('captureResults').hidden=false;$('captureHeading').textContent=((auto.enabled||auto.phase==='error')&&auto.message)||state.prompt||'请放书。'}
-if(!auto.enabled)playLatest(state.voice);updateStudentPreview();}
+drawCaptureClass();if(!auto.enabled)playLatest(state.voice);updateStudentPreview();}
 let previewBusy=false,previewUrl='',previewEpoch=0;
 function clearStudentPreview(message){previewEpoch++;$('studentPreview').hidden=true;$('studentPreview').removeAttribute('src');if(previewUrl)URL.revokeObjectURL(previewUrl);previewUrl='';$('previewHint').textContent=message;$('previewHint').hidden=false}
 function previewAllowed(){return state&&!document.hidden&&state.view==='capture'&&!state.source?.active&&state.automatic?.enabled}
@@ -66,6 +137,6 @@ $('teacherForm').onsubmit=async event=>{event.preventDefault();const button=even
 if(new URLSearchParams(location.search).get('teacher')==='1'){$('teacherSwitch').click();history.replaceState(null,'','/')}
 $('captureResults').onclick=()=>act('/api/back');
 $('start').onclick=()=>{audioReady=true;act('/api/choose')};
-setInterval(async()=>{if(polling||working)return;polling=true;try{render(await api('/api/state'))}catch{clearStudentPreview('本地服务连接中断，预览已暂停');$('deviceSummary').textContent='本地服务连接中断';$('message').textContent='正在重新连接，请勿继续放书或翻页。'}finally{polling=false}},800);
+setInterval(async()=>{if(polling||working)return;polling=true;const revision=classRevision;try{const next=await api('/api/state');if(revision===classRevision)render(next)}catch{clearStudentPreview('本地服务连接中断，预览已暂停');$('deviceSummary').textContent='本地服务连接中断';$('message').textContent='正在重新连接，请勿继续放书或翻页。'}finally{polling=false}},800);
 (async()=>{try{csrf=(await api('/api/session')).csrf;render(await api('/api/state'));const voice=state.voice;if(voice.length)lastVoice=voice[voice.length-1].id}catch{$('message').textContent='本地服务尚未就绪，正在等待恢复。'}})();
 </script></html>

@@ -25,6 +25,12 @@ PAPER_SAVED = '原图已保存，可以翻页或换下一本。'
 PAPER_PROCESSING = '原图已保存，正在检查分页，请稍候。'
 PAPER_HELD = '原图已保存，分页未完成，尚未提交，请教师处理。'
 PAPER_FAILED = '原图已保存，后续处理失败，尚未提交，请教师处理。'
+CLASS_UNAVAILABLE = '所选班级不可用，已暂停采集。请重新选班或关闭手动选班'
+
+
+class CaptureClassUnavailable(ValueError):
+    """A manual selection lost its roster. Never fall back to an automatic shot."""
+
 
 class Collector:
     def __init__(self, root, clock=time.monotonic, recover_inflight=True):
@@ -85,6 +91,9 @@ CREATE TABLE IF NOT EXISTS source_spreads(
         from .retention import initialize
         initialize(self)
         self.session = None
+        # A new process starts in automatic mode. Only saved shots retain the override.
+        self.manual_class_id = None
+        self.manual_class_unavailable = False
         self.view = 'results'
         self.presence = 'unknown'
         self.empty_since = None
@@ -163,6 +172,8 @@ CREATE TABLE IF NOT EXISTS source_spreads(
                 raise ValueError('名单不属于绑定班级')
             with self.db() as db:
                 db.execute('INSERT OR REPLACE INTO roster VALUES(1,?,?)', (json.dumps(classroom, ensure_ascii=False), time.time()))
+            if self.manual_class_id == classroom['id'] and not classroom.get('students'):
+                self.manual_class_unavailable = True
             self.data_connected = True
 
     def cache_boards(self, boards):
@@ -182,6 +193,59 @@ CREATE TABLE IF NOT EXISTS source_spreads(
                             now,
                         ),
                     )
+            if self.manual_class_id and not any(
+                b['class_id'] == self.manual_class_id and b.get('students') for b in boards or []
+            ):
+                self.manual_class_unavailable = True
+
+    def _capture_roster(self, manual_class_id):
+        roster, _ = self.cached_roster()
+        if not manual_class_id or not roster or manual_class_id == roster['id']:
+            return roster
+        with self.db() as db:
+            row = db.execute(
+                'SELECT students_json FROM class_boards WHERE class_id=?', (manual_class_id,)
+            ).fetchone()
+        return dict(id=manual_class_id, students=json.loads(row[0])) if row else None
+
+    def revoke_rosters(self, class_id=None):
+        """An explicit authorization error invalidates the cached grant, even offline."""
+        with self.lock:
+            cfg = self.config()
+            all_classes = class_id is None or not cfg or class_id == cfg['class_id']
+            with self.db() as db:
+                if all_classes:
+                    db.execute('DELETE FROM queries')
+                    db.execute('DELETE FROM roster')
+                    db.execute('DELETE FROM class_boards')
+                else:
+                    db.execute('DELETE FROM class_boards WHERE class_id=?', (class_id,))
+            if self.manual_class_id and (all_classes or class_id == self.manual_class_id):
+                self.manual_class_unavailable = True
+            if all_classes:
+                self.reset_identity('results')
+
+    def set_capture_class(self, manual_class_id):
+        with self.lock:
+            if manual_class_id is not None:
+                roster = self._capture_roster(manual_class_id)
+                if not self.config() or not roster or not roster.get('students'):
+                    raise ValueError('所选班级未授权或名单为空，请同步后重新选择')
+            self.manual_class_id = manual_class_id
+            self.manual_class_unavailable = False
+
+    def _capture_context(self):
+        """Freeze routing and its matching roster before the shutter, under self.lock."""
+        cfg = self.config()
+        roster = self._capture_roster(self.manual_class_id)
+        if self.manual_class_id and (self.manual_class_unavailable or not (roster or {}).get('students')):
+            self.manual_class_unavailable = True
+            raise CaptureClassUnavailable(CLASS_UNAVAILABLE)
+        if not cfg or not roster or not roster.get('students'):
+            raise ValueError('请先绑定班级并同步名单')
+        if roster['id'] != (self.manual_class_id or cfg['class_id']):
+            raise ValueError('名单与采集班级不一致')
+        return dict(config=cfg, roster=roster, manual_class_id=self.manual_class_id)
 
     def cached_boards(self):
         with self.db() as db:
@@ -323,20 +387,20 @@ CREATE TABLE IF NOT EXISTS source_spreads(
             with self.db() as db:
                 intent = db.execute('SELECT context FROM paper_intents WHERE id=?', (bundle.event_id,)).fetchone()
                 existing = db.execute('SELECT * FROM paper_captures WHERE id=?', (bundle.event_id,)).fetchone()
-            if intent:
-                context = json.loads(intent['context'])
-                cfg, roster = context['config'], context['roster']
-            else:
-                # Explicit maintenance import, not a student-accessible event path.
+            stored = json.loads(existing['document']) if existing else None
+            if not intent and existing:
+                # A repeated maintenance import must keep its original selection.
                 cfg = self.config()
-                roster, _ = self.cached_roster()
-                if existing:
-                    # Duplicate maintenance imports reuse the capture-time roster.
-                    roster = dict(id=existing['class_id'], students=json.loads(existing['document'])['roster'])
+                roster = dict(id=existing['class_id'], students=stored['roster'])
+                manual_class_id = stored.get('manual_class_id')
+            else:
+                context = json.loads(intent['context']) if intent else self._capture_context()
+                cfg, roster = context['config'], context['roster']
+                manual_class_id = context.get('manual_class_id')
             if not cfg or not roster or not roster.get('students'):
                 raise ValueError('请教师先绑定班级并同步有效名单')
-            if roster['id'] != cfg['class_id']:
-                raise ValueError('名单与固定班级不一致')
+            if roster['id'] != (manual_class_id or cfg['class_id']):
+                raise ValueError('名单与采集班级不一致')
             # Reuse the durable asset store without creating an upload job or student.
             if not bundle.pages or len(bundle.pages) > 2:
                 raise ValueError('一次采集应包含1～2张处理页')
@@ -346,12 +410,13 @@ CREATE TABLE IF NOT EXISTS source_spreads(
             import re
             if not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}', bundle.event_id):
                 raise ValueError('采集事件标识无效')
-            stored = json.loads(existing['document']) if existing else None
             original, pages, profile = self._paper_assets(bundle, stored)
             document = dict(provider=bundle.provider, captured_at=bundle.captured_at,
                             original=original, pages=pages,
                             roster=[dict(id=s['id'], number=s['number']) for s in roster['students']],
                             version=IDENTITY_VERSION)
+            if manual_class_id:
+                document['manual_class_id'] = manual_class_id
             if profile:
                 document['compression_profile'] = profile
             serialized = json.dumps(document, ensure_ascii=False, sort_keys=True)
@@ -359,11 +424,11 @@ CREATE TABLE IF NOT EXISTS source_spreads(
                 db.execute('BEGIN IMMEDIATE')
                 row = db.execute('SELECT * FROM paper_captures WHERE id=?', (bundle.event_id,)).fetchone()
                 if row:
-                    if row['document'] != serialized or row['class_id'] != cfg['class_id']:
+                    if row['document'] != serialized or row['class_id'] != roster['id']:
                         raise ValueError('同一采集事件的照片、名单或班级冲突')
                     return bundle.event_id
                 db.execute("INSERT INTO paper_captures VALUES(?,?,?,?, 'identity_pending', ?,NULL,NULL,NULL,NULL)",
-                           (bundle.event_id, cfg['class_id'], cfg['device_id'], time.time(), serialized))
+                           (bundle.event_id, roster['id'], cfg['device_id'], time.time(), serialized))
                 db.execute("UPDATE paper_intents SET state='saved' WHERE id=?", (bundle.event_id,))
                 db.execute("INSERT OR IGNORE INTO paper_uploads(capture_id,state,due) VALUES(?,'pending',?)", (bundle.event_id,time.time()))
                 if recovery is not None:
@@ -383,14 +448,12 @@ CREATE TABLE IF NOT EXISTS source_spreads(
                 raise ValueError('教师原稿采集中')
             if self.inflight:
                 raise ValueError('正在取像，请稍候')
-            cfg=self.config();roster,_=self.cached_roster()
-            if not cfg or not roster or not roster.get('students'):
-                raise ValueError('请先连接本班采集授权和名单')
+            context = self._capture_context()
             if shutil.disk_usage(self.root).free<512*1024*1024:
                 raise ValueError('本地空间不足')
             identifier=uuid.uuid4().hex
             with self.db() as db:
-                db.execute("INSERT INTO paper_intents VALUES(?,?,?,'capturing')",(identifier,json.dumps(dict(config=cfg,roster=roster)),time.time()))
+                db.execute("INSERT INTO paper_intents VALUES(?,?,?,'capturing')",(identifier,json.dumps(context),time.time()))
             self.inflight=identifier;self.view='capture'
             self.prompt=PAPER_CAPTURING
             self.hint(self.prompt)
@@ -454,7 +517,11 @@ CREATE TABLE IF NOT EXISTS source_spreads(
             document=json.loads(row['document']);manifest=dict(original=document['original'],pages=document['pages'])
             verified=self.spool.assets(manifest)
             assets=[verified[a['sha256']] for a in [document['original'],*document['pages']]]
-            receipt=source.upload(dict(id=row['capture_id'],captured_at=document['captured_at'],roster_sha256=roster_digest(document['roster'])),assets)
+            event = dict(id=row['capture_id'], captured_at=document['captured_at'],
+                         roster_sha256=roster_digest(document['roster']))
+            if document.get('manual_class_id'):
+                event['manual_class_id'] = document['manual_class_id']
+            receipt = source.upload(event, assets)
             if receipt.get('accepted') is not True or receipt.get('event_id')!=row['capture_id'] or not receipt.get('id'):
                 raise ValueError('接收确认与本次事件不一致')
             with self.db() as db:
@@ -463,6 +530,8 @@ CREATE TABLE IF NOT EXISTS source_spreads(
         except Exception as exc:
             from urllib.error import HTTPError
             rejected=isinstance(exc,HTTPError) and exc.code in (401,403,409,422)
+            if rejected and exc.code in (401, 403):
+                self.revoke_rosters(document.get('manual_class_id') if exc.code == 403 else None)
             with self.db() as db:
                 db.execute("UPDATE paper_uploads SET state=?,due=?,error='UploadFailed',lease_token=NULL,lease_until=NULL WHERE capture_id=? AND lease_token=?",
                            ('review' if rejected else 'retry',time.time()+min(60,2**min(row['attempts']+1,6)),row['capture_id'],token))
@@ -504,9 +573,10 @@ CREATE TABLE IF NOT EXISTS source_spreads(
             # A captured roster snapshot fixes the mapping, but revocation/removal is
             # still checked before making a new student upload job.
             cfg = self.config()
-            current, _ = self.cached_roster()
+            manual_class_id = document.get('manual_class_id')
+            current = self._capture_roster(manual_class_id)
             current_students = (current or {}).get('students', [])
-            if (not cfg or cfg['class_id'] != record['class_id'] or not current
+            if (not cfg or (manual_class_id or cfg['class_id']) != record['class_id'] or not current
                     or current['id'] != record['class_id']
                     or (resolution['state'] == 'resolved' and not any(
                         s['id'] == resolution['student_id'] and s['number'] == resolution['number']
@@ -700,16 +770,12 @@ CREATE TABLE IF NOT EXISTS source_spreads(
             if not (self.connected and self.calibrated and self.armed and self.presence == 'occupied'
                     and not self.inflight and not self.clear_required):
                 raise ValueError('设备或拍摄条件尚未就绪')
-            cfg = self.config()
-            roster, _ = self.cached_roster()
-            if not cfg or not roster or roster['id'] != cfg['class_id'] or not roster['students']:
-                raise ValueError('请先绑定班级并同步名单')
+            context = self._capture_context()
             if shutil.disk_usage(self.root).free < 512*1024*1024:
                 raise ValueError('本地空间不足，请联系教师')
             identifier = uuid.uuid4().hex
-            context = json.dumps(dict(config=cfg, roster=roster), ensure_ascii=False, sort_keys=True)
             with self.db() as db:
-                db.execute("INSERT INTO paper_intents VALUES(?,?,?,'capturing')", (identifier, context, time.time()))
+                db.execute("INSERT INTO paper_intents VALUES(?,?,?,'capturing')", (identifier, json.dumps(context), time.time()))
             self.inflight = identifier
             self.armed = False
             return identifier
@@ -791,6 +857,7 @@ CREATE TABLE IF NOT EXISTS source_spreads(
                 b['default'] = (b['class_id'] == default_class_id)
             return dict(config=cfg, view=self.view if cfg else 'setup', identity_mode='blue_stamp_number',
                         default_class_id=default_class_id, boards=boards,
+                        manual_class_id=self.manual_class_id, manual_class_unavailable=self.manual_class_unavailable,
                         students=(roster or {}).get('students', []), session=self.session,
                         device=dict(connected=self.connected, calibrated=self.calibrated, presence=self.presence,
                                     clear_required=self.clear_required,

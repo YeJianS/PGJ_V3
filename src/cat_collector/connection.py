@@ -78,9 +78,17 @@ class CaptureSource:
         return self.request('/api/capture-device/source-batches/'+batch_id+'/finish', {})
 
     def upload(self,event,assets):
-        return self.request('/api/capture-device/events',dict(event_id=event['id'],captured_at=event['captured_at'],
-            roster_sha256=event['roster_sha256'],
-            original=base64.b64encode(assets[0]).decode(),pages=[base64.b64encode(b).decode() for b in assets[1:]]))
+        path = '/api/capture-device/events'
+        body = dict(event_id=event['id'], captured_at=event['captured_at'],
+                    roster_sha256=event['roster_sha256'],
+                    original=base64.b64encode(assets[0]).decode(),
+                    pages=[base64.b64encode(b).decode() for b in assets[1:]])
+        if event.get('manual_class_id'):
+            # Older servers ignore extra JSON fields on /events. Never let them
+            # silently accept a manually assigned spread in automatic mode.
+            path += '/manual'
+            body['manual_class_id'] = event['manual_class_id']
+        return self.request(path, body)
 
     def status(self,identifier):
         return self.request('/api/capture-device/events/'+identifier)

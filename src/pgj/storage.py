@@ -292,6 +292,7 @@ class PGJStore:
             ("device_tokens", "allowed_class_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("device_tokens", "unlabeled_class_id", "TEXT"),
             ("capture_events", "device_token_hash", "TEXT"),
+            ("capture_events", "manual_class_id", "TEXT"),
             ("device_tokens", "last_seen_at", "TEXT"),
             ("device_tokens", "upload_count", "INTEGER NOT NULL DEFAULT 0"),
         ]
@@ -779,6 +780,7 @@ class PGJStore:
         original_bytes: bytes,
         page_bytes_list: list[bytes],
         device_token_hash: str | None = None,
+        manual_class_id: str | None = None,
     ) -> dict[str, Any]:
         orig_sha = sha256_bytes(original_bytes)
         page_shas = [sha256_bytes(b) for b in page_bytes_list]
@@ -791,6 +793,7 @@ class PGJStore:
             ).fetchone()
             if existing and (
                 existing["device_id"] != device_id or existing["class_id"] != class_id
+                or existing["manual_class_id"] != manual_class_id
                 or existing["original_sha256"] != orig_sha or json.loads(existing["page_shas_json"]) != page_shas
                 or _bj_ts(existing["captured_at"]) != captured_at_bj or existing["roster_sha256"] != roster_sha256
             ):
@@ -810,8 +813,8 @@ class PGJStore:
                 }
             cur = conn.execute(
                 "INSERT INTO capture_events(event_id, teacher_id, class_id, device_id, captured_at, "
-                "roster_sha256, original_sha256, page_shas_json, status, created_at, device_token_hash) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?)",
+                "roster_sha256, original_sha256, page_shas_json, status, created_at, device_token_hash, manual_class_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?)",
                 (
                     event_id,
                     teacher_id,
@@ -823,6 +826,7 @@ class PGJStore:
                     json.dumps(page_shas),
                     now,
                     device_token_hash,
+                    manual_class_id,
                 ),
             )
             seq = cur.lastrowid
@@ -1198,6 +1202,7 @@ class PGJStore:
             "device_id": row["device_id"],
             "captured_at": _bj_ts(row["captured_at"]),
             "device_token_hash": row["device_token_hash"],
+            "manual_class_id": row["manual_class_id"],
             "original_sha256": row["original_sha256"],
             "page_shas": json.loads(row["page_shas_json"]),
         }

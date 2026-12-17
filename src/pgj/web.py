@@ -62,6 +62,11 @@ class CaptureEventBody(BaseModel):
     roster_sha256: str = ""
     original: str
     pages: list[str] = Field(default_factory=list)
+    manual_class_id: str | None = Field(default=None, min_length=1, max_length=100)
+
+
+class ManualCaptureEventBody(CaptureEventBody):
+    manual_class_id: str = Field(min_length=1, max_length=100)
 
 
 class SourceBatchOpenBody(BaseModel):
@@ -480,6 +485,8 @@ def create_app(
     @app.post("/api/capture-device/events")
     def device_accept_event(body: CaptureEventBody, request: Request) -> dict[str, Any]:
         grant = require_device(request)
+        if body.manual_class_id is not None and body.manual_class_id not in _grant_allowed_class_ids(grant):
+            raise HTTPException(status_code=403, detail="设备未授权此班级")
         try:
             orig_bytes = base64.b64decode(body.original, validate=True)
             page_bytes = [base64.b64decode(p, validate=True) for p in body.pages]
@@ -491,6 +498,7 @@ def create_app(
                 device_id=grant["device_id"], captured_at=body.captured_at, roster_sha256=body.roster_sha256,
                 original_bytes=orig_bytes, page_bytes_list=page_bytes,
                 device_token_hash=grant["token_hash"],
+                manual_class_id=body.manual_class_id,
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -498,6 +506,11 @@ def create_app(
             store.increment_device_upload(grant["device_id"], grant["teacher_id"])
             worker.wake()
         return res
+
+    # Older servers ignore unknown JSON fields. A distinct URL prevents silent auto-routing.
+    @app.post("/api/capture-device/events/manual")
+    def device_accept_manual_event(body: ManualCaptureEventBody, request: Request) -> dict[str, Any]:
+        return device_accept_event(body, request)
 
     @app.get("/api/capture-device/events/{identifier}")
     def device_event_status(identifier: str, request: Request) -> dict[str, Any]:

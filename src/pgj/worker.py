@@ -505,6 +505,19 @@ class GradingWorker:
         allowed_classes = self.store.get_device_allowed_classes(
             device_id, teacher_id, fallback_class_id, token_hash=ev["device_token_hash"],
         )
+        manual_id = ev["manual_class_id"]
+        manual_class = next((c for c in allowed_classes if c["id"] == manual_id), None)
+        if manual_id is not None and manual_class is None:
+            # The grant may have changed while queued. Never fall back to a different class.
+            for idx, sha in enumerate(shas, start=1):
+                self.store.upsert_capture_page(
+                    page_id=f"{event_id}-p{idx}", event_id=event_id, position=idx,
+                    teacher_id=teacher_id, class_id=None, workbook_id=None, page=None,
+                    student_id=None, photo_sha256=sha, status="unknown_class",
+                    error_message="手动选择的班级已不在设备授权范围内",
+                )
+            self.store.update_capture_event_status(event_id, "unknown_class")
+            return True
         class_owner_map = {str(c["id"]): str(c["teacher_id"]) for c in allowed_classes if c.get("teacher_id")}
         has_unlabeled_default = any(c["unlabeled_default"] for c in allowed_classes)
 
@@ -539,12 +552,15 @@ class GradingWorker:
                         )
                     )
 
-            verified = for_device(self.store, device_id, headers, allowed_classes)
+            verified = for_device(
+                self.store, device_id, headers, allowed_classes,
+                manual_label=manual_class["name"] if manual_class else None,
+            )
             labels = {h["class_label"] for _, _, h in headers if h and h["class_label"]}
             numbers = {h["student_number"] for _, _, h in headers if h and h["student_number"]}
             prefixes = {h["workbook_prefix"] for _, _, h in headers if h and h["workbook_prefix"]}
             clear_prefixes = {p for p in prefixes if p != "?"}
-            same_student = len(labels) <= 1 and len(numbers) <= 1
+            same_student = (manual_id is not None or len(labels) <= 1) and len(numbers) <= 1
             shared_class = next(iter(labels), None) if same_student else None
             shared_student = next(iter(numbers), None) if same_student else None
             if len(clear_prefixes) == 1:
@@ -563,8 +579,8 @@ class GradingWorker:
                         page_id=page_id,
                         event_id=event_id,
                         position=idx,
-                        teacher_id=teacher_id,
-                        class_id=fallback_class_id if len(allowed_classes) == 1 else None,
+                        teacher_id=manual_class["teacher_id"] if manual_class else teacher_id,
+                        class_id=manual_id or (fallback_class_id if len(allowed_classes) == 1 else None),
                         workbook_id=None,
                         page=None,
                         student_id=None,
@@ -579,9 +595,12 @@ class GradingWorker:
                 eff_student_no = h["student_number"] or shared_student
                 if verified is not None:
                     eff_class_label, eff_student_no = verified
+                if manual_id is not None:
+                    # Keep the observed label for diagnostics, route strictly by the selected ID.
+                    eff_class_label = h["class_label"]
                 raw_prefix = h["workbook_prefix"]
                 eff_prefix = raw_prefix if raw_prefix not in (None, "?") else (shared_prefix or raw_prefix)
-                eff_class_id = self.store.match_class_label(allowed_classes, eff_class_label)
+                eff_class_id = manual_id or self.store.match_class_label(allowed_classes, eff_class_label)
                 eff_wb = (
                     self.store.resolve_workbook_for_class(eff_class_id, eff_prefix)
                     if eff_class_id
@@ -591,7 +610,8 @@ class GradingWorker:
                 # detected workbook prefix (e.g. '精典'), route by prefix within allowed_classes
                 # instead of misfiling into the unlabeled_default class as unknown_workbook.
                 if (
-                    not eff_class_label
+                    manual_id is None
+                    and not eff_class_label
                     and eff_class_id
                     and eff_prefix
                     and eff_prefix != "?"

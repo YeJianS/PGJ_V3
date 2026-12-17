@@ -129,6 +129,11 @@ class Binding(BaseModel):
     class_id: str = Field(min_length=1, max_length=100)
 
 
+class CaptureClass(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    manual_class_id: str | None = Field(min_length=1, max_length=100)
+
+
 class TeacherLogin(BaseModel):
     password: str = Field(max_length=100)
 
@@ -168,7 +173,12 @@ def create_app(root='data/collector', source=None, background_sync=True, capture
         if stamp==capture_connection_stamp:return
         document=json.loads(capture_connection_file.read_text(encoding='utf-8'))
         candidate=CaptureSource(document['url'], document.get('token') or None)
-        classrooms=candidate.classes()
+        try:
+            classrooms=candidate.classes()
+        except HTTPError as exc:
+            if exc.code in (401, 403):
+                runtime.revoke_rosters()
+            raise
         if len(classrooms)!=1 or classrooms[0]['id']!=document['class_id']:
             raise ValueError('采集连接班级不一致')
         runtime.bind(classrooms[0]);source=candidate;capture_connection_stamp=stamp
@@ -196,12 +206,11 @@ def create_app(root='data/collector', source=None, background_sync=True, capture
                     feedback = source.feedback()
                     runtime.cache_results(feedback['class_id'], feedback['assignments'])
                     existing_boards = {b['class_id']: b.get('assignments', []) for b in runtime.cached_boards()}
-                    try:
-                        all_rosters = source.classes(all_classes=True)
-                    except Exception:
-                        all_rosters = [classroom]
+                    # Failed multi-class refreshes must preserve the last authorized
+                    # cache. Only a successful refresh can remove a class.
+                    all_rosters = [classroom] if isinstance(source, FeedbackSource) else source.classes(all_classes=True)
                     if not isinstance(all_rosters, list) or not all_rosters:
-                        all_rosters = [classroom]
+                        raise ValueError('班级列表无效')
                     ordered = [c for c in all_rosters if c.get('id') == cfg['class_id']]
                     if not ordered:
                         ordered = [classroom]
@@ -215,6 +224,12 @@ def create_app(root='data/collector', source=None, background_sync=True, capture
                             try:
                                 other_fb = source.feedback(class_id=cid)
                                 assignments = other_fb.get('assignments', [])
+                            except HTTPError as exc:
+                                if exc.code == 401:
+                                    raise
+                                if exc.code == 403:
+                                    continue
+                                assignments = existing_boards.get(cid, [])
                             except Exception:
                                 assignments = existing_boards.get(cid, [])
                         boards.append(dict(
@@ -228,12 +243,7 @@ def create_app(root='data/collector', source=None, background_sync=True, capture
                 runtime.data_connected = False
                 if exc.code in (401, 403):
                     # Explicit revocation differs from a transient network outage.
-                    with runtime.lock:
-                        with runtime.db() as db:
-                            db.execute('DELETE FROM queries')
-                            db.execute('DELETE FROM roster')
-                            db.execute('DELETE FROM class_boards')
-                        runtime.reset_identity('results')
+                    runtime.revoke_rosters()
             except Exception:
                 # Keep last successful cache; do not expose response bodies or credentials.
                 runtime.data_connected = False
@@ -592,6 +602,14 @@ def create_app(root='data/collector', source=None, background_sync=True, capture
                 raise HTTPException(409, '当前没有学生采集预览')
             try:return Response(automatic.preview_jpeg(),media_type='image/jpeg')
             except ValueError:raise HTTPException(409, '预览暂未更新') from None
+
+    @app.post('/api/capture-class')
+    def capture_class(body: CaptureClass):
+        try:
+            runtime.set_capture_class(body.manual_class_id)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {'manual_class_id': body.manual_class_id}
 
     @app.post('/api/choose')
     def choose():

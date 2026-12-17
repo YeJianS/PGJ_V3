@@ -62,7 +62,7 @@ def candidate(band, templates, contrast):
     return number, bool(has_text), confidence
 
 
-def resolve(bands, readings, templates, classes):
+def resolve(bands, readings, templates, classes, *, manual_label=None):
     """Return one (label, seat) pair. '?' blocks fallback to an unlabeled class."""
     import re
 
@@ -79,11 +79,15 @@ def resolve(bands, readings, templates, classes):
     label = next(iter(labels)) if len(labels) == 1 else None
     left = readings[0][1]
     if strong and has_text and left in classes and len(left) == 3 and (
-            not labels or label in (number, left)):
-        # The only three-digit value was returned as a seat. A clear two-digit
-        # stamp and separate writing must both exist to recover a class.
+            not labels or label in (number, left)) and manual_label in (None, left):
+        # A clear stamp and separate writing recover a class mistaken for a seat.
         label, left = left, number
-    elif (labels and label not in classes) or (not labels and has_text):
+    if manual_label is not None:
+        # Only the class is fixed. Still require the front stamp and reject a second stamp.
+        if manual_label not in classes:
+            return "?", None
+        label = manual_label
+    elif label not in classes and (labels or has_text):
         return "?", None
     if left in (None, "?") and strong:
         left = number
@@ -97,7 +101,7 @@ def resolve(bands, readings, templates, classes):
     return label, number
 
 
-def for_device(store, device_id, headers, allowed_classes):
+def for_device(store, device_id, headers, allowed_classes, *, manual_label=None):
     """A configured scanner must never fall back to unverified page-level routing."""
     import logging
 
@@ -117,7 +121,7 @@ def for_device(store, device_id, headers, allowed_classes):
             return "?", None
         bands = [read_band(store.photo_path(sha)) for _, sha, _ in headers]
         readings = [(h["class_label"], h["student_number"]) for _, _, h in headers]
-        label, seat = resolve(bands, readings, templates, classes)
+        label, seat = resolve(bands, readings, templates, classes, manual_label=manual_label)
         if label is None:
             defaults = [c["name"] for c in allowed_classes if c.get("unlabeled_default")]
             if len(defaults) != 1 or defaults[0] not in classes:

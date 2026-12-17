@@ -16,7 +16,7 @@ from . import calibration
 from .preview import CzurPreview
 from .czur import CzurCapture, CzurSession, CaptureHeld, OnlineAuthUnavailable
 from .runtime import PAPER_QUEUED as DONE, PAPER_HELD as HELD, PAPER_FAILED as FAILED_AFTER_RAW
-from .runtime import PAPER_CAPTURING, PAPER_PROCESSING, PAPER_SAVED
+from .runtime import CLASS_UNAVAILABLE, CaptureClassUnavailable, PAPER_CAPTURING, PAPER_PROCESSING, PAPER_SAVED
 
 # ET28 约一小时无拍摄会休眠关灯。已验证的唤醒是重新打开设备并启动预览，提前于休眠做一次。
 DEVICE_WAKE_SECONDS = 45 * 60
@@ -341,6 +341,10 @@ class AutomaticCapture:
                         self.gate.interrupt()
                         self.update('teacher_preview','教师模式：预览中，点击“开始录作业页”后才会自动拍摄')
                         continue
+                    if not self.source and self.runtime.manual_class_unavailable:
+                        self.gate.interrupt()
+                        self.update('waiting_class',CLASS_UNAVAILABLE)
+                        continue
                     observation=self.detector.observe(frame,sequence,received,time.monotonic())
                     presence=observation.state
                     self.runtime.connected=True;self.runtime.presence=presence
@@ -367,7 +371,11 @@ class AutomaticCapture:
                 if self.stop_event.is_set():break
                 if self.teacher_mode and not self.source:continue
                 source_mode=self.source
-                identifier=uuid.uuid4().hex if source_mode else self.runtime.begin_maintenance_capture()
+                try:
+                    identifier=uuid.uuid4().hex if source_mode else self.runtime.begin_maintenance_capture()
+                except CaptureClassUnavailable:
+                    # Authorization may have changed between preview and shutter.
+                    continue
                 if source_mode:
                     self.update('capturing','正在拍摄作业页，请保持平稳',capture_id=identifier,
                         source_attempts=self.status.get('source_attempts',0)+1,source_result='正在拍摄')
