@@ -267,6 +267,50 @@ class TestVisualAuditCropMatching(unittest.TestCase):
             self.assertFalse(meta["crop_reads"]["q1_f2"]["matched"])
             self.assertEqual(meta["crop_reads"]["q1_f2"]["observed"], "99")
 
+    def test_snap_blank_page_anchors_aligns_drifted_pins_and_skips_open(self) -> None:
+        from PIL import ImageDraw
+        from pgj.visual_audit import snap_blank_page_anchors
+
+        with tempfile.TemporaryDirectory() as tmp:
+            blank = Path(tmp) / "blank.jpg"
+            img = Image.new("RGB", (1000, 1500), "white")
+            draw = ImageDraw.Draw(img)
+            # Draw two printed blank parentheses pairs on the same row (y=300..332 -> cy=211)
+            # Left pair: x=260..340 (cx=300), Right pair: x=660..740 (cx=700)
+            for lx, rx in ((260, 340), (660, 740)):
+                draw.rectangle((lx, 300, lx + 4, 332), fill="black")
+                draw.rectangle((rx - 4, 300, rx, 332), fill="black")
+            # Draw one box on a lower row (y=600..636 -> cy=412, cx=420)
+            draw.rectangle((380, 600, 384, 636), fill="black")
+            draw.rectangle((456, 600, 460, 636), fill="black")
+            img.save(blank, format="JPEG", quality=95)
+
+            ak = {
+                "questions": [],
+                "rules": [
+                    {"rule_id": "r1", "field_ids": ["q1_f1"], "kind": "integer", "expected": 1},
+                    {"rule_id": "r2", "field_ids": ["q1_f2"], "kind": "choice", "accepted": ["米"]},
+                    {"rule_id": "r3", "field_ids": ["q2_f1"], "kind": "open_question", "basis": "解答"},
+                    {"rule_id": "r4", "field_ids": ["q3_f1"], "kind": "integer", "expected": 5},
+                ],
+            }
+            # Simulate VLM rough anchors drifted horizontally onto the question text
+            rough = {
+                "q1_f1": [210, 222],  # drifted 90px left from cx=300
+                "q1_f2": [610, 200],  # drifted 90px left from cx=700
+                "q2_f1": [410, 415],  # open_question near lower slot -> must NOT snap
+                "q3_f1": [850, 800],  # far from any bracket -> stays untouched
+            }
+            snapped, count = snap_blank_page_anchors(blank, ak, rough)
+            self.assertEqual(count, 2)
+            self.assertLessEqual(abs(snapped["q1_f1"][0] - 300), 6)
+            self.assertLessEqual(abs(snapped["q1_f1"][1] - 211), 6)
+            self.assertLessEqual(abs(snapped["q1_f2"][0] - 700), 6)
+            self.assertLessEqual(abs(snapped["q1_f2"][1] - 211), 6)
+            # open_question and distant anchor remain unchanged
+            self.assertEqual(snapped["q2_f1"], [410, 415])
+            self.assertEqual(snapped["q3_f1"], [850, 800])
+
 
 if __name__ == "__main__":
     unittest.main()

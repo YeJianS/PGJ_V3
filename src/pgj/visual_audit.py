@@ -544,8 +544,9 @@ def render_highlighted_question_crop(
 
 BLANK_SLOT_LOCATOR_SYSTEM = (
     "你是小学数学作业本空白原页的【作答空位定位助手】（仅用于教师核对答案表时在原图上显示 q?_f? 对照标号，不参与判分）。\n"
-    "给定一张空白作业页扫描图和本页各题的空号列表，请找出每个空号对应的印刷作答位置（如括号 ( )、分数分子/分母空位、横线或大题空白作答区中心），"
+    "给定一张空白作业页扫描图和本页各题的空号列表，请找出每个空号对应的印刷作答位置（如括号 ( )、方框、分数分子/分母空位、横线或大题空白作答区正中央），"
     "返回整张图上的归一化中心点坐标 [x, y]（整数范围 0 到 1000，左上角为 [0, 0]，右下角为 [1000, 1000]）。\n"
+    "要求：坐标必须精确落在实际供学生写字的空白括号 ( )、方框或横线内部正中央，不要放在题号或题干文字上。\n"
     "注意：同一句话中有多个括号时，严格按从左到右、从上到下的阅读顺序依次对应各 field_id；分数先分子（上）后分母（下）。\n"
     "图形周围的空按图形名称和边的位置对应，不按空号顺序猜测；不确定的空省略。\n"
     "仅输出合法 JSON：{\"anchors\": {\"q1_f1\": [x, y], \"q1_f2\": [x, y], ...}}。"
@@ -565,6 +566,102 @@ def _clamp_point_1000(pt: Any) -> list[int] | None:
     except (TypeError, ValueError):
         return None
     return [max(5, min(995, x)), max(5, min(995, y))]
+
+
+def snap_blank_page_anchors(
+    image_path: Path,
+    answer_key: dict[str, Any],
+    anchors: dict[str, list[int]],
+    *,
+    max_dy: int = 38,
+    max_dx: int = 200,
+) -> tuple[dict[str, list[int]], int]:
+    """Snap VLM rough [x, y] anchors for short fill-in slots onto detected printed blanks.
+
+    Uses the existing blank-page printed bracket/box detector in review_context so q?_f? pins
+    land directly inside printed parentheses/boxes instead of drifting onto surrounding text.
+    Falls back cleanly to the original anchors when cv2 is unavailable or no printed blank is near.
+    """
+    if not anchors or not image_path.is_file():
+        return dict(anchors), 0
+
+    rule_kind_by_fid = {
+        fid: r.get("kind", "")
+        for r in answer_key.get("rules", [])
+        for fid in r.get("field_ids", [])
+    }
+    eligible_fids = [
+        fid
+        for fid in anchors
+        if rule_kind_by_fid.get(fid, "integer") in ("integer", "choice")
+    ]
+    if not eligible_fids:
+        return dict(anchors), 0
+
+    try:
+        from .review_context import _blank_slots
+
+        _, raw_slots = _blank_slots(image_path)
+    except Exception:
+        return dict(anchors), 0
+
+    if not raw_slots:
+        return dict(anchors), 0
+
+    # Convert detected (l, t, r, b) in 1000x1500 space into deduplicated 0..1000 centers
+    centers: list[tuple[int, int]] = []
+    for l, t, r, b in raw_slots:
+        cx = max(5, min(995, int(round((l + r) / 2.0))))
+        cy = max(5, min(995, int(round(((t + b) / 2.0) / 1.5))))
+        if any(abs(cx - ox) <= 10 and abs(cy - oy) <= 10 for ox, oy in centers):
+            continue
+        centers.append((cx, cy))
+
+    if not centers:
+        return dict(anchors), 0
+
+    # Weighted one-to-one matching prioritizing same-row alignment (vertical drift is rare)
+    candidates: list[tuple[float, str, int]] = []
+    for fid in eligible_fids:
+        ax, ay = anchors[fid][0], anchors[fid][1]
+        for s_idx, (cx, cy) in enumerate(centers):
+            dy = abs(cy - ay)
+            dx = abs(cx - ax)
+            if dy <= max_dy and dx <= max_dx:
+                candidates.append((dy * 6.0 + dx, fid, s_idx))
+
+    candidates.sort(key=lambda item: item[0])
+    assigned: dict[str, tuple[int, int]] = {}
+    used_slots: set[int] = set()
+    for _cost, fid, s_idx in candidates:
+        if fid in assigned or s_idx in used_slots:
+            continue
+        assigned[fid] = centers[s_idx]
+        used_slots.add(s_idx)
+
+    # Prevent left-to-right crossing among anchors snapped onto the same printed line
+    rows: list[list[str]] = []
+    for fid in assigned:
+        cy = assigned[fid][1]
+        placed = False
+        for row in rows:
+            if abs(assigned[row[0]][1] - cy) <= 18:
+                row.append(fid)
+                placed = True
+                break
+        if not placed:
+            rows.append([fid])
+    for row in rows:
+        if len(row) >= 2:
+            fids_by_orig_x = sorted(row, key=lambda f: anchors[f][0])
+            pts_by_cx = sorted((assigned[f] for f in row), key=lambda p: p[0])
+            for fid, pt in zip(fids_by_orig_x, pts_by_cx, strict=True):
+                assigned[fid] = pt
+
+    snapped = dict(anchors)
+    for fid, (cx, cy) in assigned.items():
+        snapped[fid] = [cx, cy]
+    return snapped, len(assigned)
 
 
 def locate_blank_page_slots(
@@ -612,9 +709,12 @@ def locate_blank_page_slots(
             if pt is not None:
                 anchors[fid] = pt
 
+    anchors, snapped_count = snap_blank_page_anchors(image_path, answer_key, anchors)
+
     meta = {
         "model": resp.model,
         "input_sha256": resp.input_sha256,
         "usage": asdict(resp.usage),
+        "snapped_count": snapped_count,
     }
     return anchors, meta
