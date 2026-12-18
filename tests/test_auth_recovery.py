@@ -1,12 +1,13 @@
 import json
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 from PIL import Image
 
 from cat_collector.automatic import AutomaticCapture
-from cat_collector.czur import CzurSession, OnlineAuthUnavailable
+from cat_collector.czur import CzurSession, OnlineAuthUnavailable, OriginalTooLarge, store_encoded_original
+from cat_images import ImagePolicyError
 
 
 class AuthRecoveryTests(unittest.TestCase):
@@ -86,3 +87,52 @@ class AuthRecoveryTests(unittest.TestCase):
         auto.stop_event.wait.return_value = True
         self.assertIsNone(auto.recover_auth(dev, 0))
         dev.connect.assert_not_called()
+
+    def test_oversized_original_is_identified_only_before_storage(self):
+        with patch('cat_images.encode', side_effect=ImagePolicyError('too large')) as encode, \
+                patch('cat_collector.czur.save_bytes') as save:
+            with self.assertRaises(OriginalTooLarge):
+                store_encoded_original(b'frame', Path('unused'))
+            encode.assert_called_once_with(b'frame', force_jpeg=True, progressive_fallback=True)
+            save.assert_not_called()
+        with patch('cat_images.encode', return_value=b'x'), \
+                patch('cat_collector.czur.save_bytes', side_effect=ImagePolicyError('unknown')):
+            with self.assertRaises(ImagePolicyError) as exc:
+                store_encoded_original(b'frame', Path('unused'))
+            self.assertNotIsInstance(exc.exception, OriginalTooLarge)
+
+    def test_oversize_requires_clear_then_stable_replacement(self):
+        auto, dev = self.device()
+        auto.update('empty', 'ready', enabled=True)
+        dev.capture_for_paging = Mock(side_effect=[OriginalTooLarge(), None])
+        def frames():
+            for t, state in enumerate(['occupied'] * 6 + ['empty', 'unknown', 'empty']
+                                      + ['occupied'] * 3 + ['empty'] * 2 + ['occupied'] * 7):
+                auto.detector.observe.return_value.state = state
+                yield Image.new('RGB', (240, 180), 'white' if t < 3 or t >= 14 else 'silver'), t
+                if 2 <= t <= 12:
+                    self.assertEqual(auto.snapshot()['phase'], 'waiting_clear')
+                    self.assertEqual(auto.snapshot()['count'], 0)
+                    self.assertTrue(auto.snapshot()['enabled'])
+                if t == 13:
+                    self.assertIn('重拍', auto.snapshot()['message'])
+                self.assertEqual(dev.capture_for_paging.call_count, int(t >= 2) + int(t >= 16))
+            auto.stop_event.set()
+        dev.next_frame.side_effect = frames()
+        auto.run()
+        self.assertTrue(auto.stop_event.is_set())
+        auto.runtime.fail_capture.assert_called_once()
+        dev.connect.assert_called_once()
+        self.assertEqual(auto.snapshot()['count'], 1)
+        auto.speak.assert_any_call('刚才未拍好，请重新放好作业本。')
+
+    def test_unknown_policy_error_or_save_failure_still_stops(self):
+        def received(identifier, save):
+            save('original.jpg', 'time')
+        for failure in (ImagePolicyError(), received):
+            auto, dev = self.device()
+            auto.runtime.save_raw_photo.side_effect = OriginalTooLarge()
+            dev.capture.side_effect = failure
+            auto.run()
+            dev.capture.assert_called_once()
+            self.assertEqual(auto.snapshot()['phase'], 'error')
