@@ -34,6 +34,28 @@ MODEL_PRICING_CNY_PER_1M: dict[str, tuple[float, float]] = {
     "MiniMax-M4": (5.0, 20.0),
 }
 GLM_CACHED_CNY_PER_1M = {"glm-5.3-flash": 0.23, "glm-4.6v": 0.2, "glm-4.6v-flashx": 0.03}
+GLM_CHAT_ENDPOINT = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+GLM_CY_MODELS = frozenset({"glm-4.6v", "glm-4.6v-flashx", "glm-5.3-flash"})
+
+
+def _uses_glm_cy(model: str, endpoint: str) -> bool:
+    """Scope the CY credential to the three requested models at the official endpoint."""
+    return (
+        model.lower() in GLM_CY_MODELS
+        and endpoint.rstrip("/") == GLM_CHAT_ENDPOINT
+        and "PGJ_GLM_CY_API_KEY" in os.environ
+    )
+
+
+def _model_key(model: str, endpoint: str, key_env: str) -> str:
+    if _uses_glm_cy(model, endpoint):
+        key_env = "PGJ_GLM_CY_API_KEY"
+    elif key_env.upper() == "PGJ_GLM_CY_API_KEY":
+        raise ValueError("PGJ_GLM_CY_API_KEY requires a supported GLM model and endpoint")
+    key = os.environ[key_env].strip()
+    if not key:
+        raise ValueError(f"{key_env} is empty")
+    return key
 
 
 @dataclass(frozen=True)
@@ -137,13 +159,14 @@ class VLMClient:
         *,
         endpoint: str | None = None,
         api_key: str | None = None,
+        key_env: str = "PGJ_VLM_API_KEY",
         model: str | None = None,
         timeout_seconds: float | None = None,
     ) -> None:
         load_dotenv()
         self.endpoint = endpoint or os.environ["PGJ_VLM_ENDPOINT"]
-        self.api_key = api_key or os.environ["PGJ_VLM_API_KEY"]
         self.model = model or os.environ.get("PGJ_VLM_MODEL", "glm-5.3-flash")
+        self.api_key = api_key or _model_key(self.model, self.endpoint, key_env)
         self.timeout_seconds = timeout_seconds or float(
             os.environ.get("PGJ_VLM_TIMEOUT_SECONDS", "180")
         )
@@ -160,7 +183,8 @@ class VLMClient:
     @classmethod
     def for_display_locator(cls) -> "VLMClient":
         load_dotenv()
-        return cls(endpoint=os.getenv("PGJ_LOCATOR_ENDPOINT"), api_key=os.getenv("PGJ_LOCATOR_API_KEY"),
+        key_env = "PGJ_LOCATOR_API_KEY" if os.getenv("PGJ_LOCATOR_API_KEY") else "PGJ_VLM_API_KEY"
+        return cls(endpoint=os.getenv("PGJ_LOCATOR_ENDPOINT"), key_env=key_env,
                    model=os.getenv("PGJ_LOCATOR_MODEL"))
 
     @classmethod
@@ -174,9 +198,9 @@ class VLMClient:
                     "PGJ_DRAFTER_ENDPOINT",
                     "https://api.minimaxi.com/v1/chat/completions"
                     if drafter_model.lower().startswith("minimax")
-                    else "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+                    else GLM_CHAT_ENDPOINT,
                 ),
-                api_key=os.environ["PGJ_DRAFTER_API_KEY"],
+                key_env="PGJ_DRAFTER_API_KEY",
                 model=drafter_model or "MiniMax-M4",
             )
         minimax_key = os.environ.get("PGJ_MINIMAX_KEY") or os.environ.get("PGJ_MINIMAX_API_KEY")
@@ -192,14 +216,13 @@ class VLMClient:
                     360.0, float(os.environ.get("PGJ_VLM_TIMEOUT_SECONDS", "180"))
                 ),
             )
-        if os.environ.get("PGJ_GLM_API_KEY"):
+        glm_endpoint = os.environ.get("PGJ_GLM_ENDPOINT", GLM_CHAT_ENDPOINT)
+        glm_model = drafter_model or "glm-5.3-flash"
+        if os.environ.get("PGJ_GLM_API_KEY") or _uses_glm_cy(glm_model, glm_endpoint):
             return cls(
-                endpoint=os.environ.get(
-                    "PGJ_GLM_ENDPOINT",
-                    "https://open.bigmodel.cn/api/paas/v4/chat/completions",
-                ),
-                api_key=os.environ["PGJ_GLM_API_KEY"],
-                model=drafter_model or "glm-5.3-flash",
+                endpoint=glm_endpoint,
+                key_env="PGJ_GLM_API_KEY",
+                model=glm_model,
             )
         return cls()
 

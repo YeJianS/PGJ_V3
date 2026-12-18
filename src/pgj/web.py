@@ -31,7 +31,7 @@ from .drafter import (
     materialize_question_figures,
     normalize_blank_image_bytes,
 )
-from .collector_feedback import grade_summary, omitted_labels, question_numbers, student_verdicts
+from .collector_feedback import device_summary, omitted_labels, question_numbers, student_verdicts
 from .report_data import class_report_data
 from .service import _sha256_json, build_exception_list, needs_teacher, visible_field
 from .storage import PGJStore, UNASSIGNED_WORKBOOK_ID
@@ -606,6 +606,9 @@ def create_app(
 
     def focus_geometry(sub: dict, photo: Path, question: dict, targets: list, fid: str,
                        *, slots: dict, cache_only: bool = False, whole: bool = False) -> dict:
+        if sub["run"]["records"].get(fid, {}).get("source") == "drawing":
+            # A printed bracket or generated locator cannot measure a freehand line.
+            return evidence_boxes(sub["run"]["records"], [fid])
         args = (photo, sub["id"], question["question_id"], question.get("title", ""), targets)
         cached = scan_boxes.get(*args, wait=False, cache_only=True)
         boxes = field_geometry(sub["run"]["records"], fid, slots, cached)
@@ -692,9 +695,9 @@ def create_app(
         questions = scan_questions(rec)
         verdicts = student_verdicts(rec["run"], rec["overrides"])
         numbers = question_numbers(questions, verdicts)
-        summary = grade_summary(verdicts, numbers, objective_only=rec["run"].get("scope") == "objective",
-                                omitted=omitted_labels(rec["run"]))
-        detail.update({key: summary[key] for key in ("summary", "incorrect_questions", "review_questions")})
+        summary = device_summary(rec["run"], questions, verdicts)
+        detail.update({key: summary[key] for key in ("summary", "incorrect_questions", "review_questions", "omission")
+                       if key in summary})
         detail["source"] = "teacher_review" if rec["overrides"] else "machine"
         missing = {fid for fid, verdict in verdicts.items() if verdict != "correct"}
         slots = aligned_slots(rec, photo) if missing else {}
@@ -706,9 +709,12 @@ def create_app(
             args = (photo, identifier, question["question_id"], question.get("title", ""), targets)
             cached = scan_boxes.get(*args, wait=False, cache_only=True)
             for fid in fields:
-                boxes = field_geometry(rec["run"]["records"], fid, slots, cached) or cached
-                if not boxes:
-                    boxes = scan_boxes.get(*args, wait=False)
+                if rec["run"]["records"][fid].get("source") == "drawing":
+                    boxes = evidence_boxes(rec["run"]["records"], [fid])
+                else:
+                    boxes = field_geometry(rec["run"]["records"], fid, slots, cached) or cached
+                    if not boxes:
+                        boxes = scan_boxes.get(*args, wait=False)
                 box = (boxes.get("focus_boxes") or {}).get(fid)
                 scope = "nearby" if boxes.get("nearby") else "field"
                 if not box:
@@ -1476,6 +1482,7 @@ def create_app(
                 "actionable": cp_data.get("actionable_count", 0),
                 "archived_marked": counts.get("archived_marked", 0),
                 "skipped_blank": counts.get("skipped_blank", 0),
+                "blank_candidate": counts.get("blank_candidate", 0),
             },
         }
 
@@ -1707,6 +1714,7 @@ def create_app(
                         )),
                         "effective_verdict": eff_state,
                         "reason": rec["reason"],
+                        **({"drawing_note": rec["review_note"]} if rec.get("source") == "drawing" else {}),
                         "teacher_verdict": ov["teacher_verdict"] if ov else None,
                         "teacher_note": ov["teacher_note"] if ov else "",
                         "highlight_url": hl_url,
@@ -1852,7 +1860,11 @@ def create_app(
             boxes = focus_geometry(sub, photo, question, targets, field_id, slots=aligned_slots(sub, photo),
                                    cache_only=machine_correct, whole=mode == "question")
         elif targets:
-            boxes = scan_boxes.get(photo, submission_id, question_id, question.get("title", ""), targets, wait=True)
+            fields = [t["field_id"] for t in targets]
+            if all(sub["run"]["records"][fid].get("source") == "drawing" for fid in fields):
+                boxes = evidence_boxes(sub["run"]["records"], fields)
+            else:
+                boxes = scan_boxes.get(photo, submission_id, question_id, question.get("title", ""), targets, wait=True)
         # Old links may carry a stale state. Always draw the teacher's stored decision.
         if field_id and field_id not in sub["overrides"] and state in ("correct", "incorrect", "uncertain"):
             field_states[field_id] = state
@@ -1945,10 +1957,12 @@ def create_app(
 
     # --- Teacher: Capture Exception Inbox (Unrecognized / Awaiting Answer Key / Archived) ---
     @app.get("/api/capture-pages")
-    def list_capture_pages(request: Request, status: str = "actionable") -> dict[str, Any]:
+    def list_capture_pages(request: Request, status: str = "actionable", offset: int = 0) -> dict[str, Any]:
         teacher = require_teacher(request)
+        if not 0 <= offset <= 2**63 - 1:
+            raise HTTPException(status_code=422, detail="照片列表起点无效")
         is_admin = bool(teacher.get("is_admin"))
-        data = store.list_capture_pages(teacher["id"], status_filter=status, is_admin=is_admin)
+        data = store.list_capture_pages(teacher["id"], status_filter=status, is_admin=is_admin, offset=offset)
         classes = _visible_classes(teacher)
         students_by_class = {
             c["id"]: store.list_students_for_class(c["id"], include_inactive=False) for c in classes
@@ -1986,16 +2000,19 @@ def create_app(
             allowed_cls = {c["id"] for c in _visible_classes(teacher)}
             if body.class_id not in allowed_cls:
                 raise HTTPException(status_code=403, detail="无权指定该班级")
-        updated = store.resolve_capture_page(
-            page_id,
-            teacher_id=teacher["id"],
-            is_admin=is_admin,
-            class_id=body.class_id,
-            student_id=body.student_id,
-            workbook_id=body.workbook_id,
-            page=body.page,
-            force_unmarked=body.force_unmarked,
-        )
+        try:
+            updated = store.resolve_capture_page(
+                page_id,
+                teacher_id=teacher["id"],
+                is_admin=is_admin,
+                class_id=body.class_id,
+                student_id=body.student_id,
+                workbook_id=body.workbook_id,
+                page=body.page,
+                force_unmarked=body.force_unmarked,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         if not updated:
             raise HTTPException(status_code=404, detail="采集记录不存在")
         worker.wake()

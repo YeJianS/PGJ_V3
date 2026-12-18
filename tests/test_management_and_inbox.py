@@ -690,6 +690,55 @@ class ManagementAndInboxTests(unittest.TestCase):
         self.assertTrue(anc2.get("cached"))
         self.assertNotIn("box", self.store.get_answer_key("WB-G2A-2025", 55)["questions"][0]["fields"][0])
 
+    def test_blank_candidate_is_recoverable_and_does_not_count_as_a_grade(self):
+        sha, _ = self.store.store_photo_bytes(_jpeg_bytes())
+        context = dict(event_id="event", teacher_id="admin1", class_id="c205", workbook_id="WB-G2A-2025",
+                       page=50, student_id="s205-01", photo_sha256=sha, status="blank_candidate")
+        for pos in (1, 2):
+            self.store.upsert_capture_page(page_id=f"candidate{pos}", position=pos, **context,
+                                           blank_run={"private_readings": True} if pos == 1 else None)
+        self.assertEqual(self.store.build_device_feedback("c205")["assignments"], [])
+        self.assertEqual(self.store.list_capture_pages("other", status_filter="blank_candidate")["items"], [])
+        self.assertEqual(self.client.get("/api/capture-pages").json()["actionable_count"], 0)
+        queue = self.client.get("/api/queue/status").json()["grading_queue"]
+        self.assertEqual(queue["blank_candidate"], 2)
+        url = "/api/capture-pages?status=blank_candidate"
+        inbox = self.client.get(url).json()
+        self.assertNotIn("private_readings", str(inbox))
+        self.assertEqual(self.client.get(url + "&offset=1").json()["items"], inbox["items"][1:])
+        self.assertEqual(self.client.get(url + "&offset=-1").status_code, 422)
+        self.assertEqual(self.client.get("/api/capture-pages/candidate1/photo").content, _jpeg_bytes())
+        for body in ({"class_id": "c206"}, {"class_id": "c206", "student_id": "s205-01"}):
+            self.assertEqual(self.client.post("/api/capture-pages/candidate1/resolve", json=body).status_code, 422)
+        self.assertEqual(len(self.client.get(url).json()["items"]), 2)
+        response = self.client.post("/api/capture-pages/candidate1/resolve", json={"force_unmarked": False})
+        self.assertEqual(response.json()["item"]["status"], "requeued")
+        self.assertTrue(self.store.claim_next_requeued_capture_page()["force_unmarked"])
+        self.assertEqual(self.client.post("/api/capture-pages/candidate2/discard").status_code, 200)
+        self.assertEqual(self.client.get(url).json()["items"], [])
+        with self.store._conn() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM blank_candidate_runs").fetchone()[0], 1)
+
+    def test_device_shows_omitted_questions_on_both_roster_and_scan(self):
+        token = self.client.post("/api/devices", json={"device_id":"board","class_id":"c205"}).json()["token"]
+        headers = {"Authorization": f"Bearer {token}"}
+        sha, _ = self.store.store_photo_bytes(_jpeg_bytes())
+        self.store.save_submission(
+            submission_id="partial", teacher_id="admin1", class_id="c205", student_id="s205-01",
+            run={"workbook_id":"WB-G2A-2025", "page":12, "scope":"objective",
+                 "frozen_inputs":{"photo_sha256":sha}, "records":{"a":{"verdict":"correct"}},
+                 "excluded_fields":["b","c"], "display_questions":[
+                     {"question_id":"one","title":"5. 计算","fields":[{"field_id":"a"}]},
+                     {"question_id":"two","title":"6. 作图","fields":[{"field_id":"b"},{"field_id":"c"}]},
+                 ]},
+        )
+        board = self.client.get("/api/capture-device/feedback", headers=headers).json()
+        first = board["assignments"][0]["results"][0]["first_scan"]
+        self.assertEqual(first["grade"], "已批全对")
+        self.assertEqual(first["omission"], {"short": "未批1题", "note": "第6题未批"})
+        detail = self.client.get("/api/capture-device/scans/partial", headers=headers).json()
+        self.assertEqual(detail["omission"], first["omission"])
+
     def test_collector_realtime_feedback_and_student_scan_marks(self) -> None:
         self.store.save_answer_key(_approved_ak("WB-G2A-2025", 50), approved_by="admin")
         dev = self.client.post(

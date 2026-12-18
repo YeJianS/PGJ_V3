@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -24,13 +23,13 @@ from dotenv import load_dotenv
 
 from pgj.evaluator import evaluate_field, summarize_metrics
 from pgj.service import grade_submission
-from pgj.vlm import VLMClient
+from pgj.vlm import GLM_CHAT_ENDPOINT, VLMClient
 
 BM_DIR = Path("data/benchmark")
 PAGES = (45, 46, 48, 49, 50)
 
 MODEL_ENDPOINTS = {
-    "glm-": ("https://open.bigmodel.cn/api/paas/v4/chat/completions", "PGJ_GLM_API_KEY"),
+    "glm-": (GLM_CHAT_ENDPOINT, "PGJ_GLM_API_KEY"),
     "qwen": ("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "PGJ_VLM_API_KEY"),
 }
 
@@ -41,7 +40,7 @@ def make_client(model: str) -> VLMClient:
     load_dotenv()
     for prefix, (endpoint, key_env) in MODEL_ENDPOINTS.items():
         if model.startswith(prefix):
-            return VLMClient(endpoint=endpoint, api_key=os.environ[key_env], model=model)
+            return VLMClient(endpoint=endpoint, key_env=key_env, model=model)
     raise SystemExit(f"Unknown model family: {model}")
 
 

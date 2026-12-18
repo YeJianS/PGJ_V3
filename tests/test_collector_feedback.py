@@ -6,13 +6,27 @@ from unittest.mock import Mock
 
 from PIL import Image
 
-from pgj.collector_feedback import grade_summary, question_numbers
+from pgj.collector_feedback import device_summary, grade_summary, question_numbers
 from pgj.storage import PGJStore
 from pgj.time_utils import iso_to_epoch_seconds
 from pgj.visual_audit import ScanBoxCache
 
 
 class CollectorFeedbackTests(unittest.TestCase):
+    def test_partial_numbering_does_not_merge_questions_or_expose_rubrics(self):
+        questions = [
+            {"title": "2. 计算", "fields": [{"field_id": "a"}]},
+            {"title": "填空", "fields": [{"field_id": "b"}, {"field_id": "extra", "prompt_label": "private"}]},
+        ]
+        run = {"scope": "objective", "excluded_fields": ["extra"], "display_questions": questions}
+        result = device_summary(run, questions, {"a": "incorrect", "b": "incorrect"})
+        self.assertEqual(result["grade"], "错2题")
+        self.assertEqual(result["omission"]["note"], "第2题有1处未批")
+        self.assertNotIn("private", str(result))
+        self.assertNotIn("extra", str(result))
+        run["excluded_fields"] = ["legacy-id"]
+        self.assertNotIn("legacy-id", str(device_summary(run, questions, {"a": "correct"})))
+
     def test_first_scan_and_arrival_use_capture_time_even_after_late_upload(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = PGJStore(Path(tmp))

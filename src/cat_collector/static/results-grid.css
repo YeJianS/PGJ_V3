@@ -10,6 +10,8 @@
 .rg-dialog{max-width:min(640px,90vw);max-height:85vh;border:1px solid #c3d1c1;border-radius:12px;padding:24px;color:#294236;overflow:auto}.rg-dialog p{white-space:pre-wrap;overflow-wrap:anywhere}.rg-dialog::backdrop{background:#20382b66}
 .result-page-tabs{display:flex;gap:6px;overflow-x:auto;padding:4px 0 8px;min-height:36px}.result-page-tabs button{flex:0 0 auto;font:inherit;font-size:14px;padding:6px 12px;min-height:32px;border:1px solid #cbd9c9;border-radius:6px;background:#fff;color:#345542;cursor:pointer}.result-page-tabs button.on{background:#286b53;color:#fff;border-color:#286b53}
 .result-legend{font-size:12px;color:#6e7d6e;margin:5px 0 8px;line-height:1.5}
+.result-grid .rg-table td.rg-partial,.result-grid .rg-partial .rg-cell-button{white-space:normal;line-height:1.25;height:auto}
+.result-grid .rg-omission{display:inline-block;color:#805019;background:#fff3da;border-radius:4px;white-space:nowrap;font-size:12px;padding:1px 4px;margin-left:4px;vertical-align:middle}
 
 .result-grid input[type=checkbox]{width:15px;height:15px;padding:0;min-height:0;margin:0;vertical-align:middle;cursor:pointer}.result-grid .rg-highlight{outline:2px solid #d39b40;outline-offset:-2px}
 

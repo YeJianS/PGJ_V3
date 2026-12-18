@@ -16,7 +16,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8766, help="Bind port (default 8766, legacy compatible)")
     parser.add_argument("--data-dir", type=Path, default=Path("data/runtime"), help="Private runtime data dir")
     parser.add_argument("--objective-only", action="store_true",
-                        help="Opt in to GLM objective-only grading (requires the capture extra and PGJ_GLM_API_KEY)")
+                        help="GLM objective grading (capture extra, PGJ_GLM_API_KEY for OCR, PGJ_GLM_CY_API_KEY for readers)")
     parser.add_argument("--prelocate-reviews", action="store_true",
                         help="Allow billed display locator calls for new exceptions before teacher review")
     parser.add_argument(

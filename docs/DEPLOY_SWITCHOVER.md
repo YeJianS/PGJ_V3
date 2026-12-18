@@ -28,13 +28,16 @@ sudo -u pgj /srv/pgj/v3/app/.venv/bin/pip install -e /srv/pgj/v3/app
 
 ### 2.2 配置生产 `.env`（权限 `600`，属主 `pgj:pgj`，严禁入 Git）
 
-在 `/srv/pgj/v3/app/.env` 中写入生产按量计费配置。普通批改使用 `PGJ_VLM_MODEL`，客观题模式使用 `PGJ_GLM_API_KEY` 和代码中指定的四个模型。
+在 `/srv/pgj/v3/app/.env` 中写入生产按量计费配置。普通批改使用 `PGJ_VLM_MODEL`。智谱官方聊天接口的 `glm-4.6v`、`glm-4.6v-flashx` 和 `glm-5.3-flash` 使用 `PGJ_GLM_CY_API_KEY`，包括客观题读图、复查和模型基准。口算和定位用的 `glm-ocr` 继续使用 `PGJ_GLM_API_KEY`。其他模型及自定义地址沿用各自凭据。
+
+旧安装缺少 CY 变量时保留原有密钥选择。显式配置为空白时，三个模型初始化会报错，避免静默改用其他账户。换密钥后在队列空闲时重启数据端，核对三个模型用新值且 OCR 保持原值。不要在命令行、日志或健康接口打印凭据。
 
 ```ini
 PGJ_VLM_ENDPOINT=https://open.bigmodel.cn/api/paas/v4/chat/completions
 PGJ_VLM_API_KEY=<智谱按量计费 Key>
 PGJ_VLM_MODEL=glm-5.3-flash
-PGJ_GLM_API_KEY=<智谱按量计费 Key>
+PGJ_GLM_API_KEY=<智谱 OCR 原有 Key>
+PGJ_GLM_CY_API_KEY=<上述三种智谱模型专用 Key>
 PGJ_DRAFTER_MODEL=glm-5.3-flash
 ```
 

@@ -39,7 +39,8 @@ window.StudentScan=(()=>{
    const response=await fetch('/api/scans/'+encodeURIComponent(result.submission_id),{cache:'no-store'});const data=await response.json();if(!response.ok)throw Error(data.detail||'扫描图暂时不可用');
    if(!d.open)return;setTitle(data.page||result.page||pageNumber);connection.textContent=data.source==='teacher_marked_archive'?data.summary:'';
    const related=[...new Set((data.marks||[]).filter(m=>m.related).map(m=>m.label))];
-   if(related.length)connection.textContent=related.join('；');
+   const omission=data.omission?.note||result.omission?.note||(result.grade==='已批全对'?'本页还有未批的题目':'');
+   connection.textContent=[connection.textContent,omission,...related].filter(Boolean).join('；');
    const missing=[...new Set((data.unlocated||[]).map(m=>m.label+(m.verdict==='incorrect'?'（有错）':'（待定）')))];fallback.textContent=missing.length?'以下题目暂未可靠定位，请按题号查看：'+missing.join('、'):'';
    overlay.replaceChildren();for(const mark of data.marks||[]){const r=mark.region;const shape=document.createElementNS(svgNS,'rect');
     for(const [key,value]of Object.entries({x:r.x,y:r.y,width:r.width,height:r.height}))shape.setAttribute(key,String(value));

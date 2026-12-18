@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from PIL import Image
 
+from .blank_routing import approved_source, blank_review_reason, empty_frame, precheck_blank
 from .service import grade_submission
 from .stamp_routing import for_device
 from .storage import PGJStore, workbook_by_prefix
@@ -23,7 +24,9 @@ PRECHECK_SYSTEM_PROMPT = (
     "  \"workbook_prefix\": 只读页面左下角或右下角印刷页码附近（左侧、上方或下方）的手写册名（如“练习”“精典”“经典”，铅笔或水笔所写都要仔细看）。无手写册名填 null，有字但读不清填 \"?\"，勿据印刷内容猜册名,\n"
     "  \"class_label\": 从页顶同一行“班级：301  学号：07”分别取值，此项只填班号。只有学号时填 null，写了班级但数字残缺或看不清填 \"?\"，勿把学号当班号,\n"
     "  \"student_number\": 页顶学号，重点检查左上角或右上角空白处盖印的蓝色/黑色两位数字印章（如 07、28、33、39，无“学号”前缀也属于学号，切勿当成印刷文字忽略），以及手写或带“学号：”前缀的数字。没有填 null，读不清填 \"?\",\n"
-    "  \"is_blank_unwritten\": 布尔值（若页面上学生几乎完全未动笔作答、为空白练习页，填 true，否则填 false）,\n"
+    "  \"student_mark\": 逐题检查所有空、图、表格、页边和解答区，写出一处看见的学生作答（题号及笔迹），"
+    "含淡铅笔、连线、画图、勾叉和演算。看不清填 \"?\"，没有填 null。印刷图文、背页透印、学号班级和册名不算作答,\n"
+    "  \"is_blank_unwritten\": 布尔值（确认整页没有学生作答才填 true。只写一笔、只画线或无法确认都填 false）,\n"
     "  \"already_teacher_marked\": 布尔值（若该页有【超过 50% 题目】带有教师【红笔/红墨水】批改痕迹，如红勾、红叉、红笔订正或红笔等第，填 true；学生用铅笔或黑笔在选择题选项旁画的排除法钩叉（√/×）绝对不是教师批改，仅有零星红线/个别红圈也填 false）,\n"
     "  \"has_blue_star\": 布尔值（若页面上方盖有教师的蓝色五角星满分印章，填 true，否则填 false）\n"
     "}"
@@ -141,7 +144,12 @@ def inspect_page_header(
     if already_marked and not has_teacher_red_ink(image_path):
         already_marked = False
 
-    is_blank = bool(p.get("is_blank_unwritten", False))
+    # A string such as "false" is truthy in Python. Only an actual affirmative
+    # boolean may skip an unmatched page; any reported mark vetoes that skip.
+    mark_seen = p["student_mark"] is not None if "student_mark" in p else None
+    if mark_seen is False and not isinstance(p.get("is_blank_unwritten"), bool):
+        mark_seen = None
+    is_blank = p.get("is_blank_unwritten") is True and not mark_seen
     student_number = _clean_opt_text(p.get("student_number"))
     class_label = _clean_opt_text(p.get("class_label", "?" if require_routing_fields else None))
 
@@ -158,6 +166,7 @@ def inspect_page_header(
         "class_label": class_label,
         "student_number": student_number,
         "is_blank_unwritten": is_blank,
+        "student_mark_seen": mark_seen,
         "already_teacher_marked": already_marked,
         "has_blue_star": bool(p.get("has_blue_star", False)),
     }
@@ -290,6 +299,7 @@ class GradingWorker:
         has_blue_star: bool = False,
         force_unmarked: bool = False,
         replacement_id: str | None = None,
+        header: dict[str, Any] | None = None,
     ) -> str:
         """Route or grade one resolved capture_page record and persist its status."""
         img_path = self.store.photo_path(photo_sha256)
@@ -369,6 +379,18 @@ class GradingWorker:
             return "unknown_page"
 
         ak = self.store.get_answer_key(eff_wb, page)
+        blank_photo = approved_source(ak, self.store.photo_path)
+        capture_page = dict(
+            page_id=page_id, event_id=event_id, position=position, teacher_id=teacher_id,
+            class_id=class_id, workbook_id=eff_wb, page=page, student_id=student_id,
+            photo_sha256=photo_sha256, detected_class=detected_class, detected_student_no=detected_student_no,
+            detected_prefix=detected_prefix, has_blue_star=has_blue_star, force_unmarked=force_unmarked,
+        )
+        if header and not force_unmarked and precheck_blank(header, img_path, ak, blank_photo):
+            self.store.upsert_capture_page(
+                **capture_page, status="blank_candidate", error_message="预检未见明确作答，已保留原图",
+            )
+            return "blank_candidate"
         if not ak or ak.get("status") != "teacher_approved":
             self.store.upsert_capture_page(
                 page_id=page_id,
@@ -411,12 +433,6 @@ class GradingWorker:
             )
             return "unknown_student"
 
-        capture_page = dict(
-            page_id=page_id, event_id=event_id, position=position, teacher_id=teacher_id,
-            class_id=class_id, workbook_id=eff_wb, page=page, student_id=student_id,
-            photo_sha256=photo_sha256, detected_class=detected_class, detected_student_no=detected_student_no,
-            detected_prefix=detected_prefix, has_blue_star=has_blue_star, force_unmarked=force_unmarked,
-        )
         self.store.upsert_capture_page(**capture_page, status="processing")
         submission_id = replacement_id or page_id
         try:
@@ -425,7 +441,19 @@ class GradingWorker:
 
                 run = grade_objective_submission(
                     self.objective_readers, submission_id=submission_id, image_path=img_path, answer_key=ak,
+                    **({"blank_photo": blank_photo} if blank_photo else {}),
                 )
+                # A whole-page confirmation replaces dozens of identical exceptions.
+                # A requeued capture no longer has its original evidence of work on
+                # excluded questions. Never infer its absence from blank graded slots.
+                if (header is not None and not force_unmarked and not has_blue_star
+                        and not header.get("student_mark_seen")):
+                    reason = blank_review_reason(run)
+                    if reason:
+                        self.store.upsert_capture_page(
+                            **capture_page, status="blank_candidate", error_message=reason, blank_run=run,
+                        )
+                        return "blank_candidate"
             else:
                 run = grade_submission(
                     client, submission_id=submission_id, image_path=img_path, answer_key=ak,
@@ -656,8 +684,10 @@ class GradingWorker:
                     statuses.append("archived_marked")
                     continue
 
-                # Silent Rule 2: Blank unwritten page -> discard directly without saving record or photo
-                if h["is_blank_unwritten"]:
+                # A printed workbook is recoverable even when a reader thinks it is blank.
+                if (len(shas) == 1 and sha == ev["original_sha256"]
+                        and h["is_blank_unwritten"] and not h["already_teacher_marked"] and not h["has_blue_star"]
+                        and empty_frame(self.store.photo_path(sha))):
                     self.store.delete_capture_page(page_id)
                     blank_shas_to_drop.add(sha)
                     statuses.append("skipped_blank")
@@ -678,15 +708,20 @@ class GradingWorker:
                     detected_student_no=eff_student_no,
                     detected_prefix=eff_prefix,
                     has_blue_star=h["has_blue_star"],
+                    header=h,
                 )
                 statuses.append(st)
 
             if "graded" in statuses:
                 final_status = "graded"
-            elif "archived_marked" in statuses and all(s in ("archived_marked", "skipped_blank") for s in statuses):
+            elif "archived_marked" in statuses and all(
+                s in ("archived_marked", "skipped_blank", "blank_candidate") for s in statuses
+            ):
                 final_status = "archived_marked"
             elif all(s == "skipped_blank" for s in statuses):
                 final_status = "skipped_blank"
+            elif all(s in ("skipped_blank", "blank_candidate") for s in statuses):
+                final_status = "blank_candidate"
             elif "awaiting_answer_key" in statuses:
                 final_status = "awaiting_answer_key"
             elif any(s in ("unknown_class", "unknown_student", "unknown_page", "unknown_workbook") for s in statuses):
@@ -694,8 +729,6 @@ class GradingWorker:
             else:
                 final_status = "failed"
             self.store.update_capture_event_status(event_id, final_status)
-            if final_status == "skipped_blank" and ev.get("original_sha256"):
-                blank_shas_to_drop.add(str(ev["original_sha256"]))
             for blank_sha in blank_shas_to_drop:
                 self.store.delete_photo_if_unreferenced(blank_sha)
         except Exception:

@@ -17,6 +17,7 @@ from dotenv import load_dotenv
 
 from .canonical import matches_with_pinyin
 from .collector_feedback import display_questions
+from .drawing_review import add_drawing_reviews, replay_drawing_reviews
 from .grader import grade_deterministic
 from .length_sum import SUM_VERSION, grade_length, sum_prompt
 from .objective import (
@@ -28,6 +29,7 @@ from .objective import (
     page_prompt,
     read_fields,
 )
+from .objective_conflicts import guard_conflicts
 from .objective_consensus import observations, recover_readings
 from .objective_ocr import LAYOUT_VERSION, OCR_VERSION, GLMDigitOCR
 from .objective_views import (
@@ -40,9 +42,9 @@ from .objective_views import (
 )
 from .service import GRADING_RUN_SCHEMA, _sha256_json
 from .time_utils import beijing_now_iso
-from .vlm import VLMClient
+from .vlm import GLM_CHAT_ENDPOINT, VLMClient
 
-POLICY_VERSION = "objective-consensus-v5"
+POLICY_VERSION = "objective-consensus-v6"
 
 
 @dataclass(frozen=True)
@@ -66,14 +68,14 @@ class Readers:
     @classmethod
     def from_env(cls) -> Readers:
         load_dotenv()
-        glm = os.getenv("PGJ_GLM_API_KEY", "").strip()
-        if not glm:
-            raise ValueError("客观题试批需要配置 PGJ_GLM_API_KEY")
+        ocr_key = os.getenv("PGJ_GLM_API_KEY", "").strip()
+        if not ocr_key:
+            raise ValueError("口算和定位 OCR 需要配置 PGJ_GLM_API_KEY")
 
         def reader(model: str) -> VLMClient:
             return VLMClient(
-                endpoint="https://open.bigmodel.cn/api/paas/v4/chat/completions",
-                api_key=glm,
+                endpoint=GLM_CHAT_ENDPOINT,
+                key_env="PGJ_GLM_API_KEY",
                 model=model,
             )
 
@@ -81,7 +83,7 @@ class Readers:
             reader("glm-4.6v"),
             reader("glm-5.3-flash"),
             reader("glm-4.6v-flashx"),
-            digit_ocr=GLMDigitOCR(glm),
+            digit_ocr=GLMDigitOCR(ocr_key),
             recheck_empty_page=True,
         )
 
@@ -334,6 +336,8 @@ def _grade_fields(
                 and len({v for v in votes["page"] if v is not None}) > 1
                 and method in ("page_consensus", "page_alignment")):
             value, method = None, "dimension_conflict"
+        if final:
+            value, method = guard_conflicts(rule, field, rows, value, method)
         reading = {
             "status": "unclear"
             if value is None
@@ -429,7 +433,8 @@ def replay_objective_records(run: dict, answer_key: dict) -> dict:
             rule["kind"] = "skip"
     ids = set(objective_ids(key))
     calls = run["calls"]["objective"]
-    if set(run["records"]) != ids or any(
+    drawing = replay_drawing_reviews(run, answer_key)
+    if ids.intersection(drawing) or set(run["records"]) != ids | set(drawing) or any(
         not ids.issuperset(c["field_ids"])
         or (
             c["view"] in ("page", "equation", "sum", "check", "layout")
@@ -443,7 +448,7 @@ def replay_objective_records(run: dict, answer_key: dict) -> dict:
         for attr in ("evidence_kind", "evidence_box"):
             if attr in run["records"][fid]:
                 rec[attr] = run["records"][fid][attr]
-    return records
+    return {**records, **drawing}
 
 
 def grade_objective_submission(
@@ -452,6 +457,7 @@ def grade_objective_submission(
     submission_id: str,
     image_path: Path,
     answer_key: dict[str, Any],
+    blank_photo: bytes | None = None,
 ) -> dict[str, Any]:
     key = objective_key(answer_key)
     equation_text, equations = equation_prompt(key)
@@ -569,7 +575,7 @@ def grade_objective_submission(
                         collect((readers.primary, readers.second), view)
 
     records = _grade_fields(key, calls, views)
-    return {
+    run = {
         "schema": GRADING_RUN_SCHEMA,
         "scope": "objective",
         "excluded_fields": excluded,
@@ -601,3 +607,5 @@ def grade_objective_submission(
         },
         "records": records,
     }
+    add_drawing_reviews(run, photo, answer_key, blank_photo=blank_photo)
+    return run

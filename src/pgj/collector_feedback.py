@@ -29,10 +29,23 @@ def student_verdicts(run: dict[str, Any], overrides: dict[str, str]) -> dict[str
     return verdicts
 
 
+def _question_numbers(questions: list[dict]) -> list[str]:
+    # Printed numbering often continues on the right page. A decimal is not a heading.
+    sequential = [str(i) for i in range(1, len(questions) + 1)]
+    printed = []
+    for q in questions:
+        heading = re.match(r"^\s*(?:第\s*([0-9]{1,3})\s*题|([0-9]{1,3})[.．、](?!\d))",
+                           q.get("title") or "")
+        if not heading:
+            return sequential
+        printed.append(str(int(heading[1] or heading[2])))
+    return printed if len(set(printed)) == len(questions) else sequential
+
+
 def question_numbers(questions: list[dict[str, Any]], verdicts: dict[str, str]) -> dict[str, str]:
     numbers = {
-        f["field_id"]: str(index)
-        for index, question in enumerate(questions, 1)
+        f["field_id"]: number
+        for number, question in zip(_question_numbers(questions), questions)
         for f in question["fields"]
     }
     for fid in verdicts:
@@ -46,10 +59,48 @@ def question_numbers(questions: list[dict[str, Any]], verdicts: dict[str, str]) 
 
 def omitted_labels(run: dict) -> list[str]:
     excluded = set(run.get("excluded_fields") or [])
+    questions = run.get("display_questions") or []
     labels = {f["field_id"]: f"第{n}题 " + (f.get("prompt_label") or f"第{i}空")
-              for n, q in enumerate(run.get("display_questions") or [], 1)
+              for n, q in zip(_question_numbers(questions), questions)
               for i, f in enumerate(q["fields"], 1) if f["field_id"] in excluded}
     return [labels.get(fid, fid) for fid in run.get("excluded_fields") or []]
+
+
+def omission_info(run: dict, questions: list[dict]) -> dict:
+    """No rubric, prompt text or internal IDs in the student-facing notice."""
+    excluded = set(run.get("excluded_fields") or [])
+    if not excluded:
+        return {}
+    numbers, covered = [], set()
+    whole = True
+    for number, question in zip(_question_numbers(questions), questions):
+        fields = {f["field_id"] for f in question["fields"]}
+        missing = excluded & fields
+        if missing:
+            numbers.append(number)
+            covered.update(missing)
+            whole &= fields == missing
+    if covered != excluded or len(set(numbers)) != len(numbers):
+        return {"short": f"未批{len(excluded)}处", "note": f"本页有{len(excluded)}处未批"}
+    where = "第" + "、".join(numbers) + "题"
+    if whole:
+        return {"short": f"未批{len(numbers)}题", "note": where + "未批"}
+    return {"short": f"未批{len(excluded)}处", "note": f"{where}有{len(excluded)}处未批"}
+
+
+def device_summary(run: dict, questions: list[dict], verdicts: dict[str, str]) -> dict:
+    """The device only needs question numbers, never answer-key text."""
+    omission = omission_info(run, questions)
+    has_drawing = any(r.get("source") == "drawing" for r in run.get("records", {}).values())
+    result = grade_summary(verdicts, question_numbers(questions, verdicts),
+                           objective_only=run.get("scope") == "objective" and not has_drawing)
+    if omission:
+        if result["grade"] == "全对":
+            result["grade"] = "已批全对"
+            result["summary"] = "已批部分均判对"
+        result["summary"] += "；" + omission["note"]
+        result["omission"] = omission
+    return result
 
 
 def grade_summary(verdicts: dict[str, str], numbers: dict[str, str], *, objective_only: bool = False,

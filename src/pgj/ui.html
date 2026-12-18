@@ -623,7 +623,7 @@
                 <div class="metric" style="padding:8px 10px;"><div class="muted">待人工处理</div><div class="num" style="font-size:18px;color:var(--red);">${g.actionable || 0}</div></div>
                 <div class="metric" style="padding:8px 10px;"><div class="muted">已自动批改</div><div class="num" style="font-size:18px;color:var(--green);">${g.graded || 0}</div></div>
               </div>
-              <div class="muted" style="margin-top:6px;font-size:12px;">静默分流统计：已批落库 ${g.archived_marked || 0} 页 · 空白跳过 ${g.skipped_blank || 0} 页</div>
+              <div class="muted" style="margin-top:6px;font-size:12px;">已批落库 ${g.archived_marked || 0} 页 · 疑似空白 ${g.blank_candidate || 0} 页 · 空白跳过 ${g.skipped_blank || 0} 页</div>
             </div>
           `;
         }
@@ -659,6 +659,8 @@
       }
     }
     let inboxFilter = "actionable";
+    let inboxOffset = 0;
+    let inboxLoadId = 0;
     let inboxData = null;
 
     const ALL_TABS = ["exceptions", "inbox", "answer-keys", "summary", "manage"];
@@ -1016,11 +1018,13 @@
         correction:"请区分初答、演算与订正", figure_unconfirmed:"请核对插图中的笔迹",
         letter_conflict:"请核对写的是字母还是汉字", mark_conflict:"勾叉读数相反",
         equation_conflict:"请逐行核对完整等式", digit_conflict:"整页与局部读数未能确认",
+        handwriting_conflict:"数字读数不一致，请核对原笔迹",
+        drawing_review:"作图需核对原件",
         focused_conflict:"整页和定点复读不一致", table_conflict:"请核对表格行列和单位"
       })[it.reason] || "";
       const correction = it.reason === "correction" && it.corrections?.length
           ? "疑似订正 " + it.corrections.join(" / ") : "";
-      const hint = [note, evidence, correction].filter(Boolean).join(" · ");
+      const hint = [note, it.drawing_note, evidence, correction].filter(Boolean).join(" · ");
       return `
         <div id="review-card-${it.cardIndex}" class="stu-card st-${eff}">
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;font-size:13px;gap:4px;">
@@ -2344,6 +2348,7 @@
       failed: "处理失败",
       archived_marked: "已批落库",
       skipped_blank: "空白跳过",
+      blank_candidate: "疑似空白",
       requeued: "待重批",
       graded: "已批改",
       discarded: "已丢弃",
@@ -2351,21 +2356,40 @@
 
     window.setInboxFilter = (st) => {
       inboxFilter = st;
+      inboxOffset = 0;
+      loadInbox();
+    };
+
+    window.shiftInbox = (delta) => {
+      inboxOffset = Math.max(0, inboxOffset + delta);
       loadInbox();
     };
 
     async function loadInbox() {
-      inboxData = await api(`/api/capture-pages?status=${encodeURIComponent(inboxFilter)}`);
+      const loadId = ++inboxLoadId;
+      const data = await api(`/api/capture-pages?status=${encodeURIComponent(inboxFilter)}&offset=${inboxOffset}`);
+      if (loadId !== inboxLoadId) return;
+      inboxData = data;
       const c = inboxData.counts || {};
+      const total = inboxFilter === "actionable" ? inboxData.actionable_count :
+        inboxFilter === "all" ? Object.values(c).reduce((a,b)=>a+b,0) : c[inboxFilter] || 0;
+      if (inboxOffset && inboxOffset >= total) {
+        inboxOffset = Math.max(0, Math.floor((total-1)/200)*200);
+        return loadInbox();
+      }
       const filters = [
         ["actionable", `待人工处理 (${inboxData.actionable_count || 0})`],
         ["awaiting_answer_key", `缺答案表 (${c.awaiting_answer_key || 0})`],
+        ["blank_candidate", `疑似空白 (${c.blank_candidate || 0})`],
         ["archived_marked", `已批落库 (${c.archived_marked || 0})`],
         ["all", "全部"],
       ];
       $("inbox-filter-pills").innerHTML = filters.map(([val, lbl]) =>
         `<button class="pill ${inboxFilter === val ? "active" : ""}" onclick="setInboxFilter('${val}')">${esc(lbl)}</button>`
-      ).join("");
+      ).join("") + (total > 200 ? `
+        <button class="pill" onclick="shiftInbox(-200)" ${!inboxOffset ? "disabled" : ""}>上一页</button>
+        <span>${inboxOffset + 1}–${Math.min(total, inboxOffset + 200)} / ${total}</span>
+        <button class="pill" onclick="shiftInbox(200)" ${inboxOffset + 200 >= total ? "disabled" : ""}>下一页</button>` : "");
 
       const items = inboxData.items || [];
       const classes = inboxData.classes || [];
@@ -2379,6 +2403,8 @@
 
       $("inbox-list").innerHTML = `<div class="inbox-grid">` + items.map(it => {
         const stLbl = INBOX_STATUS_LABELS[it.status] || it.status;
+        const busy = ["processing", "requeued"].includes(it.status);
+        const canResolve = !busy && !it.submission_id && it.status !== "graded";
         const selCls = it.class_id || (classes[0]?.id || "");
         const stuList = stuByCls[selCls] || [];
         const clsOpts = [`<option value="">-- 选班级 --</option>`, ...classes.map(cl =>
@@ -2400,22 +2426,23 @@
           <div class="inbox-card" data-cp-id="${esc(it.id)}">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
               <div>
-                <span class="badge ${it.status === "graded" ? "correct" : (it.status === "archived_marked" || it.status === "skipped_blank" ? "uncertain" : "incorrect")}">${esc(stLbl)}</span>
+                <span class="badge ${it.status === "graded" ? "correct" : (["archived_marked","skipped_blank","blank_candidate"].includes(it.status) ? "uncertain" : "incorrect")}">${esc(stLbl)}</span>
                 ${it.has_blue_star ? `<span class="star-badge" style="margin-left:4px;">★ 蓝星满分</span>` : ""}
               </div>
-              <span class="muted" style="font-size:11px;">${esc(detectedHint || it.error_message || "")}</span>
+              <span class="muted" style="font-size:11px;">${esc(detectedHint || (it.status === "blank_candidate" ? "" : it.error_message) || "")}</span>
             </div>
+            ${it.status === "blank_candidate" ? `<div class="muted">${esc(it.error_message || "未见明确作答")}。未计入成绩。如有作答，请核对归属后保存并重批。</div>` : ""}
             <img src="${esc(it.photo_url)}" alt="采集照片" loading="lazy" onclick="openPreviewModal('${esc(it.photo_url)}','待处理照片 · ${esc(stLbl)}')" title="点击放大查看（点空白处关闭）" />
-            <div class="inbox-form">
+            ${canResolve ? `<div class="inbox-form">
               <select class="cp-cls" onchange="syncInboxStudents(this)">${clsOpts}</select>
               <select class="cp-stu">${stuOpts}</select>
               <select class="cp-wb">${wbOpts}</select>
               <input class="cp-page" type="number" placeholder="页码" value="${it.page ?? ""}" />
-            </div>
+            </div>` : ""}
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button class="btn primary" style="flex:1;" onclick="resolveInboxPage('${esc(it.id)}', ${it.status === "archived_marked" ? "true" : "false"})">${it.status === "archived_marked" ? "非已批，强制重批" : "保存并重批"}</button>
+              ${canResolve ? `<button class="btn primary" style="flex:1;" onclick="resolveInboxPage('${esc(it.id)}', ${it.status === "archived_marked" ? "true" : "false"})">${it.status === "archived_marked" ? "非已批，强制重批" : "保存并重批"}</button>` : ""}
               ${it.status === "awaiting_answer_key" && it.page ? `<button class="btn" onclick="requeuePageBacklog('${esc(it.workbook_id || "WB-G2A-2025")}', ${it.page})">重批本页积压</button>` : ""}
-              ${it.status !== "discarded" ? `<button class="btn" style="color:var(--red);" onclick="discardInboxPage('${esc(it.id)}')">丢弃</button>` : ""}
+              ${!busy && it.status !== "discarded" ? `<button class="btn" style="color:var(--red);" onclick="discardInboxPage('${esc(it.id)}')">丢弃</button>` : ""}
             </div>
           </div>
         `;
@@ -2438,13 +2465,15 @@
       const class_id = card.querySelector(".cp-cls").value || null;
       const student_id = card.querySelector(".cp-stu").value || null;
       const workbook_id = card.querySelector(".cp-wb").value || null;
+      if (!class_id || !student_id) return alert("请先核对班级并选择学生");
       if (!workbook_id) return alert("请先选择作业本");
       const rawPg = card.querySelector(".cp-page").value.trim();
       const page = rawPg ? Number(rawPg) : null;
+      if (!Number.isInteger(page) || page < 1) return alert("请填写正确的页码");
       await api(`/api/capture-pages/${encodeURIComponent(pageId)}/resolve`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ class_id, student_id, workbook_id, page, force_unmarked: forceUnmarked }),
+        body: JSON.stringify({ class_id, student_id, workbook_id, page, force_unmarked: forceUnmarked || undefined }),
       });
       await loadInbox();
       refreshInboxBadge();

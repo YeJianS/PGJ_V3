@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from .collector_feedback import grade_summary, omitted_labels, question_numbers, student_verdicts
+from .collector_feedback import device_summary, student_verdicts
 from .time_utils import beijing_now_iso, iso_to_epoch_seconds, to_beijing_iso
 
 # Statuses that appear in the teacher's actionable "待处理照片" inbox badge
@@ -26,6 +26,20 @@ ACTIONABLE_CAPTURE_STATUSES = (
     "awaiting_answer_key",
     "failed",
 )
+
+
+def _resolved_receipt(event: sqlite3.Row, pages: list[sqlite3.Row]) -> str:
+    """Reconcile an old inbox receipt without masking a lost page or a pending sibling."""
+    original = event["status"]
+    if original not in ("blank_candidate", *ACTIONABLE_CAPTURE_STATUSES) or not pages:
+        return original
+    if original == "failed" and len(pages) < max(1, len(json.loads(event["page_shas_json"]))):
+        return original
+    statuses = {p["status"] for p in pages}
+    order = ("processing", "requeued", "failed", "unknown_class", "unknown_student", "unknown_page",
+             "unknown_workbook", "awaiting_answer_key", "graded", "archived_marked", "blank_candidate", "discarded")
+    return next((s for s in order if s in statuses), original)
+
 
 DEFAULT_WORKBOOKS = [
     ("WB-G2A-2025", "二年级上册数学课堂作业本", 2, "curriculum-g2a.json", ""),
@@ -269,6 +283,12 @@ class PGJStore:
                     submission_id TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS blank_candidate_runs (
+                    id INTEGER PRIMARY KEY,
+                    capture_page_id TEXT NOT NULL REFERENCES capture_pages(id) ON DELETE CASCADE,
+                    created_at TEXT NOT NULL,
+                    run_json TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS page_corrections (
                     previous_id TEXT PRIMARY KEY,
@@ -914,7 +934,7 @@ class PGJStore:
         visible = [p for p in pages if allowed_class_ids is None or p["class_id"] in allowed_class_ids]
         return {
             "id": event_id, "event_id": event_id, "seq": row["seq"],
-            "status": row["status"], "state": state,
+            "status": _resolved_receipt(row, pages), "state": state,
             "number": next((p["detected_student_no"] for p in visible if p["detected_student_no"]), None),
             "pages": [
                 {"position": max(0, p["position"] - 1), "page": p["page"], "state": p["status"],
@@ -1090,13 +1110,14 @@ class PGJStore:
                         legacy_questions[key] = json.loads(ak[0])["questions"] if ak else []
                     questions = legacy_questions[key]
                 verdicts = student_verdicts(run, overrides.get(sid, {}))
-                summary = grade_summary(verdicts, question_numbers(questions, verdicts),
-                                        objective_only=run.get("scope") == "objective", omitted=omitted_labels(run))
+                summary = device_summary(run, questions, verdicts)
+                omission = summary.pop("omission", None)
                 captured = iso_to_epoch_seconds(row["captured_at"])
                 latest = iso_to_epoch_seconds(row["last_capture"])
                 results[wb, page, student] = {
                     "student_id": student, "submission_id": sid,
-                    "first_scan": {"submission_id": sid, "page": page, "grade": summary.pop("grade"), "candidate": False},
+                    "first_scan": {"submission_id": sid, "page": page, "grade": summary.pop("grade"),
+                                   "candidate": False, **({"omission": omission} if omission else {})},
                     "archive_scan": None, "created": captured, "captured_at": latest,
                     "updated_at": max(latest, iso_to_epoch_seconds(row["created_at"]), last_review.get(sid, 0.0)), **summary,
                 }
@@ -1905,6 +1926,20 @@ class PGJStore:
         return matches[0] if len(matches) == 1 else None
 
     # --- Per-page Capture Inbox (capture_pages) ---
+    @staticmethod
+    def _sync_inbox_receipt(conn: sqlite3.Connection, event_id: str) -> None:
+        # Duplicate uploads also read the stored status directly. Only persist a
+        # settled result, keeping the original reason until all workers finish.
+        event = conn.execute(
+            "SELECT status, page_shas_json FROM capture_events WHERE event_id=?", (event_id,)
+        ).fetchone()
+        if not event or event["status"] not in ("blank_candidate", *ACTIONABLE_CAPTURE_STATUSES):
+            return
+        pages = conn.execute("SELECT status FROM capture_pages WHERE event_id=?", (event_id,)).fetchall()
+        resolved = _resolved_receipt(event, pages)
+        if resolved not in ("processing", "requeued", event["status"]):
+            conn.execute("UPDATE capture_events SET status=? WHERE event_id=?", (resolved, event_id))
+
     def upsert_capture_page(
         self,
         *,
@@ -1925,7 +1960,10 @@ class PGJStore:
         force_unmarked: bool = False,
         error_message: str = "",
         submission_id: str | None = None,
+        blank_run: dict | None = None,
     ) -> dict[str, Any]:
+        if blank_run is not None and (status != "blank_candidate" or submission_id is not None):
+            raise ValueError("空白回执只能随疑似空白页保存")
         now = beijing_now_iso()
         with self._conn() as conn:
             conn.execute(
@@ -1961,6 +1999,13 @@ class PGJStore:
                     now,
                 ),
             )
+            if blank_run is not None:
+                conn.execute(
+                    "INSERT INTO blank_candidate_runs(capture_page_id, created_at, run_json) VALUES (?, ?, ?)",
+                    (page_id, now, json.dumps(blank_run, ensure_ascii=False)),
+                )
+            if status not in ("processing", "requeued"):
+                self._sync_inbox_receipt(conn, event_id)
         return {"id": page_id, "status": status, "updated_at": now}
 
     def _shared_device_ids_for_teacher(self, conn: sqlite3.Connection, teacher_id: str) -> list[str]:
@@ -2015,58 +2060,26 @@ class PGJStore:
         *,
         status_filter: str = "actionable",
         is_admin: bool = False,
+        offset: int = 0,
     ) -> dict[str, Any]:
         with self._conn() as conn:
-            if is_admin:
-                counts_rows = conn.execute(
-                    "SELECT status, COUNT(*) as cnt FROM capture_pages GROUP BY status"
-                ).fetchall()
-            else:
-                scope_sql, scope_params = self._capture_page_scope_sql(conn, teacher_id)
-                counts_rows = conn.execute(
-                    f"SELECT status, COUNT(*) as cnt FROM capture_pages WHERE {scope_sql} GROUP BY status",
-                    scope_params,
-                ).fetchall()
+            scope, params = ("1", []) if is_admin else self._capture_page_scope_sql(conn, teacher_id)
+            counts_rows = conn.execute(
+                f"SELECT status, COUNT(*) as cnt FROM capture_pages WHERE {scope} GROUP BY status", params,
+            ).fetchall()
             counts = {r["status"]: int(r["cnt"]) for r in counts_rows}
             actionable_count = sum(counts.get(st, 0) for st in ACTIONABLE_CAPTURE_STATUSES)
-
             if status_filter == "actionable":
                 placeholders = ",".join("?" for _ in ACTIONABLE_CAPTURE_STATUSES)
-                if is_admin:
-                    rows = conn.execute(
-                        f"SELECT * FROM capture_pages WHERE status IN ({placeholders}) "
-                        "ORDER BY updated_at DESC LIMIT 200",
-                        list(ACTIONABLE_CAPTURE_STATUSES),
-                    ).fetchall()
-                else:
-                    rows = conn.execute(
-                        f"SELECT * FROM capture_pages WHERE {scope_sql} AND status IN ({placeholders}) "
-                        "ORDER BY updated_at DESC LIMIT 200",
-                        [*scope_params, *ACTIONABLE_CAPTURE_STATUSES],
-                    ).fetchall()
-            elif status_filter == "all":
-                if is_admin:
-                    rows = conn.execute(
-                        "SELECT * FROM capture_pages ORDER BY updated_at DESC LIMIT 200"
-                    ).fetchall()
-                else:
-                    rows = conn.execute(
-                        f"SELECT * FROM capture_pages WHERE {scope_sql} ORDER BY updated_at DESC LIMIT 200",
-                        scope_params,
-                    ).fetchall()
-            else:
-                if is_admin:
-                    rows = conn.execute(
-                        "SELECT * FROM capture_pages WHERE status = ? "
-                        "ORDER BY updated_at DESC LIMIT 200",
-                        (status_filter,),
-                    ).fetchall()
-                else:
-                    rows = conn.execute(
-                        f"SELECT * FROM capture_pages WHERE {scope_sql} AND status = ? "
-                        "ORDER BY updated_at DESC LIMIT 200",
-                        [*scope_params, status_filter],
-                    ).fetchall()
+                scope += f" AND status IN ({placeholders})"
+                params.extend(ACTIONABLE_CAPTURE_STATUSES)
+            elif status_filter != "all":
+                scope += " AND status = ?"
+                params.append(status_filter)
+            rows = conn.execute(
+                f"SELECT * FROM capture_pages WHERE {scope} ORDER BY updated_at DESC, id DESC LIMIT 200 OFFSET ?",
+                [*params, offset],
+            ).fetchall()
         items = []
         for r in rows:
             d = dict(r)
@@ -2206,12 +2219,21 @@ class PGJStore:
             return None
         new_cls = class_id if class_id is not None else cur["class_id"]
         new_stu = student_id if student_id is not None else cur["student_id"]
+        if new_cls != cur["class_id"] and not student_id:
+            raise ValueError("变更班级后请重新选择学生")
         new_wb = workbook_id if workbook_id is not None else cur["workbook_id"]
         new_pg = page if page is not None else cur["page"]
         new_force = force_unmarked if force_unmarked is not None else cur["force_unmarked"]
+        if cur["status"] == "blank_candidate":
+            # The teacher has explicitly requested grading, even if the page looks empty.
+            new_force = True
         target_teacher_id = cur["teacher_id"]
         now = beijing_now_iso()
         with self._conn() as conn:
+            if new_stu and not conn.execute(
+                "SELECT 1 FROM students WHERE id=? AND class_id=? AND active=1", (new_stu, new_cls)
+            ).fetchone():
+                raise ValueError("学生不在所选班级的有效名单中")
             if new_cls:
                 cls_row = conn.execute("SELECT teacher_id FROM classes WHERE id = ?", (new_cls,)).fetchone()
                 if cls_row and cls_row["teacher_id"]:
@@ -2219,8 +2241,10 @@ class PGJStore:
             updated = conn.execute(
                 "UPDATE capture_pages SET teacher_id=?, class_id=?, student_id=?, workbook_id=?, page=?, "
                 "force_unmarked=?, status='requeued', error_message='', updated_at=? "
-                "WHERE id=? AND submission_id IS NULL AND status NOT IN ('graded','processing','requeued')",
-                (target_teacher_id, new_cls, new_stu, new_wb, new_pg, 1 if new_force else 0, now, page_id),
+                "WHERE id=? AND submission_id IS NULL AND status NOT IN ('graded','processing','requeued') "
+                "AND status=? AND teacher_id=? AND class_id IS ? AND student_id IS ?",
+                (target_teacher_id, new_cls, new_stu, new_wb, new_pg, 1 if new_force else 0, now, page_id,
+                 cur["status"], cur["teacher_id"], cur["class_id"], cur["student_id"]),
             )
             if not updated.rowcount:
                 return None
@@ -2232,9 +2256,12 @@ class PGJStore:
             return False
         with self._conn() as conn:
             cur_upd = conn.execute(
-                "UPDATE capture_pages SET status='discarded', updated_at=? WHERE id=?",
-                (beijing_now_iso(), page_id),
+                "UPDATE capture_pages SET status='discarded', updated_at=? WHERE id=? AND status=? "
+                "AND teacher_id=? AND class_id IS ? AND status NOT IN ('processing','requeued')",
+                (beijing_now_iso(), page_id, cur["status"], cur["teacher_id"], cur["class_id"]),
             )
+            if cur_upd.rowcount:
+                self._sync_inbox_receipt(conn, cur["event_id"])
             return cur_upd.rowcount == 1
 
     def reassign_submission_student(
