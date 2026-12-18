@@ -19,15 +19,37 @@
     nav button.active { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
     main { max-width: 1380px; margin: 16px auto; padding: 0 14px 48px; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
-    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
-    .metric { background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
-    .metric .num { font-size: 22px; font-weight: 700; margin-top: 4px; }
     .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 14px; }
     .pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
     .pill { padding: 5px 12px; border: 1px solid var(--border); background: #fff; border-radius: 99px; cursor: pointer; font-size: 13px; }
     .pill.active { background: #1f2328; color: #fff; border-color: #1f2328; }
 
     /* Grouped Exception Review (High-density multi-column grid, zero clutter) */
+    #review-filter { position: sticky; top: var(--header-height, 60px); z-index: 15; margin-bottom: 12px; font-size: 14px; }
+    #review-filter summary { display: flex; align-items: center; gap: 12px; padding: 7px 12px 7px 8px; list-style: none; cursor: pointer; background: white; border: 1px solid var(--border); border-radius: 9px; box-shadow: 0 2px 6px #1f232810; }
+    #review-filter summary::-webkit-details-marker { display: none; }
+    .review-trigger { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 6px 10px; color: var(--accent); background: #edf5ff; border-radius: 6px; font-weight: 600; }
+    #review-filter[open] .review-trigger, #review-filter summary:hover .review-trigger { background: var(--accent); color: white; }
+    #review-filter[open] .review-arrow { transform: rotate(180deg); }
+    #review-summary { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    #review-count { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+    #review-options { position: absolute; top: calc(100% + 6px); left: 0; width: min(340px, 100%); max-height: calc(100dvh - var(--header-height, 60px) - 85px); overflow: auto; overscroll-behavior: contain; background: white; padding: 14px; border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 28px #1f232822; }
+    #review-options fieldset { margin: 0 0 14px; padding: 0; border: none; min-width: 0; }
+    #review-options legend { font-weight: 600; padding: 0; margin-bottom: 5px; }
+    #review-options label { display: flex; align-items: center; gap: 9px; cursor: pointer; padding: 8px; border-radius: 6px; }
+    #review-options label:hover { background: #f6f8fa; }
+    #review-options input { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
+    .review-choices { display: flex; padding: 3px; background: var(--bg); border-radius: 7px; }
+    .review-choices label { flex: 1; justify-content: center; position: relative; }
+    #review-options .review-choices input { position: absolute; opacity: 0; }
+    #review-options .review-choices label:has(:checked) { background: white; color: var(--accent); font-weight: 600; box-shadow: 0 1px 4px #1f23281a; }
+    .review-choices label:has(:focus-visible) { outline: 2px solid var(--accent); }
+    .review-actions { display: flex; justify-content: space-between; padding-top: 12px; border-top: 1px solid var(--border); }
+    @media (max-width: 1060px) {
+      body:has(#tab-exceptions:not(.hidden)) header { flex-wrap: wrap; padding: 8px 14px; gap: 6px; }
+      body:has(#tab-exceptions:not(.hidden)) nav { overflow-x: auto; white-space: nowrap; max-width: 100%; }
+      #review-filter summary { font-size: 13px; gap: 8px; }
+    }
     .group-box { background: #fff; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 14px; overflow: hidden; }
     .group-head { background: #f6f8fa; border-bottom: 1px solid var(--border); padding: 10px 14px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
     .group-title { font-size: 15px; font-weight: 700; }
@@ -48,7 +70,6 @@
     .badge.wb-tag { background: #eef2ff; color: #3730a3; border: 1px solid #c7d2fe; margin-right: 6px; vertical-align: middle; }
     .pill.wb-pill.active { background: #3730a3; color: #fff; border-color: #3730a3; }
     .filter-bar { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
-    .filter-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
     .filter-label { font-size: 12px; color: var(--muted); font-weight: 600; margin-right: 2px; }
     .btn { padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border); cursor: pointer; font-size: 13px; background: #fff; color: #1f2328; text-decoration: none; }
     .btn:hover { background: #f3f4f6; }
@@ -108,6 +129,11 @@
 
     .btn-dark { padding: 5px 10px; border-radius: 6px; border: 1px solid rgba(56,189,248,0.45); background: rgba(56,189,248,0.12); color: #7dd3fc; cursor: pointer; font-size: 12px; text-decoration: none; display: inline-block; }
     .btn-dark:hover { background: rgba(56,189,248,0.25); }
+    .submission-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:8px; border:1px solid #475569; border-radius:6px; margin-bottom:6px; background:#0f172a; }
+    .submission-row label { display:flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; }
+    .submission-actions { display:flex; flex-wrap:wrap; gap:6px; }
+    .submission-actions [data-discard] { color:#ffb4ae; background:#421e2a; border-color:#a54b55; }
+    .submission-actions [data-discard]:hover { background:#702833; }
 
     #login-box { max-width: 360px; margin: 80px auto; }
     #login-box input { width: 100%; padding: 8px 10px; margin: 6px 0 12px; border: 1px solid var(--border); border-radius: 6px; }
@@ -166,17 +192,48 @@
 
     <!-- Tab 1: Centralized Exception Review (Grouped by Workbook -> Page -> Question -> Field) -->
     <section id="tab-exceptions" class="hidden">
-      <div id="burden-metrics" class="metrics"></div>
+      <details id="review-filter">
+        <summary>
+          <span class="review-trigger">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7z"/></svg>
+            筛选
+            <svg class="review-arrow" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m2 4 4 4 4-4"/></svg>
+          </span>
+          <span id="review-summary"></span>
+          <span class="muted" id="review-count" role="status"></span>
+        </summary>
+        <form id="review-options" autocomplete="off">
+          <fieldset>
+            <legend>初始分类 <span class="muted">可多选</span></legend>
+            <label><input type="checkbox" name="source" value="required" checked />需人工核对</label>
+            <label><input type="checkbox" name="source" value="incorrect" id="include-machine" />自动判错</label>
+            <label><input type="checkbox" name="source" value="correct" id="include-correct" />自动判对</label>
+          </fieldset>
+          <fieldset>
+            <legend>人工确认</legend>
+            <div class="review-choices">
+              <label><input type="radio" name="confirmation" value="" checked />全部</label>
+              <label><input type="radio" name="confirmation" value="pending" id="only-unreviewed" />未确认</label>
+              <label><input type="radio" name="confirmation" value="done" />已确认</label>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>当前判定</legend>
+            <div class="review-choices">
+              <label><input type="radio" name="verdict" value="" checked />全部</label>
+              <label><input type="radio" name="verdict" value="uncertain" />待定</label>
+              <label><input type="radio" name="verdict" value="incorrect" />判错</label>
+              <label><input type="radio" name="verdict" value="correct" />判对</label>
+            </div>
+          </fieldset>
+          <div class="review-actions">
+            <button type="button" class="btn" id="review-reset">恢复默认</button>
+            <button type="button" class="btn primary" id="review-close">收起</button>
+          </div>
+        </form>
+      </details>
       <div class="filter-bar">
-        <div class="filter-row">
-          <div class="pills" id="workbook-filter-pills"></div>
-          <label id="machine-filter" hidden>
-            <input type="checkbox" id="include-machine" /> 同时查看自动判错
-          </label>
-          <label style="font-size:13px;display:flex;align-items:center;gap:6px;cursor:pointer;">
-            <input type="checkbox" id="only-unreviewed" /> 仅看尚未人工确认的项
-          </label>
-        </div>
+        <div class="pills" id="workbook-filter-pills"></div>
         <div class="pills" id="class-filter-pills" aria-label="按班级筛选"></div>
         <div class="pills" id="page-filter-pills"></div>
         <div class="muted">红框判错，绿框判对，橙框待核。虚线框表示作答大致位置。无框时请按题干核对。点击图片可看整页。</div>
@@ -618,7 +675,12 @@
       $("reassign-student-modal")?.remove();
       closePreviewModal();
       reviewVersion++;
+      reviewLoading = false;
+      reviewFilter.open = false;
+      reviewOptions.reset();
+      readReviewFilters();
       clearReviewCards();
+      clearReviewScope();
       allExceptionData = null;
       selectedClassFilter = "";
       selectedWorkbookFilter = null;
@@ -642,6 +704,7 @@
     }
 
     function showTab(name) {
+      reviewFilter.open = false;
       $("login-box").classList.add("hidden");
       $("nav").classList.remove("hidden");
       document.querySelectorAll("#nav button[data-tab]").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
@@ -663,7 +726,71 @@
       return `${base}（${t}）`;
     }
 
-    async function loadExceptions() {
+    const reviewFilter = $("review-filter");
+    const reviewOptions = $("review-options");
+    const header = document.querySelector("header");
+    new ResizeObserver(() => {
+      reviewFilter.style.setProperty("--header-height", header.offsetHeight + "px");
+    }).observe(header);
+    reviewFilter.ontoggle = () => {
+      if (reviewFilter.open && reviewOptions.getBoundingClientRect().bottom > innerHeight) {
+        window.scrollBy(0, reviewFilter.getBoundingClientRect().top - header.offsetHeight);
+      }
+    };
+    function closeReviewFilter() {
+      reviewFilter.open = false;
+      reviewFilter.querySelector("summary").focus({preventScroll: true});
+    }
+    document.addEventListener("click", e => {
+      if (reviewFilter.open && !reviewFilter.contains(e.target)) reviewFilter.open = false;
+    });
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape" && reviewFilter.open) closeReviewFilter();
+    });
+    $("review-close").onclick = closeReviewFilter;
+
+    let matchesReview;
+    function readReviewFilters() {
+      const options = new FormData(reviewOptions);
+      const sources = options.getAll("source");
+      const confirmation = options.get("confirmation"), verdict = options.get("verdict");
+      const labels = [];
+      const allSources = sources.length === reviewOptions.elements.source.length;
+      if (allSources) labels.push("全部分类");
+      if (!sources.length) labels.push("未选初始分类");
+      for (const input of reviewOptions.querySelectorAll("input:checked")) {
+        if (input.value && !(allSources && input.name === "source")) labels.push(input.parentElement.textContent.trim());
+      }
+      $("review-summary").textContent = labels.join(" · ");
+      matchesReview = item => {
+        const source = item.review_required !== false ? "required" : item.machine_verdict;
+        return sources.includes(source)
+          && (!confirmation || Boolean(item.teacher_verdict) === (confirmation === "done"))
+          && (!verdict || item.effective_verdict === verdict);
+      };
+    }
+    readReviewFilters();
+    function applyReviewFilters() {
+      readReviewFilters();
+      if (reviewLoading) return;
+      if (!allExceptionData || ($("include-correct").checked && !allExceptionData.includesCorrect)) {
+        loadExceptions(true);
+      } else {
+        renderExceptionGroups(true);
+      }
+    }
+    reviewOptions.onchange = applyReviewFilters;
+    $("review-reset").onclick = () => {
+      reviewOptions.reset();
+      applyReviewFilters();
+    };
+
+    function clearReviewScope() {
+      for (const id of ["workbook-filter-pills", "class-filter-pills", "page-filter-pills"]) $(id).replaceChildren();
+    }
+
+    let reviewLoading = false;
+    async function loadExceptions(keepPosition = false) {
       const params = new URLSearchParams();
       if (selectedClassFilter) params.set("class_id", selectedClassFilter);
       if (selectedWorkbookFilter === "all") {
@@ -685,10 +812,33 @@
           params.set("page", selectedPageFilter);
         }
       }
+      const includesCorrect = $("include-correct").checked;
+      if (includesCorrect) params.set("include_correct", "1");
       const qs = params.toString() ? `?${params.toString()}` : "";
       const version = ++reviewVersion;
-      const result = await api(`/api/review/exceptions${qs}`);
+      reviewLoading = true;
+      $("exception-groups").inert = true;
+      $("review-count").textContent = "加载中…";
+      let result;
+      try {
+        result = await api(`/api/review/exceptions${qs}`);
+      } catch (e) {
+        if (version !== reviewVersion) return;
+        clearReviewCards();
+        clearReviewScope();
+        allExceptionData = null;
+        $("review-count").textContent = "加载失败";
+        $("exception-groups").innerHTML = '<div class="card">审核列表加载失败。<button class="btn" onclick="loadExceptions()">重试</button></div>';
+        return;
+      } finally {
+        if (version === reviewVersion) {
+          reviewLoading = false;
+          $("exception-groups").inert = reviewSaving;
+        }
+      }
       if (version !== reviewVersion) return;
+      if (!includesCorrect && $("include-correct").checked) return loadExceptions(keepPosition);
+      result.includesCorrect = includesCorrect;
       allExceptionData = result;
       let cardIndex = 0;
       for (const g of result.groups) for (const item of g.items) item.cardIndex = cardIndex++;
@@ -742,7 +892,6 @@
         };
         return btn;
       }));
-      renderBurdenMetrics();
       $("workbook-filter-pills").innerHTML = workbooks.length ? [
         `<span class="filter-label">作业本：</span>`,
         ...workbooks.map((w, idx) => {
@@ -756,30 +905,21 @@
         ...pages.map((p, idx) => `<button class="pill ${selectedPageFilter === String(p) ? "active" : ""}" onclick="setPageFilter('${p}')">第 ${p} 页${idx === 0 ? "（最近）" : ""}</button>`),
         `<button class="pill ${selectedPageFilter === "all" ? "active" : ""}" onclick="setPageFilter('all')">全部页码</button>`,
       ].join("") : "";
-      renderExceptionGroups();
+      renderExceptionGroups(keepPosition);
     }
 
     window.setWorkbookFilter = (val) => {
+      if (reviewSaving) return;
       selectedWorkbookFilter = val;
       selectedPageFilter = val === "all" ? "all" : null;
       loadExceptions();
     };
 
     window.setPageFilter = (val) => {
+      if (reviewSaving) return;
       selectedPageFilter = val;
       loadExceptions();
     };
-
-    function renderBurdenMetrics() {
-      const m = allExceptionData.teacher_burden_metrics;
-      $("machine-filter").hidden = !m.objective_submissions;
-      $("burden-metrics").innerHTML = `
-        <div class="metric"><div class="muted">需人工核对的作业${m.objective_submissions ? " · 含仅批客观题" : ""}</div><div class="num">${m.submissions_needing_review} / ${m.total_submissions}</div></div>
-        <div class="metric"><div class="muted">待定格数</div><div class="num">${m.total_uncertain_fields}</div></div>
-        <div class="metric"><div class="muted">判错格数</div><div class="num">${m.total_incorrect_fields}</div></div>
-        <div class="metric"><div class="muted">折算40人班耗时</div><div class="num">${m.estimated_class_40_review_minutes} 分钟</div></div>
-      `;
-    }
 
     let reviewVersion = 0;
     // Keep only nearby cards in the queue. Scroll jumps reprioritize the next free slot.
@@ -827,6 +967,7 @@
     }
 
     function clearReviewCards() {
+      groupObserver.disconnect();
       reviewObserver.disconnect();
       nearbyImages.clear();
       $("exception-groups").replaceChildren();
@@ -834,8 +975,7 @@
     }
 
     function reviewItems(group) {
-      return group.items.filter(it => (it.review_required !== false || $("include-machine").checked)
-          && (!$("only-unreviewed").checked || !it.teacher_verdict));
+      return group.items.filter(matchesReview);
     }
 
     function reviewHeader(g, index, items) {
@@ -853,7 +993,7 @@
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <button class="btn ok" onclick="batchOverride(${index},'correct')">本组全对 (${items.length})</button>
               <button class="btn err" onclick="batchOverride(${index},'incorrect')">本组全错 (${items.length})</button>
-              <button class="btn" ${confirmable.length ? `onclick="batchConfirmCurrent(${index})"` : "disabled"} title="按每项当前已有的对/错判定写入人工确认（不含待定项），确认后在「仅看尚未人工确认的项」中自动隐藏">确认当前 (${confirmable.length})</button>
+              <button class="btn" ${confirmable.length ? `onclick="batchConfirmCurrent(${index})"` : "disabled"} title="只确认本组筛选出的对、错项，跳过待定项">确认当前 (${confirmable.length})</button>
             </div>
           </div>
       `;
@@ -906,22 +1046,58 @@
       `;
     }
 
-    const emptyReview = '<div class="card">当前筛选条件下没有需要审核的例外项。</div>';
-    function renderExceptionGroups() {
-      clearReviewCards();
+    // A whole book can contain thousands of correct answers. Create the cards
+    // near the viewport first, then let the existing image queue load their crops.
+    function renderGroupCards(target) {
+      groupObserver.unobserve(target);
+      const items = reviewItems(allExceptionData.groups[target.dataset.group]);
+      target.innerHTML = items.map(reviewCard).join("");
+      target.style.height = "";
+      target.querySelectorAll(".review-img").forEach(img => reviewObserver.observe(img));
+    }
+    const groupObserver = new IntersectionObserver(entries => {
+      for (const {target, isIntersecting} of entries) {
+        if (isIntersecting && target.isConnected && !target.childElementCount) renderGroupCards(target);
+      }
+    }, {rootMargin: "1200px 0px"});
+
+    const emptyReview = '<div class="card">没有符合条件的作答。可调整筛选条件或恢复默认。</div>';
+    let visibleReviewCount = 0;
+    function renderExceptionGroups(keepPosition = false) {
       const container = $("exception-groups");
+      const top = reviewFilter.getBoundingClientRect().bottom + 8;
+      const scrolled = keepPosition && container.getBoundingClientRect().top < top;
+      const anchor = scrolled && Array.from(container.children).find(el => el.getBoundingClientRect().bottom > top);
+      const student = anchor && Array.from(anchor.querySelectorAll(".stu-card"))
+        .find(el => el.getBoundingClientRect().top <= top && el.getBoundingClientRect().bottom > top)
+        ?.querySelector("[data-id]").dataset.id;
+      const columns = Math.max(1, Math.floor((container.clientWidth - 12) / 250));
+      clearReviewCards();
+      visibleReviewCount = 0;
       const blocks = [];
       (allExceptionData?.groups || []).forEach((g, index) => {
         const items = reviewItems(g);
         if (!items.length) return;
+        visibleReviewCount += items.length;
+        const key = JSON.stringify([g.workbook_id, g.page, g.field_id]);
         blocks.push(`
-          <div class="group-box" id="review-group-${index}">
+          <div class="group-box" id="review-group-${index}" data-key="${esc(key)}">
             ${reviewHeader(g, index, items)}
-            <div class="group-items">${items.map(reviewCard).join("")}</div>
+            <div class="group-items" data-group="${index}" style="height:${Math.ceil(items.length / columns) * 255}px"></div>
           </div>`);
       });
-      container.innerHTML = blocks.length ? blocks.join("") : emptyReview;
-      container.querySelectorAll(".review-img").forEach(img => reviewObserver.observe(img));
+      $("review-count").textContent = `共 ${visibleReviewCount} 格`;
+      container.innerHTML = blocks.length ? blocks.join("") : reviewOptions.querySelector("[name=source]:checked")
+        ? emptyReview : '<div class="card">请在筛选中至少选择一种初始分类。</div>';
+      container.querySelectorAll(".group-items").forEach(el => groupObserver.observe(el));
+      if (scrolled) {
+        let next = Array.from(container.children).find(el => el.dataset.key === anchor?.dataset.key) || container;
+        if (student && next !== container) {
+          renderGroupCards(next.querySelector(".group-items"));
+          next = next.querySelector(`[data-id="${CSS.escape(student)}"]`)?.closest(".stu-card") || next;
+        }
+        window.scrollBy(0, next.getBoundingClientRect().top - top);
+      }
     }
 
     function setCrop(btn, mode) {
@@ -942,7 +1118,7 @@
     window.toggleCropMode = btn => setCrop(btn, btn.dataset.mode === "question" ? "focus" : "question");
 
     function updateReview(changes, note) {
-      const {groups, exception_counts: counts, teacher_burden_metrics: m} = allExceptionData;
+      const {groups} = allExceptionData;
       const changed = new Map(changes.map(it => [it.submission_id + "/" + it.field_id, it.verdict]));
       groups.forEach((group, index) => {
         const block = $("review-group-" + index);
@@ -953,25 +1129,22 @@
           if (!verdict) continue;
           touched = true;
           const old = item.effective_verdict;
-          for (const [v, delta] of [[old, -1], [verdict, 1]]) {
-            if (v === "correct") continue;
-            m["total_" + v + "_fields"] += delta;
-          }
-          if (!item.teacher_verdict && item.review_required !== false) counts[id] = Math.max(0, (counts[id] || 0) - 1);
           item.teacher_verdict = item.effective_verdict = verdict;
           item.teacher_note = note;
           for (const k of ["highlight_url", "question_highlight_url"]) {
             item[k] = item[k].replace(/([?&]state=)[^&]*/, "$1" + verdict);
           }
+          const visible = matchesReview(item);
+          if (!visible) visibleReviewCount--;
           const card = $("review-card-" + item.cardIndex);
           if (!card) continue;
           const img = card.querySelector("img");
           const mode = card.querySelector("[data-mode]").dataset.mode;
-          if ($("only-unreviewed").checked || old !== verdict) {
+          if (!visible || old !== verdict) {
             reviewObserver.unobserve(img);
             nearbyImages.delete(img);
           }
-          if ($("only-unreviewed").checked) {
+          if (!visible) {
             card.remove();
             continue;
           }
@@ -994,18 +1167,15 @@
         }
       });
       if (!$("exception-groups").children.length) $("exception-groups").innerHTML = emptyReview;
-      m.submissions_needing_review = Object.values(counts).filter(n => n > 0).length;
-      const n = Object.values(counts).reduce((sum, value) => sum + value, 0);
-      m.review_fields = n;
-      m.estimated_class_40_review_minutes = Number((n * 40 * 4 / 60 / (m.total_submissions || 1)).toFixed(2));
-      renderBurdenMetrics();
+      $("review-count").textContent = `共 ${visibleReviewCount} 格`;
       scheduleImages();
     }
 
     async function saveReview(changes, note, single = false) {
-      if (!changes.length || reviewSaving) return;
+      if (!changes.length || reviewSaving || reviewLoading) return;
       const version = reviewVersion;
       reviewSaving = true;
+      reviewOptions.inert = true;
       $("exception-groups").inert = true;
       try {
         if (single) {
@@ -1035,7 +1205,8 @@
         }
       } finally {
         reviewSaving = false;
-        $("exception-groups").inert = false;
+        reviewOptions.inert = false;
+        $("exception-groups").inert = reviewLoading;
       }
     }
 
@@ -1050,9 +1221,6 @@
         .filter(it => ["correct", "incorrect"].includes(it.effective_verdict))
         .map(({submission_id, field_id, effective_verdict: verdict}) =>
           ({submission_id, field_id, verdict})), "确认当前判定");
-
-    $("only-unreviewed").onchange = renderExceptionGroups;
-    $("include-machine").onchange = renderExceptionGroups;
 
     /* ================= Tab 2: Workbook-style Answer Key Editor ================= */
     let selectedAkWorkbook = "";
@@ -2074,26 +2242,29 @@
       const subsHtml = subs.map((s, idx) => {
         const ts = (s.created_at || "").replace("T", " ").slice(5, 19);
         return `
-          <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid #334155;border-radius:6px;margin-bottom:6px;cursor:pointer;background:#0f172a;">
-            <span style="display:flex;align-items:center;gap:6px;font-size:13px;color:#e2e8f0;">
+          <div class="submission-row">
+            <label>
               <input type="radio" name="reassign-sub-id" value="${esc(s.id)}" ${idx === 0 ? "checked" : ""}>
               第 ${idx + 1} 份（${esc(ts)}）
-            </span>
-            <button type="button" class="btn-dark" data-id="${esc(s.id)}" onclick="event.preventDefault();correctPage(this.dataset.id,${Number(s.page)})">改页码</button>
-            <button type="button" class="btn-dark" style="padding:2px 8px;font-size:12px;" data-photo="${esc(s.photo_url)}" data-label="${esc(row.student_label)} · 第${idx + 1}份原图" onclick="event.preventDefault();openPreviewModal(this.dataset.photo,this.dataset.label)">看原图</button>
-          </label>
+            </label>
+            <div class="submission-actions">
+              <button type="button" class="btn-dark" data-id="${esc(s.id)}" onclick="correctPage(this.dataset.id,${Number(s.page)})">改页码</button>
+              ${subs.length > 1 ? `<button type="button" class="btn-dark" data-discard="${idx}">删除该页</button>` : ""}
+              <button type="button" class="btn-dark" data-photo="${esc(s.photo_url)}" data-label="${esc(row.student_label)} · 第${idx + 1}份原图" onclick="openPreviewModal(this.dataset.photo,this.dataset.label)">看原图</button>
+            </div>
+          </div>
         `;
       }).join("");
 
       const modal = document.createElement("div");
       modal.id = "reassign-student-modal";
-      modal.style.cssText = "position:fixed;inset:0;background:rgba(15,23,42,0.72);z-index:9998;display:flex;align-items:center;justify-content:center;padding:16px;";
+      modal.style.cssText = "position:fixed;inset:0;background:rgba(15,23,42,0.72);z-index:900;display:flex;align-items:center;justify-content:center;padding:16px;";
       modal.innerHTML = `
-        <div style="background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:12px;max-width:440px;width:100%;padding:18px;box-shadow:0 20px 50px rgba(0,0,0,0.5);">
+        <div style="background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:12px;max-width:520px;max-height:100%;overflow:auto;width:100%;padding:18px;box-shadow:0 20px 50px rgba(0,0,0,0.5);">
           <div style="font-size:16px;font-weight:700;margin-bottom:10px;">修正归属学号（当前：${esc(row.student_label)}）</div>
           <div style="font-size:12px;color:#94a3b8;margin-bottom:10px;">直接改绑已有批改结果，不重新调用模型、不产生额外费用。</div>
           <div style="margin-bottom:10px;">
-            <div style="font-size:12px;color:#cbd5e1;margin-bottom:4px;">选择要改绑的作业原图：</div>
+            <div style="font-size:12px;color:#cbd5e1;margin-bottom:4px;">选择要改绑的作业原图${subs.length > 1 ? "。删除只影响按钮所在的那一份。" : ""}</div>
             ${subsHtml}
           </div>
           <div style="margin-bottom:10px;">
@@ -2113,7 +2284,29 @@
           </div>
         </div>
       `;
-      modal.addEventListener("click", e => { if (e.target === modal) modal.remove(); });
+      modal.querySelectorAll("[data-discard]").forEach(button => {
+        button.onclick = async () => {
+          const index = Number(button.dataset.discard);
+          const sub = subs[index];
+          const time = sub.created_at.replace("T", " ").slice(0, 19);
+          if (!confirm(`删除 ${row.student_label} 第 ${sub.page} 页的第 ${index + 1} 份（${time}）？\n此份将移出报告和审核，保留原图与批改记录。其他份和同拍另一页不变。${index === 0 ? "\n删除首份后，报告将使用下一份有效作业。" : ""}`)) return;
+          modal.firstElementChild.inert = true;
+          try {
+            await api(`/api/submissions/${encodeURIComponent(sub.id)}/discard-duplicate`, {
+              method: "POST", headers: {"Content-Type": "application/json"},
+              body: JSON.stringify({class_id: row.class_id, student_id: studentId, workbook_id: row.workbook_id, page: sub.page}),
+            });
+          } catch (e) {
+            let message = "未能确认删除结果，请刷新后核对。";
+            try { message = JSON.parse(e.message).detail || message; } catch {}
+            alert(message);
+          } finally {
+            modal.remove();
+          }
+          if (!$("tab-summary").classList.contains("hidden")) await loadSummary();
+        };
+      });
+      modal.addEventListener("click", e => { if (e.target === modal && !modal.firstElementChild.inert) modal.remove(); });
       document.body.appendChild(modal);
     };
 

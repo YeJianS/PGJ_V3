@@ -130,6 +130,13 @@ class CorrectPageBody(BaseModel):
     page: int = Field(strict=True, ge=1, le=9999)
 
 
+class DiscardDuplicateBody(BaseModel):
+    class_id: str
+    student_id: str
+    workbook_id: str
+    page: int = Field(strict=True, ge=1)
+
+
 class ReassignSubmissionBody(BaseModel):
     student_id: str
     class_id: str | None = None
@@ -605,7 +612,7 @@ def create_app(
         if whole:
             if boxes.get("context_only"):
                 return boxes
-            if not cached and not boxes:
+            if not cached and not boxes and not cache_only:
                 cached = scan_boxes.get(*args, wait=True)
             region = cached.get("question_box")
             focus = (boxes.get("focus_boxes") or {}).get(fid)
@@ -853,6 +860,16 @@ def create_app(
             headers={"Cache-Control": "no-cache"},
         )
 
+    def private_json(request: Request, data: dict[str, Any]) -> Response:
+        # A full class of answers repeats the same field metadata and URLs many times.
+        headers = {"Cache-Control": "private, no-store", "Vary": "Accept-Encoding"}
+        result = JSONResponse(data, headers=headers)
+        encodings = {e.strip().lower() for e in request.headers.get("accept-encoding", "").split(",")}
+        if "gzip" in encodings and len(result.body) >= 4096:
+            headers["Content-Encoding"] = "gzip"
+            return Response(gzip.compress(result.body, compresslevel=3), media_type="application/json", headers=headers)
+        return result
+
     @app.get("/api/classes/{class_id}/learning-report")
     def learning_report(
         class_id: str, request: Request, workbook_id: str | None = None,
@@ -861,19 +878,13 @@ def create_app(
         teacher = require_teacher(request)
         if class_id not in {c["id"] for c in _visible_classes(teacher)}:
             raise HTTPException(status_code=403, detail="无权查看该班级")
-        headers = {"Cache-Control": "private, no-store", "Vary": "Accept-Encoding"}
         try:
             report = class_report_data(
                 store, class_id, workbook_id, include_bank=not comparison, comparison=comparison,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="该班无此作业本") from exc
-        result = JSONResponse(report, headers=headers)
-        encodings = {e.strip().lower() for e in request.headers.get("accept-encoding", "").split(",")}
-        if "gzip" in encodings and len(result.body) >= 4096:
-            headers["Content-Encoding"] = "gzip"
-            return Response(gzip.compress(result.body, compresslevel=3), media_type="application/json", headers=headers)
-        return result
+        return private_json(request, report)
 
     @app.get("/api/classes/{class_id}/summary")
     def class_summary(class_id: str, request: Request, page: int | None = None) -> dict[str, Any]:
@@ -1578,7 +1589,8 @@ def create_app(
         workbook_id: str | None = None,
         page: int | None = None,
         latest_only: bool = False,
-    ) -> dict[str, Any]:
+        include_correct: bool = False,
+    ) -> Response:
         teacher = require_teacher(request)
         is_admin = bool(teacher.get("is_admin"))
         available_workbooks = store.list_submission_workbooks_for_teacher(
@@ -1653,7 +1665,7 @@ def create_app(
             for fid, rec in sub["run"]["records"].items():
                 if not visible_field(rec):
                     continue
-                if rec["verdict"] in ("uncertain", "incorrect"):
+                if rec["verdict"] in ("uncertain", "incorrect") or (include_correct and rec["verdict"] == "correct"):
                     info = fid_info.get(
                         fid,
                         {
@@ -1701,7 +1713,9 @@ def create_app(
                         "question_highlight_url": q_hl_url,
                         "full_photo_url": f"/api/submissions/{sub['id']}/photo",
                     }
-                    grouped_sub[info["question_id"]].append(item)
+                    # Keep the legacy per-student cards exception-only.
+                    if rec["verdict"] != "correct":
+                        grouped_sub[info["question_id"]].append(item)
 
                     gkey = (wb_order.get(wb, 999), pg, wb, info["q_idx"], info["f_idx"], info["question_id"], fid)
                     if gkey not in grouped_by_field:
@@ -1753,7 +1767,7 @@ def create_app(
                        and fid not in sub["overrides"] for fid, rec in sub["run"]["records"].items()):
                     warm_pool.submit(warm_review, sub["id"], teacher["id"], False, sub)
 
-        return {
+        return private_json(request, {
             "available_classes": [{"id": c["id"], "name": c["name"]} for c in _visible_classes(teacher)],
             "available_workbooks": available_workbooks,
             "latest_workbook_id": latest_workbook_id,
@@ -1766,7 +1780,7 @@ def create_app(
                                  for x in exc["needs_review"]},
             "groups": ordered_groups,
             "cards": cards,
-        }
+        })
 
     @app.post("/api/review/batch-override")
     def batch_override_fields(body: BatchOverrideBody, request: Request) -> dict[str, Any]:
@@ -1833,8 +1847,10 @@ def create_app(
             ]
         boxes = {}
         if field_id:
+            # Spot-checking machine-correct answers must never start a paid locator.
+            machine_correct = sub["run"]["records"].get(field_id, {}).get("verdict") == "correct"
             boxes = focus_geometry(sub, photo, question, targets, field_id, slots=aligned_slots(sub, photo),
-                                   whole=mode == "question")
+                                   cache_only=machine_correct, whole=mode == "question")
         elif targets:
             boxes = scan_boxes.get(photo, submission_id, question_id, question.get("title", ""), targets, wait=True)
         # Old links may carry a stale state. Always draw the teacher's stored decision.
@@ -1869,6 +1885,20 @@ def create_app(
             teacher_note=body.note,
             reviewed_by=teacher["username"],
         )
+
+    @app.post("/api/submissions/{submission_id}/discard-duplicate")
+    def discard_duplicate(submission_id: str, body: DiscardDuplicateBody, request: Request) -> dict[str, bool]:
+        teacher = require_teacher(request)
+        try:
+            removed = store.discard_duplicate_submission(
+                submission_id, teacher_id=teacher["id"], is_admin=bool(teacher.get("is_admin")),
+                class_id=body.class_id, student_id=body.student_id, workbook_id=body.workbook_id, page=body.page,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if not removed:
+            raise HTTPException(status_code=404, detail="未找到该份作业，请刷新后核对")
+        return {"discarded": True}
 
     @app.post("/api/submissions/{submission_id}/correct-page")
     def correct_page(submission_id: str, body: CorrectPageBody, request: Request) -> dict[str, Any]:

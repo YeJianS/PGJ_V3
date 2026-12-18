@@ -41,7 +41,7 @@ GRADED_SCAN_HISTORY = """
     JOIN students s ON s.id=sub.student_id AND s.class_id=sub.class_id AND s.active=1
     LEFT JOIN capture_pages p ON p.id=sub.id OR p.submission_id=sub.id
     LEFT JOIN capture_events e ON e.event_id=p.event_id
-    WHERE sub.class_id=? AND (p.id IS NULL OR (p.status='graded'
+    WHERE sub.class_id=? AND sub.status='graded' AND (p.id IS NULL OR (p.status='graded'
           AND p.class_id=sub.class_id AND p.student_id=sub.student_id))
 """
 
@@ -1170,7 +1170,7 @@ class PGJStore:
                 f"SELECT sub.* FROM submissions sub "
                 f"JOIN students s ON sub.student_id = s.id AND sub.class_id = s.class_id "
                 f"LEFT JOIN capture_pages p ON p.id = sub.id OR p.submission_id = sub.id "
-                f"WHERE sub.id = ? AND sub.class_id IN ({placeholders}) AND s.active = 1 "
+                f"WHERE sub.id = ? AND sub.status='graded' AND sub.class_id IN ({placeholders}) AND s.active = 1 "
                 f"AND (p.id IS NULL OR (p.status = 'graded' AND p.class_id = s.class_id AND p.student_id = s.id))",
                 [identifier, *allowed_class_ids],
             ).fetchone()
@@ -1305,12 +1305,12 @@ class PGJStore:
         with self._conn() as conn:
             if is_admin:
                 row = conn.execute(
-                    "SELECT * FROM submissions WHERE id = ?",
+                    "SELECT * FROM submissions WHERE id = ? AND status='graded'",
                     (submission_id,),
                 ).fetchone()
             else:
                 row = conn.execute(
-                    "SELECT * FROM submissions WHERE id = ? AND teacher_id = ?",
+                    "SELECT * FROM submissions WHERE id = ? AND teacher_id = ? AND status='graded'",
                     (submission_id, teacher_id),
                 ).fetchone()
             if not row:
@@ -1349,10 +1349,10 @@ class PGJStore:
         is_admin: bool = False,
     ) -> list[dict[str, Any]]:
         if is_admin:
-            query = "SELECT id FROM submissions WHERE 1=1"
+            query = "SELECT id FROM submissions WHERE status='graded'"
             params: list[Any] = []
         else:
-            query = "SELECT id FROM submissions WHERE teacher_id = ?"
+            query = "SELECT id FROM submissions WHERE status='graded' AND teacher_id = ?"
             params = [teacher_id]
         if class_id:
             query += " AND class_id = ?"
@@ -1386,7 +1386,7 @@ class PGJStore:
                 "SELECT s.workbook_id, COUNT(*) AS submission_count, MAX(s.created_at) AS latest_at, "
                 "w.name AS workbook_name, w.prefix_tag AS prefix_tag "
                 "FROM submissions s LEFT JOIN workbooks w ON w.id = s.workbook_id "
-                "WHERE 1=1"
+                "WHERE s.status='graded'"
             )
             params: list[Any] = []
         else:
@@ -1394,7 +1394,7 @@ class PGJStore:
                 "SELECT s.workbook_id, COUNT(*) AS submission_count, MAX(s.created_at) AS latest_at, "
                 "w.name AS workbook_name, w.prefix_tag AS prefix_tag "
                 "FROM submissions s LEFT JOIN workbooks w ON w.id = s.workbook_id "
-                "WHERE s.teacher_id = ?"
+                "WHERE s.status='graded' AND s.teacher_id = ?"
             )
             params = [teacher_id]
         if class_id:
@@ -1429,10 +1429,10 @@ class PGJStore:
     ) -> list[int]:
         """Return distinct submission pages ordered by most recently submitted first."""
         if is_admin:
-            query = "SELECT page, MAX(created_at) AS latest_at FROM submissions WHERE 1=1"
+            query = "SELECT page, MAX(created_at) AS latest_at FROM submissions WHERE status='graded'"
             params: list[Any] = []
         else:
-            query = "SELECT page, MAX(created_at) AS latest_at FROM submissions WHERE teacher_id = ?"
+            query = "SELECT page, MAX(created_at) AS latest_at FROM submissions WHERE status='graded' AND teacher_id = ?"
             params = [teacher_id]
         if class_id:
             query += " AND class_id = ?"
@@ -2105,13 +2105,52 @@ class PGJStore:
         d["updated_at"] = _bj_ts(d.get("updated_at"))
         return d
 
+    def discard_duplicate_submission(
+        self, submission_id: str, *, teacher_id: str, is_admin: bool,
+        class_id: str, student_id: str, workbook_id: str, page: int,
+    ) -> bool:
+        """Withdraw one duplicate, preserving the scan, grading run and teacher decisions."""
+        with self._conn() as conn:
+            # Serialize competing deletions so at least one eligible scan always remains.
+            conn.execute("BEGIN IMMEDIATE")
+            sub = conn.execute(
+                "SELECT s.*, c.teacher_id AS owner FROM submissions s JOIN classes c ON c.id=s.class_id "
+                "WHERE s.id=? AND s.status='graded'", (submission_id,),
+            ).fetchone()
+            if not sub or (not is_admin and (sub["teacher_id"] != teacher_id or sub["owner"] != teacher_id)):
+                return False
+            eligible = conn.execute(
+                f"SELECT DISTINCT id FROM ({GRADED_SCAN_HISTORY}) WHERE student_id=? AND workbook_id=? AND page=?",
+                (class_id, student_id, workbook_id, page),
+            ).fetchall()
+            if submission_id not in {row["id"] for row in eligible}:
+                raise ValueError("这份作业的归属或状态已变化，请刷新后核对")
+            if len(eligible) < 2:
+                raise ValueError("该页只剩一份有效作业，不能删除")
+            # Historical imports may have no capture page. Never follow the spread or photo hash.
+            pages = conn.execute(
+                "SELECT * FROM capture_pages WHERE id=? OR submission_id=?", (submission_id, submission_id)
+            ).fetchall()
+            if pages:
+                cp = pages[0]
+                if len(pages) != 1 or cp["submission_id"] not in (None, submission_id) or any(
+                    cp[k] != sub[k] for k in ("teacher_id", "class_id", "student_id", "workbook_id", "page",
+                                             "photo_sha256", "status")
+                ):
+                    raise ValueError("采集页与作业记录不一致，请刷新后核对原图")
+                # Retain the link even for a legacy ID-only match to prevent accidental requeue.
+                conn.execute("UPDATE capture_pages SET status='discarded', submission_id=?, updated_at=? WHERE id=?",
+                             (submission_id, beijing_now_iso(), cp["id"]))
+            conn.execute("UPDATE submissions SET status='discarded' WHERE id=?", (submission_id,))
+            return True
+
     def correct_submission_page(
         self, submission_id: str, *, teacher_id: str, is_admin: bool, page: int,
     ) -> dict[str, Any] | None:
         """Retire the wrong rubric and its decisions atomically. Never relabel graded answers."""
         with self._conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            old = conn.execute("SELECT * FROM submissions WHERE id=?", (submission_id,)).fetchone()
+            old = conn.execute("SELECT * FROM submissions WHERE id=? AND status='graded'", (submission_id,)).fetchone()
             if not old or (not is_admin and old["teacher_id"] != teacher_id):
                 return None
             if page < 1 or page == old["page"]:
@@ -2208,8 +2247,9 @@ class PGJStore:
     ) -> dict[str, Any] | None:
         """Reassign a graded submission (and optionally its sibling spread pages) to another student without re-grading."""
         with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             sub = conn.execute(
-                "SELECT id, teacher_id, class_id, student_id, page FROM submissions WHERE id = ?",
+                "SELECT id, teacher_id, class_id, student_id, page FROM submissions WHERE id = ? AND status='graded'",
                 (submission_id,),
             ).fetchone()
             if not sub:
@@ -2239,7 +2279,7 @@ class PGJStore:
             if cp:
                 if include_sibling_pages and cp["event_id"]:
                     sibs = conn.execute(
-                        "SELECT id, submission_id, student_id FROM capture_pages WHERE event_id = ?",
+                        "SELECT id, submission_id, student_id FROM capture_pages WHERE event_id = ? AND status!='discarded'",
                         (cp["event_id"],),
                     ).fetchall()
                     for s in sibs:

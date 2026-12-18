@@ -9,7 +9,7 @@ import time
 import uvicorn
 from playwright.sync_api import sync_playwright, expect
 
-from test_report_web import report_app
+from test_report_web import add_duplicate, report_app
 
 
 def exercise(url):
@@ -39,6 +39,7 @@ def exercise(url):
         report = page.locator("#report")
 
         def shot(name):
+            expect(report.locator(".rp-scores")).to_have_count(0)
             if folder := os.environ.get("REPORT_SCREENSHOTS"):
                 page.screenshot(path=str(Path(folder)/f"{name}.png"))
 
@@ -88,9 +89,29 @@ def exercise(url):
             expect(page.locator("#img-preview-modal")).to_be_visible()
             page.wait_for_function("document.getElementById('img-modal-pic').naturalWidth === 80")
             page.evaluate("closePreviewModal()")
+            click("filter", "dup")
+            report.get_by_text("重复 ×2", exact=True).click()
+            modal = page.locator("#reassign-student-modal")
+            second = modal.locator(".submission-actions").nth(1)
+            expect(second.locator("button")).to_have_text(["改页码", "删除该页", "看原图"])
+            page.set_viewport_size({"width": 390, "height": 740})
+            assert modal.evaluate("el => el.firstElementChild.scrollWidth <= el.firstElementChild.clientWidth")
+            shot("duplicate")
+            second.get_by_text("看原图").click()
+            page.locator("#img-preview-modal").get_by_text("✕").click()
+            page.once("dialog", lambda dialog: dialog.dismiss())
+            second.get_by_text("删除该页").click()
+            expect(modal).to_be_visible()
+            page.once("dialog", lambda dialog: dialog.accept())
+            with page.expect_request("**/api/submissions/second/discard-duplicate"):
+                second.get_by_text("删除该页").click()
+            expect(modal).to_have_count(0)
+            expect(report.locator('[data-rp="filter"][data-v="dup"]')).to_have_text("重复 0")
+            page.set_viewport_size({"width": 1366, "height": 900})
+            click("filter", "")
             click("reassign", "a1")
-            expect(page.locator("#reassign-student-modal")).to_be_visible()
-            page.locator("#reassign-student-modal").get_by_text("取消", exact=True).click()
+            expect(modal.locator("[data-discard]")).to_have_count(0)
+            modal.get_by_text("取消", exact=True).click()
             click("mode")
             click("question")
             expect(report.locator(".rp-question[open]")).to_have_count(1)
@@ -167,7 +188,9 @@ def exercise(url):
 if __name__ == "__main__":
     with TemporaryDirectory() as directory, socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
-        server = uvicorn.Server(uvicorn.Config(report_app(directory, size=45), log_level="error"))
+        app = report_app(directory, size=45)
+        add_duplicate(app.state.store)
+        server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
         thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         thread.start()
         try:

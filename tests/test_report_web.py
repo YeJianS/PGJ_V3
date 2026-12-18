@@ -69,6 +69,93 @@ def report_app(directory, size=5, pages=3, width=4):
     return app
 
 
+def add_duplicate(store, sid="second"):
+    run = store.get_submission("a-1-3", teacher_id="teacher")["run"]
+    run.update(submission_id=sid, created_at="2026-12-15T12:00:00+08:00")
+    store.save_submission(submission_id=sid, teacher_id="teacher", class_id="a", student_id="a1", run=run)
+
+
+class DuplicateSubmissionTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.app = report_app(directory.name, size=3)
+        self.store = self.app.state.store
+        add_duplicate(self.store)
+        self.client = TestClient(self.app)
+        self.addCleanup(self.client.close)
+        self.scope = dict(class_id="a", student_id="a1", workbook_id=BOOK, page=3)
+
+    def login(self, user="teacher"):
+        self.client.post("/api/auth/login", json={"username": user, "password": "fixture"})
+
+    def discard(self, sid, **changes):
+        return self.client.post(f"/api/submissions/{sid}/discard-duplicate", json={**self.scope, **changes})
+
+    def test_historical_duplicate_permissions_stale_and_last_copy(self):
+        self.assertEqual(self.discard("second").status_code, 401)
+        self.login("other")
+        self.assertEqual(self.discard("second").status_code, 404)
+        self.login()
+        self.assertEqual(self.discard("second", student_id="a2").status_code, 409)
+        self.assertEqual(self.discard("second", page=2).status_code, 409)
+        self.assertEqual(self.discard("second").status_code, 200)
+        self.assertEqual(self.discard("second").status_code, 404)
+        self.assertEqual(self.discard("a-1-3").status_code, 409)
+        self.assertIsNone(self.store.get_device_scan_record("second", allowed_class_ids={"a"}))
+        self.assertEqual(self.client.get("/api/submissions/second/photo").status_code, 404)
+        self.assertEqual(self.client.get("/api/submissions/a-1-3/photo").status_code, 200)
+        report = self.client.get(PATH).json()
+        row = report["pages"][-1]["results"][0]
+        self.assertEqual([s["id"] for s in row["submissions"]], ["a-1-3"])
+        review = self.client.get("/api/review/exceptions?class_id=a&page=3&include_correct=1").json()
+        self.assertEqual(review["teacher_burden_metrics"]["total_submissions"], 2)
+        self.assertEqual(review["available_workbooks"][0]["submission_count"], 6)
+        self.assertFalse(any(i["submission_id"] == "second" for g in review["groups"] for i in g["items"]))
+
+    def test_multiple_captures_of_one_submission_are_not_deletable_copies(self):
+        self.login()
+        for position in (1, 2):
+            self.store.upsert_capture_page(page_id=f"link-{position}", event_id="spread", position=position,
+                teacher_id="teacher", photo_sha256=f"linked-photo-{position}", status="graded",
+                submission_id="a-1-2", **{**self.scope, "page": 2})
+        row = self.client.get(PATH).json()["pages"][1]["results"][0]
+        self.assertEqual([s["id"] for s in row["submissions"]], ["a-1-2"])
+        self.assertEqual(self.discard("a-1-2", page=2).status_code, 409)
+
+    def test_legacy_id_only_link_cannot_requeue_deleted_submission(self):
+        self.login()
+        sha = self.store.get_submission("second", teacher_id="teacher")["photo_sha256"]
+        self.store.upsert_capture_page(page_id="second", event_id="old", position=1, teacher_id="teacher",
+                                       photo_sha256=sha, status="graded", **self.scope)
+        self.assertEqual(self.discard("second").status_code, 200)
+        self.assertIsNone(self.store.resolve_capture_page("second", teacher_id="teacher"))
+
+    def test_removing_first_promotes_next_and_preserves_sibling_and_audit(self):
+        self.login()
+        for position, page in enumerate((2, 3), 1):
+            sid = f"a-1-{page}"
+            sha = self.store.get_submission(sid, teacher_id="teacher")["photo_sha256"]
+            self.store.upsert_capture_page(page_id=f"scan-{page}", event_id="spread", position=position,
+                teacher_id="teacher", class_id="a", student_id="a1", workbook_id=BOOK, page=page,
+                photo_sha256=sha, status="graded", submission_id=sid)
+        self.store.save_field_override(submission_id="a-1-3", field_id="q1_f1", teacher_verdict="correct",
+                                       teacher_note="fixture", reviewed_by="teacher")
+        rev = self.store.get_feedback_revision("a")
+        self.assertEqual(self.discard("a-1-3").status_code, 200)
+        self.assertGreater(self.store.get_feedback_revision("a"), rev)
+        self.assertEqual(self.store.get_capture_page("scan-3", teacher_id="teacher")["status"], "discarded")
+        self.assertEqual(self.store.get_capture_page("scan-2", teacher_id="teacher")["status"], "graded")
+        self.assertEqual(self.client.get(PATH).json()["pages"][-1]["results"][0]["submission_id"], "second")
+        feedback = {a["page"]: a["results"][0]["submission_id"]
+                    for a in self.store.build_device_feedback("a")["assignments"]}
+        self.assertEqual((feedback[2], feedback[3]), ("a-1-2", "second"))
+        self.assertTrue(self.store.photo_path(sha).exists())
+        with self.store._conn() as conn:
+            row = conn.execute("SELECT teacher_note FROM field_overrides WHERE submission_id='a-1-3'").fetchone()
+            self.assertEqual(row[0], "fixture")
+
+
 class ReportWebTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

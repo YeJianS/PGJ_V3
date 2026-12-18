@@ -119,7 +119,7 @@ window.LearningReport = (() => {
       return;
     }
     state.lesson=null;
-    _lastPageRosterRows = (p?.results || []).map(r=>({...r,student_label:label(r.student),
+    _lastPageRosterRows = (p?.results || []).map(r=>({...r,class_id:data.class_id,workbook_id:data.workbook_id,student_label:label(r.student),
       student_number:r.student.number,status:r.state}));
     const choices=data.pages.slice().reverse().map((x,i)=>[x.page,"第 "+x.page+" 页"+(!i?" · 最近":"")]);
     if (data.unused.length) {
@@ -148,16 +148,6 @@ window.LearningReport = (() => {
     if (state.resetMessage) {notify(state.resetMessage);delete state.resetMessage;}
   }
 
-  function scoreCards(fields, first) {
-    const s=M.totals(fields);
-    const mistakes=fields.filter(f=>f.verdict==="incorrect");
-    const affected=state.tab==="student" ? `分布在 ${new Set(mistakes.map(f=>f.page)).size} 页` :
-      `涉及 ${new Set(mistakes.map(f=>f.sid)).size} 人`;
-    const cards=[first,["已判正确率",s.accuracy,`${s.right} 对 / ${s.n} 已判格`],
-      ["错格",s.wrong,affected],
-      ["待核率",s.waiting,`${s.pending} 待核 / ${s.all} 格`]];
-    return `<div class="rp-scores">${cards.map(([t,v,h])=>`<div>${esc(t)}<strong>${esc(v)}</strong>${muted(h)}</div>`).join("")}</div>`;
-  }
   const source = f => "P"+f.page+" · "+(f.number ? "第"+f.number+"题" : f.field_id)+
     (f.position?" 第"+f.position+"空":"")+(f.unversioned?"（版本不明）":"");
   function promptFor(f) {
@@ -282,12 +272,9 @@ window.LearningReport = (() => {
   function pageView() {
     const p=page();
     if (!p) return empty("这本作业本暂无采集记录，可先到题库查看已审试题。")+btn("查看题库","tab","paper");
-    const n=captured(p);
     if (p.uncollected) return panel("全页尚未采集",muted("本页已有已审试题，尚无采集记录，未计入整册统计。")+
       btn("查看本页题库","bankPage",p.page))+seats(p);
-    return scoreCards(p.fields,["本页已采集",n+" / "+p.results.length+" 人",
-      `含仅归档 ${p.results.filter(r=>r.state==="archived").length} 人 · 有批改 ${p.results.filter(r=>r.fields.length).length} 人`])+
-      `<div class="rp-split">${seats(p)}${priorities(p)}</div>`+
+    return `<div class="rp-split">${seats(p)}${priorities(p)}</div>`+
       panel("逐题讲评 · 错答与待核",questionList(p.fields),row(muted("每行对应一个作答位，分母为已判人数")+
         (p.fields.some(f=>f.verdict==="incorrect")?btn("按本页错题配练","classPractice","","primary"):"")))+
       panel("逐格热力图",heatmap(p));
@@ -427,9 +414,7 @@ window.LearningReport = (() => {
   function bookView() {
     const n=data.pages.length*data.students.length;
     if (!n) return empty("暂无班级作答记录");
-    const collected=data.pages.reduce((a,p)=>a+captured(p),0);
-    return scoreCards(data.fields,["累计采集",M.pct(collected,n),collected+" / "+n+" 人页，含归档"])+
-      panel((state.period?"周内":"整册")+"正确率走势",pageTrend(data.fields),muted("各页难度不同，请结合题型解读"))+
+    return panel((state.period?"周内":"整册")+"正确率走势",pageTrend(data.fields),muted("各页难度不同，请结合题型解读"))+
       bookGroups()+
       `<div class="rp-halves">${Object.entries(dimensions).map(([k,t])=>panel(t+" · 错格占全部记录比例",dimensionBars(data.fields,k,6),
         btn("查看全部","dimension",k))).join("")}</div>`+
@@ -443,10 +428,8 @@ window.LearningReport = (() => {
     const switches=Object.entries(dimensions).map(([k,t])=>btn(t,"dimension",k,k===d?"active":"")).join("");
     const index=panel(dimensions[d]+" · 错格占全部记录比例",`<div class="rp-index">${dimensionBars(data.fields,d)}</div>`,row(switches));
     if (!g) return index;
-    const count=new Set(g.items.map(f=>f.sid)).size;
     const examples=M.group(g.items,"cell");
-    const details=scoreCards(g.items,["答错人数",g.people+" / "+count,"分母为有记录学生"])+
-      panel(g.name,pageTrend(g.items),btn("按此标签选题","bankTag",g.name,"primary"));
+    const details=panel(g.name,pageTrend(g.items),btn("按此标签选题","bankTag",g.name,"primary"));
     return `<div class="rp-topics">${index}<div>${details}</div></div>`+
       panel("同标签题目对照 · "+g.name,table(["来源","题面","题型","本班正确率","错格","待核率","典型错答"],
         examples.map(x=>{
@@ -513,7 +496,6 @@ window.LearningReport = (() => {
       const r=p.byId.get(s.id), items=scoped(r.fields);
       return {page:p.page,r,items,left:M.totals(items),right:M.totals(M.baseline(p.fields,items))};
     });
-    const covered=rows.filter(r=>r.r.state!=="missing").length;
     const base=M.totals(M.baseline(data.fields,fields));
     const selected=page()?.byId.get(s.id);
     const details=selected ? panel("第 "+state.page+" 页 · "+statusText(selected),
@@ -531,7 +513,6 @@ window.LearningReport = (() => {
     const advice=lead ? `优先复习「${lead.name}」，共 ${lead.stats.wrong} 个错格，分布在 ${new Set(lead.wrong.map(f=>f.page)).size} 页。` :
       (fields.length?"可从下方逐页记录核查作答和待核项。":"所选范围暂无个人作答。");
     return panel("个人学情",controls)+
-      scoreCards(fields,[state.period?"本周采集":"整册采集",covered+" / "+rows.length+" 页","含仅归档页"])+
       `<div class="rp-split"><div>${panel("逐页正确率",trend(rows,"本人","本班同作答位"))}</div>
         ${panel("学习建议",`<p>同位班级正确率　${ratio(base)}</p><p>${esc(advice)}</p>`+
           muted("班级值包含本人，仅对照本人已判且版本明确的作答位。已判少时，请结合原图判断。")+

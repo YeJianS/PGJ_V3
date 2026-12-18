@@ -519,8 +519,27 @@ class Phase2WebTests(unittest.TestCase):
             review = client.get("/api/review/exceptions?workbook_id=wb&page=1").json()
             self.assertEqual(wait_for_image().read_bytes(), expected)
             self.assertEqual(client.get(review["groups"][0]["items"][0]["highlight_url"]).content, expected)
+            self.assertEqual([g["field_id"] for g in review["groups"]], ["q1_f1"])
+            url = "/api/review/exceptions?workbook_id=wb&page=1&include_correct=1"
+            expanded = client.get(url).json()
+            self.assertEqual([g["field_id"] for g in expanded["groups"]], ["q1_f1", "q3_f1"])
+            for key in ("cards", "teacher_burden_metrics", "exception_counts"):
+                self.assertEqual(expanded[key], review[key])
+            correct = expanded["groups"][1]["items"][0]
+            self.assertFalse(correct["review_required"])
+            self.assertEqual(correct["machine_verdict"], "correct")
+            for mode in ("highlight_url", "question_highlight_url"):
+                self.assertEqual(client.get(correct[mode]).headers["X-Review-Scope"], "page")
             model.assert_not_called()
             self.assertFalse(self.store.get_submission("warm", teacher_id="t1")["overrides"])
+            client.post("/api/submissions/warm/fields/q3_f1/override", json={"verdict": "incorrect"})
+            changed = client.get(url).json()["groups"][1]["items"][0]
+            self.assertEqual(changed["machine_verdict"], "correct")
+            self.assertEqual(changed["effective_verdict"], "incorrect")
+            self.assertEqual(client.get(changed["highlight_url"]).headers["X-Review-Scope"], "page")
+            model.assert_not_called()
+            client.post("/api/auth/login", json={"username": "teacher2", "password": "pw2"})
+            self.assertEqual(client.get(url).json()["groups"], [])
 
     def test_blank_image_upload_normalization_and_validation(self) -> None:
         self.client.post("/api/auth/login", json={"username": "teacher1", "password": "pw1"})

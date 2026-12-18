@@ -203,10 +203,13 @@ def class_report_data(
         books, workbook, curriculum = _workbooks(conn, class_id, chain(graded, pending), workbook_id)
         by_page = defaultdict(dict)
         first = {}
+        seen_submissions = set()
         for scan in graded:
-            if scan["workbook_id"] != workbook:
+            # Multiple historical capture pages can reference the same graded copy.
+            if scan["workbook_id"] != workbook or scan["id"] in seen_submissions:
                 continue
             page, student, sid = scan["page"], scan["student_id"], scan["id"]
+            seen_submissions.add(sid)
             result = by_page[page].setdefault(student, _result(student))
             if result["submission_id"] is None:
                 first[sid] = result

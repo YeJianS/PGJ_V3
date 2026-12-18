@@ -29,13 +29,6 @@
 .rp-empty {padding:28px 10px;text-align:center;color:#586f7d}
 .rp-note {padding:0 4px}
 .rp-notice:not(:empty) {position:fixed;left:50%;top:12%;transform:translateX(-50%);background:var(--ink);color:white;border-radius:9px;padding:10px 18px;z-index:45}
-.rp-scores {display:grid;grid-template-columns:repeat(4,1fr);margin:0 0 14px;background:#15394b;color:#d7e6ec;border-radius:12px;overflow:hidden}
-.rp-scores>div {padding:12px 20px;font-size:13px;border-right:1px solid #ffffff20}
-.rp-scores strong {font-size:24px;display:block;color:white;line-height:1.35}
-.rp-scores .rp-muted {color:#c4dce4}
-.rp-scores>div:nth-child(2) strong {color:#8eebce}
-.rp-scores>div:nth-child(3) strong {color:#ffbcad}
-.rp-scores>div:nth-child(4) strong {color:#ffdc95}
 .rp-split,.rp-halves,.rp-topics {display:grid;grid-template-columns:minmax(0,2.4fr) minmax(290px,1fr);gap:14px;align-items:start}
 .rp-halves {grid-template-columns:repeat(2,minmax(0,1fr))}
 .rp-topics {grid-template-columns:minmax(250px,1fr) minmax(0,3fr)}
@@ -94,9 +87,6 @@
   .rp-tabs {gap:4px}
   #report .rp-tabs button {padding:6px;font-size:13px}
   .rp-panel {padding:10px}
-  .rp-scores {grid-template-columns:1fr 1fr}
-  .rp-scores>div {padding:9px}
-  .rp-scores strong {font-size:21px}
   .rp-seats {grid-template-columns:repeat(auto-fit,minmax(78px,1fr))}
   .rp-question summary {flex-wrap:wrap}
 }
