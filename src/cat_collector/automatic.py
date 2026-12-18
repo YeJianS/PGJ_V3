@@ -14,7 +14,7 @@ from cat_images import for_display
 from .presence import PresenceDetector
 from . import calibration
 from .preview import CzurPreview
-from .czur import CzurCapture, CzurSession, CaptureHeld, OnlineAuthUnavailable
+from .czur import CzurCapture, CzurSession, CaptureHeld, OnlineAuthUnavailable, OriginalTooLarge
 from .runtime import PAPER_QUEUED as DONE, PAPER_HELD as HELD, PAPER_FAILED as FAILED_AFTER_RAW
 from .runtime import CLASS_UNAVAILABLE, CaptureClassUnavailable, PAPER_CAPTURING, PAPER_PROCESSING, PAPER_SAVED
 
@@ -22,6 +22,7 @@ from .runtime import CLASS_UNAVAILABLE, CaptureClassUnavailable, PAPER_CAPTURING
 DEVICE_WAKE_SECONDS = 45 * 60
 WAKE_ATTEMPTS = 3
 AUTH_RETRY_DELAYS = (5, 15, 30)
+RETAKE_AFTER_CLEAR = '图片过大，本页未保存。请取走作业本，等提示后放回同一页重拍。'
 
 
 class CadenceGate:
@@ -30,6 +31,7 @@ class CadenceGate:
         self.stable_seconds=stable_seconds;self.empty_seconds=empty_seconds
         self.last=None;self.candidate=None;self.since=None;self.empty_since=None
         self.allow_same=True;self.reserved=None
+        self.waiting_clear=False
 
     @staticmethod
     def signature(image):
@@ -43,14 +45,21 @@ class CadenceGate:
     def interrupt(self):
         self.candidate=None;self.since=None;self.empty_since=None
 
+    def require_clear(self):
+        self.reserved=None
+        self.waiting_clear=True
+        self.interrupt()
+
     def observe(self,image,presence,now):
         if presence=='empty':
             self.candidate=None;self.since=None
             if self.empty_since is None:self.empty_since=now
-            if now-self.empty_since>=self.empty_seconds:self.allow_same=True
+            if now-self.empty_since>=self.empty_seconds:
+                self.allow_same=True
+                self.waiting_clear=False
             return False
         self.empty_since=None
-        if presence!='occupied':self.interrupt();return False
+        if self.waiting_clear or presence!='occupied':self.interrupt();return False
         current=self.signature(image)
         # A bare arm/object can occupy the table too. Require a substantial light
         # page surface; dark covers are intentionally not auto-trigger candidates.
@@ -353,7 +362,16 @@ class AutomaticCapture:
                     changed=self.display_scene is None or self.gate.difference(self.display_scene,scene)>.012
                     if changed:self.display_scene=scene
                     self.runtime.automatic_observation(presence,received,changed=changed)
+                    clearing=self.gate.waiting_clear
                     trigger=self.gate.observe(frame,presence,received)
+                    if clearing:
+                        if self.gate.waiting_clear:
+                            self.update('waiting_clear',RETAKE_AFTER_CLEAR)
+                        else:
+                            self.wait_text='请放回刚才未保存的同一页，摊平后重拍。'
+                            self.wait_at=time.monotonic()
+                            self.update('empty',self.wait_text,wait_prompt=self.wait_text)
+                        continue
                     if not trigger:
                         same_spread = (not self.gate.allow_same and self.gate.last is not None
                                        and self.gate.difference(self.gate.last, scene) < .025)
@@ -441,6 +459,14 @@ class AutomaticCapture:
                     if not source_mode:
                         self.runtime.fail_capture(identifier)
                         if not saved['ok']:
+                            if not saved['raw_received'] and isinstance(exc, OriginalTooLarge):
+                                # The shutter fired, but no original was written. Require a
+                                # deliberate removal instead of looping on the same image.
+                                with self.lock:
+                                    self.gate.require_clear()
+                                    self.update('waiting_clear',RETAKE_AFTER_CLEAR)
+                                self.speak('刚才未拍好，请重新放好作业本。')
+                                continue
                             if (self.shared and session is not None and not saved['raw_received']
                                     and isinstance(exc, OnlineAuthUnavailable)):
                                 self.speak('本次未拍到，请勿翻页，正在重连。')

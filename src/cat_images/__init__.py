@@ -50,7 +50,7 @@ def encode_raster(image):
     return encode(buffer.getvalue())
 
 
-def encode(raw, *, allow_resize=True, force_jpeg=False):
+def encode(raw, *, allow_resize=True, force_jpeg=False, progressive_fallback=False):
     """Keep full framing, normalize orientation, and never emit an oversized image.
 
     Small normalized PNG/JPEG bytes are stable for event hashing and retry. Try
@@ -78,9 +78,15 @@ def encode(raw, *, allow_resize=True, force_jpeg=False):
                 sizes.append(tuple(max(1, round(n * ratio)) for n in image.size))
     for size in sizes:
         candidate = image if image.size == size else image.resize(size, Image.Resampling.LANCZOS)
-        for quality in (85, 80, 75):
+        attempts = [(85, False), (80, False), (75, False)]
+        if progressive_fallback and size == sizes[-1]:
+            # Only after every baseline attempt failed. Change scan order,
+            # keeping the final candidate's pixels, quantization and 4:4:4.
+            attempts.append((75, True))
+        for quality, progressive in attempts:
             output = io.BytesIO()
-            candidate.save(output, 'JPEG', quality=quality, optimize=True, subsampling=0)
+            candidate.save(output, 'JPEG', quality=quality, optimize=True,
+                           subsampling=0, progressive=progressive)
             encoded = output.getvalue()
             if len(encoded) < MAX_BYTES:
                 return encoded

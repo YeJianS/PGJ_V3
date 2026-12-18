@@ -12,6 +12,7 @@ from urllib.parse import urlencode
 
 from PIL import Image
 
+from cat_images import ImagePolicyError
 from cat_poc.capture import CaptureBundle
 
 SDK_CA_FILE = 'C:/ProgramData/CZUR/sdk-open/tls/local-runtime-root-ca.crt'
@@ -40,6 +41,10 @@ def ca_cert_path(root=None):
 
 class OnlineAuthUnavailable(RuntimeError):
     """The SDK explicitly rejected capture before issuing a task."""
+
+
+class OriginalTooLarge(ImagePolicyError):
+    """Compression failed before any durable original was written."""
 
 
 class CaptureHeld(Exception):
@@ -123,7 +128,10 @@ def original_frame_replaced(path, frame_digest):
 def store_encoded_original(raw, target):
     """Encode the raw frame, then store that JPEG. The raw bytes are not written."""
     from cat_images import encode, provenance
-    stored = encode(raw, force_jpeg=True)
+    try:
+        stored = encode(raw, force_jpeg=True, progressive_fallback=True)
+    except ImagePolicyError as exc:
+        raise OriginalTooLarge(str(exc)) from exc
     save_bytes(stored, target)
     return stored, provenance(raw, stored)
 
