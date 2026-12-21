@@ -639,6 +639,33 @@ class GradingWorker:
                         )
                     )
 
+            # If a single manual page (e.g. right page P41) has no student number on itself,
+            # read only the header band of the skipped sibling page (e.g. left page P40) for identity sharing.
+            if pre_skipped_idxs and not any(
+                h and h.get("student_number") not in (None, "?")
+                for idx, _, h in headers
+                if idx not in pre_skipped_idxs
+            ):
+                updated_headers: list[tuple[int, str, dict[str, Any] | None]] = []
+                for idx, sha, h in headers:
+                    if idx in pre_skipped_idxs and h is None:
+                        img_path = self.store.photo_path(sha)
+                        if img_path.is_file():
+                            s_no, c_lbl = _read_header_student_number(client, img_path)
+                            if s_no not in (None, "?") or c_lbl not in (None, "?"):
+                                h = {
+                                    "page": None,
+                                    "workbook_prefix": None,
+                                    "class_label": c_lbl,
+                                    "student_number": s_no,
+                                    "student_mark_seen": None,
+                                    "is_blank_unwritten": False,
+                                    "already_teacher_marked": False,
+                                    "has_blue_star": False,
+                                }
+                    updated_headers.append((idx, sha, h))
+                headers = updated_headers
+
             verified = for_device(
                 self.store, device_id, headers, allowed_classes,
                 manual_label=manual_class["name"] if manual_class else None,

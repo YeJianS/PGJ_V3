@@ -189,6 +189,59 @@ class ManualPagesTests(unittest.TestCase):
         self.assertEqual(sub_l["run"]["records"]["q1_f1"]["verdict"], "correct")
         self.assertIsNone(self.store.get_capture_page("evt-mp-single-p2", teacher_id="admin1", is_admin=True))
 
+    def test_single_manual_right_page_inherits_student_number_from_skipped_left_page(self) -> None:
+        """When fixed to right page P41 and student number is stamped on skipped left page P40,
+        only read the left page header band to share the student number, without grading P40."""
+        blank_41 = _make_printed_page_bytes(41)
+        left_40 = _make_printed_page_bytes(40, add_handwriting=True)
+        right_41 = _make_printed_page_bytes(41, add_handwriting=True)
+        sha_b41, _ = self.store.store_photo_bytes(blank_41)
+        self.store.save_answer_key(_approved_ak("WB-G2A-2025", 41, blank_sha=sha_b41), approved_by="admin")
+
+        # 1. Whole-page precheck on right page P41 returns student_number=None
+        # 2. Header-band fallback on right page P41 also returns student_number=None (inside inspect_page_header)
+        # 3. Header-band fallback on skipped left page P40 returns student_number="05"
+        # 4. Grading call for right page P41
+        self.vlm._responses = [
+            {
+                "page": 41,
+                "workbook_prefix": None,
+                "class_label": None,
+                "student_number": None,
+                "student_mark": "q1: 41",
+                "is_blank_unwritten": False,
+                "already_teacher_marked": False,
+                "has_blue_star": False,
+            },
+            {"student_number": None, "class_label": None},
+            {"student_number": "05", "class_label": "205"},
+            {"fields": {"q1_f1": {"status": "written", "literal": "41"}}},
+        ]
+        p1 = base64.b64encode(left_40).decode("ascii")
+        p2 = base64.b64encode(right_41).decode("ascii")
+        up = self.client.post(
+            "/api/capture-device/events",
+            headers=self.headers,
+            json={
+                "event_id": "evt-mp-right-p41",
+                "captured_at": "2026-12-21T10:30:00+08:00",
+                "original": p1,
+                "pages": [p1, p2],
+                "manual_pages": [41],
+            },
+        )
+        self.assertEqual(up.status_code, 200)
+        with patch("pgj.worker.matches_blank_layout", side_effect=lambda b, p: p == right_41):
+            self.assertTrue(self.worker.process_one())
+        # Left page P40 stays skipped (never graded or added to capture_pages)
+        self.assertIsNone(self.store.get_capture_page("evt-mp-right-p41-p1", teacher_id="admin1", is_admin=True))
+        # Right page P41 inherits seat "05" from left page P40 and grades cleanly!
+        sub_r = self.store.get_submission("evt-mp-right-p41-p2", teacher_id="admin1")
+        self.assertIsNotNone(sub_r)
+        self.assertEqual(sub_r["page"], 41)
+        self.assertEqual(sub_r["student_id"], "s205-05")
+        self.assertEqual(sub_r["run"]["records"]["q1_f1"]["verdict"], "correct")
+
     def test_dual_manual_pages_grades_both_left_and_right(self) -> None:
         b38 = _make_printed_page_bytes(38)
         b39 = _make_printed_page_bytes(39)
