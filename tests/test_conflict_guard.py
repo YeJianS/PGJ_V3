@@ -118,5 +118,20 @@ class ConflictGuardTests(unittest.TestCase):
         rule = choice("米")
         corrected = {"status": "written", "literal": "米", "correction": "厘米"}
         self.assertEqual(grade(rule, ["m", corrected, "m"])["reason"], "correction")
+
+    def test_redundant_matching_length_unit_on_integer_slot_normalizes_safely(self):
+        rule = {"kind": "integer", "expected": 3}
+        label = "三角形第一条边长（ ）厘米"
+        # Matching unit repeated by student (cm / 厘米) normalizes to bare integer
+        self.assertEqual(grade(rule, ["3", "3cm", "3"], label=label)["verdict"], "correct")
+        self.assertEqual(grade(rule, ["3", "3厘米", "3"], label=label)["verdict"], "correct")
+        self.assertEqual(grade(rule, ["3厘米", "3cm", "3厘米"], label=label)["verdict"], "correct")
+        # Mismatched unit, partial unit, or competing digits must still be held for review
+        self.assertEqual(grade(rule, ["3", "3米", "3"], label=label)["reason"], "dimension_conflict")
+        self.assertEqual(grade(rule, ["3", "3厘", "3"], label=label)["reason"], "dimension_conflict")
+        self.assertEqual(grade(rule, ["30", "3cm", "30"], label=label)["verdict"], "uncertain")
+        self.assertTrue(grade(rule, ["30", "3cm", "30"], label=label)["review_required"])
+        self.assertEqual(grade(rule, ["3", "", "3"], label=label)["reason"], "dimension_conflict")
+        self.assertEqual(grade(rule, ["3米", "3米", "3米"], label=label)["reason"], "unparsed_integer:3米")
         self.assertEqual(grade(rule, ["m", "米", "m"], readers="aba")["reason"], "duplicate_reader")
         self.assertTrue(grade(rule, ["", "", ""])["required_blank"])

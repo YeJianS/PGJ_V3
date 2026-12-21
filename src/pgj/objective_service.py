@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 from dotenv import load_dotenv
 
-from .canonical import matches_with_pinyin
+from .canonical import matches_with_pinyin, resolve_unit_spec
 from .collector_feedback import display_questions
 from .drawing_review import add_drawing_reviews, replay_drawing_reviews
 from .grader import grade_deterministic
@@ -216,6 +216,34 @@ def _decide(
     return None, "page_conflict"
 
 
+_SLOT_UNIT_RE = re.compile(r"[)）]\s*([厘毫千分]?米|[cmdk]?m)(?![a-z])", re.I)
+_INT_WITH_UNIT_RE = re.compile(r"^([0-9]+)\s*([a-zA-Z\u4e00-\u9fff]+)$")
+
+
+def _strip_redundant_slot_unit(votes: dict[str, list], rule: dict, field: dict) -> None:
+    """When an integer slot already prints its length unit (e.g. '( )厘米'), normalize
+    readings that repeat the exact same unit (e.g. '3cm' or '3厘米') to the bare integer.
+    Mismatched or partial units (e.g. '3米', '3厘') are never stripped."""
+    if rule["kind"] != "integer":
+        return
+    label = f"{field.get('prompt_label') or ''} {field.get('display_template') or ''}"
+    m = _SLOT_UNIT_RE.search(label)
+    if not m:
+        return
+    expected_spec = resolve_unit_spec(m.group(1), allow_pinyin=False)
+    if not expected_spec:
+        return
+    for readings in votes.values():
+        for i, value in enumerate(readings):
+            if not isinstance(value, str) or not value:
+                continue
+            qm = _INT_WITH_UNIT_RE.fullmatch(value.strip())
+            if not qm:
+                continue
+            if resolve_unit_spec(qm.group(2), allow_pinyin=False) == expected_spec:
+                readings[i] = qm.group(1)
+
+
 def _equivalent_spellings(votes: dict[str, list], rule: dict) -> None:
     """Use the existing pinyin convention only when another reader actually saw those characters."""
     if rule["kind"] != "choice":
@@ -280,6 +308,7 @@ def _grade_fields(
             if row.view in votes:
                 votes[row.view].append(row.value)
         _equivalent_spellings(votes, rule)
+        _strip_redundant_slot_unit(votes, rule, field)
         if rule.get("length_terms"):
             sum_votes = [r.value for r in rows if r.view == "sum"]
             value = _winner(sum_votes)
