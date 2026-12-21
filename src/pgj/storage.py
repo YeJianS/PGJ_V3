@@ -2068,6 +2068,32 @@ class PGJStore:
         )
         return sql, [teacher_id, *shared_devices]
 
+    def get_capture_event_queue_counts(
+        self,
+        teacher_id: str,
+        *,
+        is_admin: bool = False,
+    ) -> dict[str, int]:
+        with self._conn() as conn:
+            if is_admin:
+                rows = conn.execute(
+                    "SELECT status, COUNT(*) as cnt FROM capture_events "
+                    "WHERE status IN ('received', 'grading') GROUP BY status"
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT status, COUNT(*) as cnt FROM capture_events "
+                    "WHERE status IN ('received', 'grading') "
+                    "AND (teacher_id = ? OR class_id IN (SELECT id FROM classes WHERE teacher_id = ?) "
+                    "OR manual_class_id IN (SELECT id FROM classes WHERE teacher_id = ?)) "
+                    "GROUP BY status",
+                    (teacher_id, teacher_id, teacher_id),
+                ).fetchall()
+        out = {"received": 0, "grading": 0}
+        for r in rows:
+            out[str(r["status"])] = int(r["cnt"])
+        return out
+
     def list_capture_pages(
         self,
         teacher_id: str,

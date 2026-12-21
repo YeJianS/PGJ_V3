@@ -1053,6 +1053,29 @@ class ManagementAndInboxTests(unittest.TestCase):
         cp_done = self.store.get_capture_page("evt-wait-61-p1", teacher_id="admin1", is_admin=True)
         self.assertEqual(cp_done["status"], "graded")
 
+    def test_queue_status_counts_received_capture_events_and_unified_ui(self) -> None:
+        dev = self.client.post(
+            "/api/devices",
+            json={"device_id": "n150-qstat", "class_id": "c205"},
+        ).json()
+        headers = {"Authorization": f"Bearer {dev['token']}"}
+        b64 = base64.b64encode(_jpeg_bytes((210, 210, 210))).decode("ascii")
+        ev = self.client.post(
+            "/api/capture-device/events",
+            headers=headers,
+            json={"event_id": "evt-qstat-1", "captured_at": "2026-12-21T11:30:00+08:00", "original": b64, "pages": [b64]},
+        )
+        self.assertEqual(ev.status_code, 200)
+        qs = self.client.get("/api/queue/status").json()["grading_queue"]
+        self.assertEqual(qs["received_events"], 1)
+        self.assertEqual(qs["waiting"], 1)
+        self.assertEqual(qs["in_flight"], 1)
+
+        html = self.client.get("/").text
+        self.assertIn("处理中心", html)
+        self.assertIn("inbox-queue-body", html)
+        self.assertNotIn('id="queue-modal"', html)
+
 
 if __name__ == "__main__":
     unittest.main()

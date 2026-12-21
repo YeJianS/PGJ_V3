@@ -169,11 +169,10 @@
     <h1>PGJ V3 教师工作台</h1>
     <nav id="nav" class="hidden">
       <button data-tab="exceptions" class="active">批改审核</button>
-      <button data-tab="inbox">待处理照片<span id="inbox-badge" class="nav-badge hidden">0</span></button>
+      <button data-tab="inbox">处理中心<span id="queue-badge" class="nav-badge hidden" style="background:var(--accent);" title="排队/处理中">0</span><span id="inbox-badge" class="nav-badge hidden" title="待人工处理">0</span></button>
       <button data-tab="answer-keys">作业底页</button>
       <button data-tab="summary">班级统计与报告</button>
       <button data-tab="manage">管理</button>
-      <button type="button" id="queue-btn" onclick="openQueueModal()">处理队列<span id="queue-badge" class="nav-badge hidden" style="background:var(--accent);">0</span></button>
       <button type="button" id="pwd-btn" onclick="openPwdModal()">改密码</button>
       <button id="logout-btn">退出</button>
     </nav>
@@ -242,11 +241,20 @@
       <div id="exception-groups"></div>
     </section>
 
-    <!-- Tab 1b: Capture Exception Inbox (Only actionable unrecognized / awaiting pages by default) -->
+    <!-- Tab 1b: Unified Processing Center (Real-time Queue + Actionable Capture Exceptions) -->
     <section id="tab-inbox" class="hidden">
+      <div class="card" style="margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong>实时处理队列</strong>
+            <span id="queue-live-hint" class="muted" style="font-size:12px;"></span>
+          </div>
+          <button class="btn" style="padding:4px 10px;font-size:12px;" onclick="refreshProcessingCenter()">刷新全部</button>
+        </div>
+        <div id="inbox-queue-body" style="font-size:13px;">加载中...</div>
+      </div>
       <div class="toolbar">
         <div class="pills" id="inbox-filter-pills"></div>
-        <button class="btn" onclick="loadInbox()">刷新队列</button>
       </div>
       <div id="inbox-list"></div>
     </section>
@@ -450,21 +458,6 @@
     </div>
   </div>
 
-  <!-- Background Processing Queue Modal (click backdrop outside dialog or press Esc to close) -->
-  <div id="queue-modal" class="img-modal-backdrop hidden" onclick="if (event.target === this) closeQueueModal();">
-    <div class="img-modal-dialog" style="width:min(680px,92vw);max-height:86vh;" onclick="event.stopPropagation();">
-      <div class="img-modal-head">
-        <strong>后台处理队列与实时进度</strong>
-        <div style="display:flex;align-items:center;gap:8px;">
-          <button type="button" class="btn" style="padding:3px 9px;font-size:12px;" onclick="refreshQueueStatus(true)">刷新</button>
-          <span class="muted" style="font-size:12px;">点击空白处关闭</span>
-          <button type="button" class="btn" style="padding:3px 9px;font-size:12px;" onclick="closeQueueModal()">✕</button>
-        </div>
-      </div>
-      <div id="queue-modal-body" style="overflow:auto;padding:6px 2px;font-size:13px;">加载中...</div>
-    </div>
-  </div>
-
   <!-- Change Password Modal (click backdrop outside dialog or press Esc to close) -->
   <div id="pwd-modal" class="img-modal-backdrop hidden" onclick="if (event.target === this) closePwdModal();">
     <div class="img-modal-dialog" style="width:min(380px,92vw);" onclick="event.stopPropagation();">
@@ -534,12 +527,13 @@
       $("img-preview-modal").classList.add("hidden");
       $("img-modal-pic").src = "";
     };
+    let queuePollTimer = null;
     window.openQueueModal = async () => {
-      $("queue-modal").classList.remove("hidden");
-      await refreshQueueStatus(true);
+      switchTab("inbox");
     };
-    window.closeQueueModal = () => {
-      $("queue-modal").classList.add("hidden");
+    window.closeQueueModal = () => {};
+    window.refreshProcessingCenter = async () => {
+      await Promise.all([refreshQueueStatus(true), loadInbox()]);
     };
     window.openPwdModal = () => {
       $("pwd-old").value = "";
@@ -587,52 +581,66 @@
         msgEl.textContent = e.message && e.message.includes("原密码") ? "原密码不正确" : ("修改失败：" + (e.message || ""));
       }
     };
-    window.refreshQueueStatus = async (renderModal = false) => {
+    window.refreshQueueStatus = async (renderPanel = false) => {
       try {
         const q = await api("/api/queue/status");
-        const running = (q.drafting_running || 0) + (q.grading_queue?.processing || 0) + (q.grading_queue?.requeued || 0);
+        const g = q.grading_queue || {};
+        const waiting = g.waiting != null ? g.waiting : ((g.received_events || 0) + (g.requeued || 0));
+        const active = g.active != null ? g.active : Math.max(g.grading_events || 0, g.processing || 0);
+        const inFlight = g.in_flight != null ? g.in_flight : (waiting + active);
+        const running = (q.drafting_running || 0) + inFlight;
         const qb = $("queue-badge");
         if (qb) {
           if (running > 0) { qb.textContent = String(running); qb.classList.remove("hidden"); }
           else { qb.classList.add("hidden"); }
         }
-        if (renderModal || !$("queue-modal").classList.contains("hidden")) {
-          const g = q.grading_queue || {};
+        const ib = $("inbox-badge");
+        if (ib) {
+          if ((g.actionable || 0) > 0) { ib.textContent = String(g.actionable); ib.classList.remove("hidden"); }
+          else { ib.classList.add("hidden"); }
+        }
+        const onInbox = !$("tab-inbox").classList.contains("hidden");
+        if (renderPanel || onInbox) {
+          const hint = $("queue-live-hint");
+          if (hint) {
+            hint.textContent = running > 0 ? `后台自动处理中（在途 ${running} 项，每 5 秒自动刷新）` : "当前队列空闲";
+          }
           const dJobs = q.drafting_jobs || [];
           const dHtml = dJobs.length ? `
-            <table class="mgmt-table">
-              <thead><tr><th>作业本</th><th>页码</th><th>状态</th><th>说明</th></tr></thead>
-              <tbody>
-                ${dJobs.map(j => {
-                  const stText = j.status === "drafting" ? "AI 起草中..." : (j.status === "done" ? "已完成" : "失败");
-                  const cls = j.status === "done" ? "correct" : (j.status === "drafting" ? "uncertain" : "incorrect");
-                  return `<tr><td><code>${esc(j.workbook_id)}</code></td><td>第 ${j.page} 页</td><td><span class="badge ${cls}">${stText}</span></td><td class="muted">${esc(j.error || (j.status === "done" ? "已写入草稿，可打开核对" : "后台并发运行中，切页不中断"))}</td></tr>`;
-                }).join("")}
-              </tbody>
-            </table>
-          ` : `<div class="muted" style="padding:8px 0;">本次启动后暂无 AI 起草任务记录。</div>`;
-          $("queue-modal-body").innerHTML = `
-            <div style="margin-bottom:14px;">
-              <strong>1. AI 作业底页起草队列</strong>
-              ${dHtml}
+            <div style="margin-top:12px;border-top:1px dashed var(--border);padding-top:10px;">
+              <strong style="font-size:13px;">AI 作业底页起草任务</strong>
+              <table class="mgmt-table" style="margin-top:6px;">
+                <thead><tr><th>作业本</th><th>页码</th><th>状态</th><th>说明</th></tr></thead>
+                <tbody>
+                  ${dJobs.map(j => {
+                    const stText = j.status === "drafting" ? "AI 起草中..." : (j.status === "done" ? "已完成" : "失败");
+                    const cls = j.status === "done" ? "correct" : (j.status === "drafting" ? "uncertain" : "incorrect");
+                    return `<tr><td><code>${esc(j.workbook_id)}</code></td><td>第 ${j.page} 页</td><td><span class="badge ${cls}">${stText}</span></td><td class="muted">${esc(j.error || (j.status === "done" ? "已写入草稿，可打开核对" : "后台并发运行中，切页不中断"))}</td></tr>`;
+                  }).join("")}
+                </tbody>
+              </table>
             </div>
-            <div>
-              <strong>2. 学生作业自动批改队列</strong>
-              <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px;">
-                <div class="metric" style="padding:8px 10px;"><div class="muted">排队/处理中</div><div class="num" style="font-size:18px;">${(g.requeued || 0) + (g.processing || 0)}</div></div>
-                <div class="metric" style="padding:8px 10px;"><div class="muted">待人工处理</div><div class="num" style="font-size:18px;color:var(--red);">${g.actionable || 0}</div></div>
-                <div class="metric" style="padding:8px 10px;"><div class="muted">已自动批改</div><div class="num" style="font-size:18px;color:var(--green);">${g.graded || 0}</div></div>
-              </div>
-              <div class="muted" style="margin-top:6px;font-size:12px;">已批落库 ${g.archived_marked || 0} 页 · 疑似空白 ${g.blank_candidate || 0} 页 · 空白跳过 ${g.skipped_blank || 0} 页</div>
+          ` : "";
+          $("inbox-queue-body").innerHTML = `
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;">
+              <div class="metric" style="padding:8px 10px;"><div class="muted">排队待批</div><div class="num" style="font-size:18px;color:var(--accent);">${waiting}</div></div>
+              <div class="metric" style="padding:8px 10px;"><div class="muted">正在批改</div><div class="num" style="font-size:18px;color:#9a6700;">${active}</div></div>
+              <div class="metric" style="padding:8px 10px;"><div class="muted">待人工处理</div><div class="num" style="font-size:18px;color:var(--red);">${g.actionable || 0}</div></div>
+              <div class="metric" style="padding:8px 10px;"><div class="muted">已自动批改</div><div class="num" style="font-size:18px;color:var(--green);">${g.graded || 0}</div></div>
             </div>
+            <div class="muted" style="margin-top:6px;font-size:12px;">已批落库 ${g.archived_marked || 0} 页 · 疑似空白 ${g.blank_candidate || 0} 页 · 空白跳过 ${g.skipped_blank || 0} 页</div>
+            ${dHtml}
           `;
+        }
+        if (queuePollTimer) { clearTimeout(queuePollTimer); queuePollTimer = null; }
+        if (onInbox && running > 0) {
+          queuePollTimer = setTimeout(() => { refreshProcessingCenter(); }, 5000);
         }
       } catch (_) {}
     };
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         if (!$("img-preview-modal").classList.contains("hidden")) closePreviewModal();
-        if (!$("queue-modal").classList.contains("hidden")) closeQueueModal();
         if (!$("pwd-modal").classList.contains("hidden")) closePwdModal();
       }
     });
@@ -712,7 +720,7 @@
       document.querySelectorAll("#nav button[data-tab]").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
       ALL_TABS.forEach(t => $(`tab-${t}`).classList.toggle("hidden", t !== name));
       if (name === "exceptions") loadExceptions();
-      if (name === "inbox") loadInbox();
+      if (name === "inbox") refreshProcessingCenter();
       if (name === "answer-keys") loadAnswerKeys();
       if (name === "summary") loadSummary();
       if (name === "manage") loadManage();
@@ -2124,7 +2132,7 @@
       if (!currentAk) return;
       const pg = currentAk.page;
       const wb = currentAk.workbook_id || selectedAkWorkbook;
-      $("ak-status").textContent = `已提交第 ${pg} 页后台 AI 起草任务（可点右上角「处理队列」查看实时进度，切页不中断）...`;
+      $("ak-status").textContent = `已提交第 ${pg} 页后台 AI 起草任务（可在「处理中心」查看实时进度，切页不中断）...`;
       try {
         await api(`/api/answer-keys/${pg}/draft-from-blank?workbook_id=${encodeURIComponent(wb)}`, { method: "POST" });
         await loadAnswerKeys();

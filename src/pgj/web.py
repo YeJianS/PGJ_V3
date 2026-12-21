@@ -1518,12 +1518,23 @@ def create_app(
             is_admin=bool(teacher.get("is_admin")),
         )
         counts = cp_data.get("counts", {})
+        ev_counts = store.get_capture_event_queue_counts(
+            teacher["id"],
+            is_admin=bool(teacher.get("is_admin")),
+        )
+        waiting = ev_counts["received"] + counts.get("requeued", 0)
+        active = max(ev_counts["grading"], counts.get("processing", 0))
         return {
             "drafting_jobs": d_jobs,
             "drafting_running": sum(1 for j in d_jobs if j.get("status") == "drafting"),
             "grading_queue": {
+                "received_events": ev_counts["received"],
+                "grading_events": ev_counts["grading"],
                 "requeued": counts.get("requeued", 0),
                 "processing": counts.get("processing", 0),
+                "waiting": waiting,
+                "active": active,
+                "in_flight": waiting + active,
                 "graded": counts.get("graded", 0),
                 "actionable": cp_data.get("actionable_count", 0),
                 "archived_marked": counts.get("archived_marked", 0),
