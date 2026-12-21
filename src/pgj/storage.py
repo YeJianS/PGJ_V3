@@ -345,6 +345,7 @@ class PGJStore:
             ("device_tokens", "unlabeled_class_id", "TEXT"),
             ("capture_events", "device_token_hash", "TEXT"),
             ("capture_events", "manual_class_id", "TEXT"),
+            ("capture_events", "manual_pages_json", "TEXT"),
             ("device_tokens", "last_seen_at", "TEXT"),
             ("device_tokens", "upload_count", "INTEGER NOT NULL DEFAULT 0"),
         ]
@@ -595,7 +596,12 @@ class PGJStore:
                 "SELECT id, seat_no, name FROM students WHERE class_id = ? AND active = 1 ORDER BY seat_no, id",
                 (class_id,),
             ).fetchall()
+            approved_rows = conn.execute(
+                "SELECT page FROM answer_keys WHERE workbook_id = ? AND status = 'teacher_approved' ORDER BY page ASC",
+                (cls["workbook_id"],),
+            ).fetchall()
         student_list = [{"id": s["id"], "number": s["seat_no"], "name": s["name"]} for s in students]
+        approved_pages = [int(r["page"]) for r in approved_rows]
         roster_sha = hashlib.sha256(
             json.dumps(student_list, ensure_ascii=False, sort_keys=True).encode("utf-8")
         ).hexdigest()
@@ -605,6 +611,7 @@ class PGJStore:
             "workbook_id": cls["workbook_id"],
             "roster_sha256": roster_sha,
             "students": student_list,
+            "approved_pages": approved_pages,
         }
 
     # --- Answer Keys ---
@@ -829,9 +836,12 @@ class PGJStore:
         page_bytes_list: list[bytes],
         device_token_hash: str | None = None,
         manual_class_id: str | None = None,
+        manual_pages: list[int] | None = None,
     ) -> dict[str, Any]:
         orig_sha = sha256_bytes(original_bytes)
         page_shas = [sha256_bytes(b) for b in page_bytes_list]
+        norm_pages = sorted({int(p) for p in manual_pages}) if manual_pages else None
+        manual_pages_json = json.dumps(norm_pages) if norm_pages else None
         now = beijing_now_iso()
         captured_at_bj = to_beijing_iso(captured_at)
         with self._conn() as conn:
@@ -842,6 +852,7 @@ class PGJStore:
             if existing and (
                 existing["device_id"] != device_id or existing["class_id"] != class_id
                 or existing["manual_class_id"] != manual_class_id
+                or existing["manual_pages_json"] != manual_pages_json
                 or existing["original_sha256"] != orig_sha or json.loads(existing["page_shas_json"]) != page_shas
                 or _bj_ts(existing["captured_at"]) != captured_at_bj or existing["roster_sha256"] != roster_sha256
             ):
@@ -861,8 +872,9 @@ class PGJStore:
                 }
             cur = conn.execute(
                 "INSERT INTO capture_events(event_id, teacher_id, class_id, device_id, captured_at, "
-                "roster_sha256, original_sha256, page_shas_json, status, created_at, device_token_hash, manual_class_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?)",
+                "roster_sha256, original_sha256, page_shas_json, status, created_at, device_token_hash, "
+                "manual_class_id, manual_pages_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?)",
                 (
                     event_id,
                     teacher_id,
@@ -875,6 +887,7 @@ class PGJStore:
                     now,
                     device_token_hash,
                     manual_class_id,
+                    manual_pages_json,
                 ),
             )
             seq = cur.lastrowid
@@ -1236,6 +1249,7 @@ class PGJStore:
             "captured_at": _bj_ts(row["captured_at"]),
             "device_token_hash": row["device_token_hash"],
             "manual_class_id": row["manual_class_id"],
+            "manual_pages": json.loads(row["manual_pages_json"]) if row["manual_pages_json"] else None,
             "original_sha256": row["original_sha256"],
             "page_shas": json.loads(row["page_shas_json"]),
         }

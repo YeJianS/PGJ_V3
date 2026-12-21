@@ -65,6 +65,7 @@ class CaptureEventBody(BaseModel):
     original: str
     pages: list[str] = Field(default_factory=list)
     manual_class_id: str | None = Field(default=None, min_length=1, max_length=100)
+    manual_pages: list[int] | None = Field(default=None)
 
 
 class ManualCaptureEventBody(CaptureEventBody):
@@ -496,6 +497,12 @@ def create_app(
         grant = require_device(request)
         if body.manual_class_id is not None and body.manual_class_id not in _grant_allowed_class_ids(grant):
             raise HTTPException(status_code=403, detail="设备未授权此班级")
+        manual_pages: list[int] | None = None
+        if body.manual_pages is not None:
+            cleaned_pages = sorted({int(p) for p in body.manual_pages})
+            if not cleaned_pages or len(cleaned_pages) > 2 or any(p < 1 or p > 999 for p in cleaned_pages):
+                raise HTTPException(status_code=422, detail="指定批改页须为 1–2 个有效页码")
+            manual_pages = cleaned_pages
         try:
             orig_bytes = base64.b64decode(body.original, validate=True)
             page_bytes = [base64.b64decode(p, validate=True) for p in body.pages]
@@ -508,6 +515,7 @@ def create_app(
                 original_bytes=orig_bytes, page_bytes_list=page_bytes,
                 device_token_hash=grant["token_hash"],
                 manual_class_id=body.manual_class_id,
+                manual_pages=manual_pages,
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -1320,7 +1328,7 @@ def create_app(
         cache_file = cache_dir / f"ak_anchors_{safe_wb}_p{page}_{str(blank_sha)[:12]}_{fids_sig}.json"
         return ak, str(blank_sha), p, all_fids, cache_file
 
-    def review_reference(sub: dict) -> tuple[Path, dict, bool] | None:
+    def review_reference(sub: dict) -> tuple[Path, dict, bool, dict[str, list[int]]] | None:
         frozen = sub["run"].get("frozen_inputs", {}).get("answer_key_sha256")
         if not frozen:
             return None
@@ -1330,18 +1338,39 @@ def create_app(
                 return None
             cache = json.loads(path.read_text(encoding="utf-8"))
             anchors = cache["anchors"]
-            return (blank, anchors, cache.get("labeled") is True) if isinstance(anchors, dict) else None
+            if not isinstance(anchors, dict):
+                return None
+            qboxes = cache.get("question_boxes")
+            if not isinstance(qboxes, dict) or not qboxes:
+                try:
+                    from .review_context import derive_question_boxes
+                    qboxes = derive_question_boxes(key.get("questions", []), anchors)
+                except Exception:
+                    qboxes = {}
+            return (blank, anchors, cache.get("labeled") is True, qboxes)
         except (OSError, ValueError, KeyError, TypeError, HTTPException):
             return None
 
     def review_neighborhood(sub: dict, photo: Path, fid: str) -> list[int] | None:
         ref = review_reference(sub)
-        if not ref or not isinstance(ref[1].get(fid), list):
+        if not ref:
             return None
+        blank, anchors, _labeled, qboxes = ref
         try:
-            from .review_context import nearby_crop
+            from .review_context import nearby_crop, question_crop
 
-            return nearby_crop(ref[0], photo, ref[1][fid])
+            if isinstance(anchors.get(fid), list):
+                crop = nearby_crop(blank, photo, anchors[fid])
+                if crop:
+                    return crop
+            # Tier 2 fallback: project the enclosing question-level region when single-slot anchor is missing/unreliable
+            for q in scan_questions(sub):
+                if any(f.get("field_id") == fid for f in q.get("fields", [])):
+                    qid = str(q.get("question_id") or "")
+                    if qid and isinstance(qboxes.get(qid), list):
+                        return question_crop(blank, photo, qboxes[qid])
+                    break
+            return None
         except ImportError:
             return None
 
@@ -1349,7 +1378,7 @@ def create_app(
         ref = review_reference(sub)
         if not ref:
             return {}
-        blank, anchors, labeled = ref
+        blank, anchors, labeled, _qboxes = ref
         points = tuple((fid, *pt) for fid, pt in sorted(anchors.items())
                        if isinstance(pt, list) and len(pt) == 2
                        and all(type(x) in (float, int) and 0 < x < 1000 for x in pt))
@@ -1390,11 +1419,20 @@ def create_app(
 
         try:
             anchors, _ = locate_blank_page_slots(get_vlm(), p, ak)
+            qboxes: dict[str, list[int]] = {}
             if anchors:
+                try:
+                    from .review_context import derive_question_boxes
+                    qboxes = derive_question_boxes(ak.get("questions", []), anchors)
+                except Exception:
+                    qboxes = {}
                 tmp = cache_file.with_suffix(".tmp")
-                tmp.write_text(json.dumps({"anchors": anchors, "labeled": True}, ensure_ascii=False), encoding="utf-8")
+                tmp.write_text(
+                    json.dumps({"anchors": anchors, "question_boxes": qboxes, "labeled": True}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
                 tmp.replace(cache_file)
-            return {"anchors": anchors, "has_blank": True, "cached": False}
+            return {"anchors": anchors, "question_boxes": qboxes, "has_blank": True, "cached": False}
         except Exception as exc:
             return {"anchors": {}, "has_blank": True, "error": str(exc)}
 
@@ -1439,13 +1477,21 @@ def create_app(
                 continue
             merged[fid] = [x, y]
 
+        try:
+            from .review_context import derive_question_boxes
+            qboxes = derive_question_boxes(_ak.get("questions", []), merged)
+        except Exception:
+            qboxes = {}
         tmp = cache_file.with_suffix(".tmp")
         tmp.write_text(
-            json.dumps({"anchors": merged, "manual_edited": True, "labeled": labeled}, ensure_ascii=False),
+            json.dumps(
+                {"anchors": merged, "question_boxes": qboxes, "manual_edited": True, "labeled": labeled},
+                ensure_ascii=False,
+            ),
             encoding="utf-8",
         )
         tmp.replace(cache_file)
-        return {"anchors": merged, "has_blank": True, "saved": True}
+        return {"anchors": merged, "question_boxes": qboxes, "has_blank": True, "saved": True}
 
     @app.get("/api/answer-keys/figures/{figure_sha}.jpg")
     def get_answer_key_figure(figure_sha: str, request: Request) -> Response:
@@ -1515,6 +1561,40 @@ def create_app(
             )
         return res
 
+    def _schedule_blank_anchor_warmup(workbook_id: str, page: int) -> None:
+        """Warm up blank-page slot anchors & question boxes once in background upon key approval."""
+        if not enable_worker:
+            return
+        try:
+            ak, _blank_sha, p, all_fids, cache_file = _slot_anchors_context(workbook_id, page)
+        except HTTPException:
+            return
+        if p is None or not all_fids or cache_file is None or cache_file.is_file():
+            return
+
+        def _run() -> None:
+            try:
+                if cache_file.is_file():
+                    return
+                anchors, _ = locate_blank_page_slots(get_vlm(), p, ak)
+                if not anchors:
+                    return
+                try:
+                    from .review_context import derive_question_boxes
+                    qboxes = derive_question_boxes(ak.get("questions", []), anchors)
+                except Exception:
+                    qboxes = {}
+                tmp = cache_file.with_suffix(".tmp")
+                tmp.write_text(
+                    json.dumps({"anchors": anchors, "question_boxes": qboxes, "labeled": True}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                tmp.replace(cache_file)
+            except Exception as exc:
+                logging.warning("Blank anchor warmup failed for %s p%s (%s)", workbook_id, page, type(exc).__name__)
+
+        threading.Thread(target=_run, daemon=True, name=f"pgj-anchor-{page}").start()
+
     @app.put("/api/answer-keys/{page}")
     def update_or_approve_answer_key(
         page: int,
@@ -1545,6 +1625,7 @@ def create_app(
             )
             if requeued > 0:
                 worker.wake()
+            _schedule_blank_anchor_warmup(eff_wb, page)
         return {"answer_key": ak, "status": ak["status"], "requeued": requeued}
 
     @app.delete("/api/answer-keys/{page}")

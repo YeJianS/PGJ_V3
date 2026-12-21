@@ -11,7 +11,13 @@ from typing import Any, Callable
 
 from PIL import Image
 
-from .blank_routing import approved_source, blank_review_reason, empty_frame, precheck_blank
+from .blank_routing import (
+    approved_source,
+    blank_review_reason,
+    empty_frame,
+    matches_blank_layout,
+    precheck_blank,
+)
 from .service import grade_submission
 from .stamp_routing import for_device
 from .storage import PGJStore, workbook_by_prefix
@@ -536,6 +542,7 @@ class GradingWorker:
             device_id, teacher_id, fallback_class_id, token_hash=ev["device_token_hash"],
         )
         manual_id = ev["manual_class_id"]
+        manual_pages: list[int] | None = ev.get("manual_pages")
         manual_class = next((c for c in allowed_classes if c["id"] == manual_id), None)
         if manual_id is not None and manual_class is None:
             # The grant may have changed while queued. Never fall back to a different class.
@@ -562,9 +569,59 @@ class GradingWorker:
 
         try:
             client = self.vlm_factory()
+            # Pass 0 (optional): when manual_pages is specified, verify each page against approved blank layouts first
+            layout_hits: dict[int, list[int]] = {}
+            layout_checked: dict[int, bool] = {}
+            pre_skipped_idxs: set[int] = set()
+            if manual_pages:
+                candidate_wbs: list[str] = []
+                if manual_id:
+                    candidate_wbs.append(self.store.get_class_workbook_id(manual_id))
+                else:
+                    for c in allowed_classes:
+                        wb_id = self.store.get_class_workbook_id(str(c["id"]))
+                        if wb_id not in candidate_wbs:
+                            candidate_wbs.append(wb_id)
+                target_blanks: dict[int, bytes] = {}
+                for target_p in manual_pages:
+                    for wb_id in candidate_wbs:
+                        ak_t = self.store.get_answer_key(wb_id, target_p)
+                        blank_b = approved_source(ak_t, self.store.photo_path)
+                        if blank_b:
+                            target_blanks[target_p] = blank_b
+                            break
+                if target_blanks:
+                    for idx, sha in enumerate(shas, start=1):
+                        img_path = self.store.photo_path(sha)
+                        if not img_path.is_file():
+                            continue
+                        try:
+                            photo_bytes = img_path.read_bytes()
+                        except OSError:
+                            continue
+                        hits: list[int] = []
+                        checked = False
+                        for target_p, blank_b in target_blanks.items():
+                            res = matches_blank_layout(blank_b, photo_bytes)
+                            if res is not None:
+                                checked = True
+                            if res is True:
+                                hits.append(target_p)
+                        layout_hits[idx] = hits
+                        layout_checked[idx] = checked
+                    if len(manual_pages) == 1 and len(shas) > 1:
+                        matched_any = any(len(layout_hits.get(i, [])) == 1 for i in range(1, len(shas) + 1))
+                        if matched_any:
+                            for idx in range(1, len(shas) + 1):
+                                if layout_checked.get(idx) and not layout_hits.get(idx):
+                                    pre_skipped_idxs.add(idx)
+
             # Pass 1: Precheck all pages in the same spread so sibling pages can share handwritten class, student no & workbook prefix
             headers: list[tuple[int, str, dict[str, Any] | None]] = []
             for idx, sha in enumerate(shas, start=1):
+                if idx in pre_skipped_idxs:
+                    headers.append((idx, sha, None))
+                    continue
                 img_path = self.store.photo_path(sha)
                 if not img_path.is_file():
                     headers.append((idx, sha, None))
@@ -600,10 +657,49 @@ class GradingWorker:
             else:
                 shared_prefix = None
 
+            # Resolve effective page per spread item when manual_pages is specified
+            manual_resolved_pages: dict[int, int] = {}
+            manual_page_errors: dict[int, str] = {}
+            if manual_pages:
+                detected_matches = {
+                    idx for idx, _, h in headers if h and h.get("page") in manual_pages
+                }
+                for idx, _, h in headers:
+                    if idx in pre_skipped_idxs or h is None:
+                        continue
+                    hits = layout_hits.get(idx, [])
+                    if len(hits) == 1:
+                        manual_resolved_pages[idx] = hits[0]
+                    elif layout_checked.get(idx):
+                        manual_page_errors[idx] = f"与指定批改页 {manual_pages} 版面不符，请核对是否夹带其他页"
+                    else:
+                        det_p = h.get("page")
+                        if det_p in manual_pages:
+                            manual_resolved_pages[idx] = int(det_p)
+                        elif len(manual_pages) == 1 and len(shas) > 1 and detected_matches and idx not in detected_matches:
+                            pre_skipped_idxs.add(idx)
+                        else:
+                            manual_page_errors[idx] = f"识别页码 {det_p} 不在指定批改页 {manual_pages} 内"
+                # Prevent duplicate page lock on a 2-page spread (e.g. double capture / ghosting)
+                if len(manual_resolved_pages) > 1 and len(set(manual_resolved_pages.values())) < len(manual_resolved_pages):
+                    dup_page = next(iter(manual_resolved_pages.values()))
+                    for idx in list(manual_resolved_pages.keys()):
+                        manual_resolved_pages.pop(idx, None)
+                        manual_page_errors[idx] = f"同拍两页均指向第 {dup_page} 页，请人工核对"
+
             statuses: list[str] = []
             blank_shas_to_drop: set[str] = set()
             for idx, sha, h in headers:
                 page_id = f"{event_id}-p{idx}"
+                if idx in pre_skipped_idxs:
+                    logger.info(
+                        "precheck_route event=%s page_id=%s pos=%s wb=%s page=%s cls=%s stu=%s prefix=%s "
+                        "blank=%s mark_seen=%s marked=%s blue_star=%s status=%s",
+                        event_id, page_id, idx, None, h["page"] if h else None,
+                        None, None, None, None, None, None, None, "skipped_out_of_scope",
+                    )
+                    statuses.append("skipped_out_of_scope")
+                    continue
                 if h is None:
                     self.store.upsert_capture_page(
                         page_id=page_id,
@@ -665,6 +761,35 @@ class GradingWorker:
                     else None
                 )
 
+                eff_page = manual_resolved_pages[idx] if idx in manual_resolved_pages else h["page"]
+                if idx in manual_page_errors:
+                    self.store.upsert_capture_page(
+                        page_id=page_id,
+                        event_id=event_id,
+                        position=idx,
+                        teacher_id=eff_teacher_id,
+                        class_id=eff_class_id,
+                        workbook_id=eff_wb,
+                        page=h["page"],
+                        student_id=eff_stu_id,
+                        photo_sha256=sha,
+                        status="unknown_page",
+                        detected_class=eff_class_label,
+                        detected_student_no=eff_student_no,
+                        detected_prefix=eff_prefix,
+                        has_blue_star=h["has_blue_star"],
+                        error_message=manual_page_errors[idx],
+                    )
+                    logger.info(
+                        "precheck_route event=%s page_id=%s pos=%s wb=%s page=%s cls=%s stu=%s prefix=%s "
+                        "blank=%s mark_seen=%s marked=%s blue_star=%s status=%s",
+                        event_id, page_id, idx, eff_wb, h["page"], eff_class_label, eff_student_no, eff_prefix,
+                        h["is_blank_unwritten"], h.get("student_mark_seen"), h["already_teacher_marked"],
+                        h["has_blue_star"], "unknown_page",
+                    )
+                    statuses.append("unknown_page")
+                    continue
+
                 # Silent Rule 1: D39 (>50% teacher red marks) -> archive directly with blue-star flag, never enter inbox
                 if h["already_teacher_marked"] and (verified is None or eff_stu_id):
                     self.store.upsert_capture_page(
@@ -674,7 +799,7 @@ class GradingWorker:
                         teacher_id=eff_teacher_id,
                         class_id=eff_class_id,
                         workbook_id=eff_wb,
-                        page=h["page"],
+                        page=eff_page,
                         student_id=eff_stu_id,
                         photo_sha256=sha,
                         status="archived_marked",
@@ -686,7 +811,7 @@ class GradingWorker:
                     logger.info(
                         "precheck_route event=%s page_id=%s pos=%s wb=%s page=%s cls=%s stu=%s prefix=%s "
                         "blank=%s mark_seen=%s marked=%s blue_star=%s status=%s",
-                        event_id, page_id, idx, eff_wb, h["page"], eff_class_label, eff_student_no, eff_prefix,
+                        event_id, page_id, idx, eff_wb, eff_page, eff_class_label, eff_student_no, eff_prefix,
                         h["is_blank_unwritten"], h.get("student_mark_seen"), h["already_teacher_marked"],
                         h["has_blue_star"], "archived_marked",
                     )
@@ -702,7 +827,7 @@ class GradingWorker:
                     logger.info(
                         "precheck_route event=%s page_id=%s pos=%s wb=%s page=%s cls=%s stu=%s prefix=%s "
                         "blank=%s mark_seen=%s marked=%s blue_star=%s status=%s",
-                        event_id, page_id, idx, eff_wb, h["page"], eff_class_label, eff_student_no, eff_prefix,
+                        event_id, page_id, idx, eff_wb, eff_page, eff_class_label, eff_student_no, eff_prefix,
                         h["is_blank_unwritten"], h.get("student_mark_seen"), h["already_teacher_marked"],
                         h["has_blue_star"], "skipped_blank",
                     )
@@ -717,7 +842,7 @@ class GradingWorker:
                     teacher_id=eff_teacher_id,
                     class_id=eff_class_id,
                     workbook_id=eff_wb,
-                    page=h["page"],
+                    page=eff_page,
                     student_id=eff_stu_id,
                     photo_sha256=sha,
                     detected_class=eff_class_label,
@@ -729,7 +854,7 @@ class GradingWorker:
                 logger.info(
                     "precheck_route event=%s page_id=%s pos=%s wb=%s page=%s cls=%s stu=%s prefix=%s "
                     "blank=%s mark_seen=%s marked=%s blue_star=%s status=%s",
-                    event_id, page_id, idx, eff_wb, h["page"], eff_class_label, eff_student_no, eff_prefix,
+                    event_id, page_id, idx, eff_wb, eff_page, eff_class_label, eff_student_no, eff_prefix,
                     h["is_blank_unwritten"], h.get("student_mark_seen"), h["already_teacher_marked"],
                     h["has_blue_star"], st,
                 )
@@ -738,12 +863,12 @@ class GradingWorker:
             if "graded" in statuses:
                 final_status = "graded"
             elif "archived_marked" in statuses and all(
-                s in ("archived_marked", "skipped_blank", "blank_candidate") for s in statuses
+                s in ("archived_marked", "skipped_blank", "skipped_out_of_scope", "blank_candidate") for s in statuses
             ):
                 final_status = "archived_marked"
-            elif all(s == "skipped_blank" for s in statuses):
+            elif all(s in ("skipped_blank", "skipped_out_of_scope") for s in statuses):
                 final_status = "skipped_blank"
-            elif all(s in ("skipped_blank", "blank_candidate") for s in statuses):
+            elif all(s in ("skipped_blank", "skipped_out_of_scope", "blank_candidate") for s in statuses):
                 final_status = "blank_candidate"
             elif "awaiting_answer_key" in statuses:
                 final_status = "awaiting_answer_key"

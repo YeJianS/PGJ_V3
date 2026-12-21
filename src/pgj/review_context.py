@@ -76,6 +76,60 @@ def _alignment(blank: Path, photo: Path):
     return matrix, support
 
 
+def derive_question_boxes(questions: list[dict], anchors: dict[str, list[int]]) -> dict[str, list[int]]:
+    """Derive normalized [x1, y1, x2, y2] question-level fallback regions from slot anchors."""
+    boxes: dict[str, list[int]] = {}
+    for q in questions or []:
+        qid = str(q.get("question_id") or "")
+        if not qid:
+            continue
+        pts = []
+        for f in q.get("fields", []):
+            fid = str(f.get("field_id") or "")
+            pt = anchors.get(fid)
+            if isinstance(pt, (list, tuple)) and len(pt) == 2 and all(type(v) in (int, float) for v in pt):
+                pts.append((float(pt[0]), float(pt[1])))
+        if not pts:
+            continue
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        boxes[qid] = [
+            max(15, int(round(min(xs) - 160))),
+            max(15, int(round(min(ys) - 75))),
+            min(985, int(round(max(xs) + 160))),
+            min(985, int(round(max(ys) + 75))),
+        ]
+    return boxes
+
+
+def question_crop(blank: Path, photo: Path, qbox: list[int]) -> list[int] | None:
+    """Project a blank-page question-level box [x1, y1, x2, y2] onto a student photo via homography.
+
+    Returns None when page alignment is unreliable, allowing clean fallback to the full page.
+    """
+    if len(qbox) != 4 or not all(type(v) in (float, int) and 0 <= v <= 1000 for v in qbox):
+        return None
+    x1, y1, x2, y2 = qbox
+    if x2 <= x1 or y2 <= y1:
+        return None
+    try:
+        match = _alignment(blank, photo)
+        if match is None:
+            return None
+        matrix, _support = match
+        corners = np.float32([[[x1, y1], [x2, y1], [x2, y2], [x1, y2]]])
+        mapped = cv.perspectiveTransform(corners, matrix)[0]
+        mx1 = max(0, int(round(float(mapped[:, 0].min()))))
+        my1 = max(0, int(round(float(mapped[:, 1].min()))))
+        mx2 = min(1000, int(round(float(mapped[:, 0].max()))))
+        my2 = min(1000, int(round(float(mapped[:, 1].max()))))
+        if mx2 - mx1 < 60 or my2 - my1 < 40:
+            return None
+        return [mx1, my1, mx2, my2]
+    except (OSError, cv.error, ValueError):
+        return None
+
+
 def nearby_crop(blank: Path, photo: Path, anchor: list[int]) -> list[int] | None:
     """Return a generous context crop, never a purported exact handwriting box."""
     if len(anchor) != 2 or not all(type(x) in (float, int) and 0 <= x <= 1000 for x in anchor):

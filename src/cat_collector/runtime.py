@@ -94,6 +94,8 @@ CREATE TABLE IF NOT EXISTS source_spreads(
         # A new process starts in automatic mode. Only saved shots retain the override.
         self.manual_class_id = None
         self.manual_class_unavailable = False
+        self.manual_pages = None
+        self.manual_pages_day = None
         self.view = 'results'
         self.presence = 'unknown'
         self.empty_since = None
@@ -225,6 +227,32 @@ CREATE TABLE IF NOT EXISTS source_spreads(
             if all_classes:
                 self.reset_identity('results')
 
+    def _active_manual_pages(self):
+        """Auto-reset fixed grading pages when the calendar day rolls over."""
+        if not self.manual_pages:
+            return None
+        from datetime import date
+        today = date.today().isoformat()
+        if self.manual_pages_day != today:
+            self.manual_pages = None
+            self.manual_pages_day = None
+            return None
+        return list(self.manual_pages)
+
+    def set_capture_pages(self, manual_pages):
+        with self.lock:
+            if manual_pages is None or len(manual_pages) == 0:
+                self.manual_pages = None
+                self.manual_pages_day = None
+                return None
+            cleaned = sorted({int(p) for p in manual_pages})
+            if len(cleaned) > 2 or any(p < 1 or p > 999 for p in cleaned):
+                raise ValueError('指定批改页须为 1～2 个有效页码（1-999）')
+            from datetime import date
+            self.manual_pages = cleaned
+            self.manual_pages_day = date.today().isoformat()
+            return list(self.manual_pages)
+
     def set_capture_class(self, manual_class_id):
         with self.lock:
             if manual_class_id is not None:
@@ -245,7 +273,12 @@ CREATE TABLE IF NOT EXISTS source_spreads(
             raise ValueError('请先绑定班级并同步名单')
         if roster['id'] != (self.manual_class_id or cfg['class_id']):
             raise ValueError('名单与采集班级不一致')
-        return dict(config=cfg, roster=roster, manual_class_id=self.manual_class_id)
+        return dict(
+            config=cfg,
+            roster=roster,
+            manual_class_id=self.manual_class_id,
+            manual_pages=self._active_manual_pages(),
+        )
 
     def cached_boards(self):
         with self.db() as db:
@@ -393,10 +426,12 @@ CREATE TABLE IF NOT EXISTS source_spreads(
                 cfg = self.config()
                 roster = dict(id=existing['class_id'], students=stored['roster'])
                 manual_class_id = stored.get('manual_class_id')
+                manual_pages = stored.get('manual_pages')
             else:
                 context = json.loads(intent['context']) if intent else self._capture_context()
                 cfg, roster = context['config'], context['roster']
                 manual_class_id = context.get('manual_class_id')
+                manual_pages = context.get('manual_pages')
             if not cfg or not roster or not roster.get('students'):
                 raise ValueError('请教师先绑定班级并同步有效名单')
             if roster['id'] != (manual_class_id or cfg['class_id']):
@@ -417,6 +452,8 @@ CREATE TABLE IF NOT EXISTS source_spreads(
                             version=IDENTITY_VERSION)
             if manual_class_id:
                 document['manual_class_id'] = manual_class_id
+            if manual_pages:
+                document['manual_pages'] = manual_pages
             if profile:
                 document['compression_profile'] = profile
             serialized = json.dumps(document, ensure_ascii=False, sort_keys=True)
@@ -521,6 +558,8 @@ CREATE TABLE IF NOT EXISTS source_spreads(
                          roster_sha256=roster_digest(document['roster']))
             if document.get('manual_class_id'):
                 event['manual_class_id'] = document['manual_class_id']
+            if document.get('manual_pages'):
+                event['manual_pages'] = document['manual_pages']
             receipt = source.upload(event, assets)
             if receipt.get('accepted') is not True or receipt.get('event_id')!=row['capture_id'] or not receipt.get('id'):
                 raise ValueError('接收确认与本次事件不一致')
@@ -858,6 +897,8 @@ CREATE TABLE IF NOT EXISTS source_spreads(
             return dict(config=cfg, view=self.view if cfg else 'setup', identity_mode='blue_stamp_number',
                         default_class_id=default_class_id, boards=boards,
                         manual_class_id=self.manual_class_id, manual_class_unavailable=self.manual_class_unavailable,
+                        manual_pages=self._active_manual_pages(),
+                        approved_pages=(roster or {}).get('approved_pages') or [],
                         students=(roster or {}).get('students', []), session=self.session,
                         device=dict(connected=self.connected, calibrated=self.calibrated, presence=self.presence,
                                     clear_required=self.clear_required,

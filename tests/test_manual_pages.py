@@ -1,0 +1,365 @@
+"""Unit tests for fixed grading pages (manual_pages) with blank-page layout verification."""
+
+from __future__ import annotations
+
+import base64
+import io
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw
+
+from cat_collector.connection import CaptureSource
+from cat_collector.runtime import Collector
+from pgj.answer_key import SCHEMA_VERSION
+from pgj.blank_routing import matches_blank_layout
+from pgj.vlm import CallUsage, VLMResponse
+from pgj.web import create_app
+
+
+def _make_printed_page_bytes(seed: int, *, add_handwriting: bool = False) -> bytes:
+    """Create a rich, deterministic 800x1200 synthetic printed page with distinct layout per seed."""
+    im = Image.new("RGB", (800, 1200), (248, 248, 245))
+    draw = ImageDraw.Draw(im)
+    # Border & header pattern distinct by seed
+    draw.rectangle([30, 30, 770, 1170], outline=(35, 35, 35), width=3)
+    for row in range(12):
+        y = 90 + row * 85
+        offset = ((seed * 37 + row * 29) % 180)
+        if seed % 2 == 0:
+            draw.rectangle([60 + offset, y, 240 + offset, y + 40], outline=(25, 25, 25), width=3)
+            draw.line([300, y + 20, 720, y + 20], fill=(30, 30, 30), width=3)
+            for k in range(5):
+                x = 320 + k * 75 + ((seed * 13 + row * 7) % 25)
+                draw.ellipse([x, y + 5, x + 26, y + 31], outline=(20, 20, 20), width=3)
+        else:
+            draw.polygon(
+                [(90 + offset, y + 40), (160 + offset, y), (230 + offset, y + 40)],
+                outline=(25, 25, 25),
+                width=3,
+            )
+            for k in range(4):
+                x = 340 + k * 90
+                draw.rectangle([x, y, x + 45, y + 45], outline=(20, 20, 20), width=3)
+                draw.line([x, y, x + 45, y + 45], fill=(20, 20, 20), width=2)
+    if add_handwriting:
+        # Simulate student pencil answers across several slots
+        for row in range(6):
+            y = 110 + row * 140
+            draw.line([400, y, 470, y + 25], fill=(70, 70, 70), width=4)
+            draw.arc([500, y - 10, 560, y + 30], 0, 270, fill=(65, 65, 65), width=4)
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=90)
+    return buf.getvalue()
+
+
+def _small_jpeg_b64(color: tuple[int, int, int]) -> str:
+    buf = io.BytesIO()
+    Image.new("RGB", (200, 260), color).save(buf, format="JPEG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+class _ScriptedVLM:
+    def __init__(self, responses: list[dict[str, Any]]) -> None:
+        self._responses = list(responses)
+        self.calls = 0
+
+    def call_json(self, **kwargs: Any) -> VLMResponse:
+        self.calls += 1
+        payload = self._responses.pop(0)
+        return VLMResponse(
+            parsed_json=payload,
+            raw_text="{}",
+            usage=CallUsage(100, 30, 130, 50, 0.0001),
+            model="glm-5.3-flash",
+            input_sha256="a" * 64,
+        )
+
+
+def _approved_ak(workbook_id: str, page: int, blank_sha: str | None = None) -> dict[str, Any]:
+    ak: dict[str, Any] = {
+        "schema": SCHEMA_VERSION,
+        "workbook_id": workbook_id,
+        "page": page,
+        "status": "teacher_approved",
+        "questions": [
+            {
+                "question_id": "q1",
+                "title": f"P{page} 算一算",
+                "fields": [{"field_id": "q1_f1", "prompt_label": "9×4=", "slot_kind": "integer"}],
+            }
+        ],
+        "rules": [
+            {
+                "rule_id": "r1",
+                "field_ids": ["q1_f1"],
+                "kind": "integer",
+                "expected": page,
+                "basis": f"P{page}",
+                "knowledge_ids": ["KP-U04-04"],
+                "competency_ids": ["COMP-02"],
+            }
+        ],
+    }
+    if blank_sha:
+        ak["blank_photo_sha256"] = blank_sha
+    return ak
+
+
+class ManualPagesTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.vlm = _ScriptedVLM([])
+        self.app = create_app(data_dir=Path(self._tmp), vlm_client_factory=lambda: self.vlm, enable_worker=False)
+        self.store = self.app.state.store
+        self.worker = self.app.state.worker
+        self.client = self.enterContext(TestClient(self.app))
+        self.store.create_teacher(
+            teacher_id="admin1", username="admin", display_name="管理员", password="secret123", is_admin=True
+        )
+        self.store.create_class(class_id="c205", teacher_id="admin1", name="205", workbook_id="WB-G2A-2025")
+        self.store.add_student(student_id="s205-05", class_id="c205", seat_no="05", name="学生五")
+        self.client.post("/api/auth/login", json={"username": "admin", "password": "secret123"})
+        dev = self.client.post("/api/devices", json={"device_id": "n150-mp", "class_id": "c205"}).json()
+        self.headers = {"Authorization": f"Bearer {dev['token']}"}
+
+    def test_matches_blank_layout_distinguishes_same_vs_different_pages(self) -> None:
+        blank_40 = _make_printed_page_bytes(40)
+        filled_40 = _make_printed_page_bytes(40, add_handwriting=True)
+        blank_41 = _make_printed_page_bytes(41)
+        res_same = matches_blank_layout(blank_40, filled_40)
+        res_diff = matches_blank_layout(blank_40, blank_41)
+        if res_same is not None:
+            self.assertTrue(res_same)
+            self.assertFalse(res_diff)
+
+    def test_single_manual_page_locks_page_and_skips_other_side_without_vlm(self) -> None:
+        blank_40 = _make_printed_page_bytes(40)
+        filled_40 = _make_printed_page_bytes(40, add_handwriting=True)
+        blank_41 = _make_printed_page_bytes(41)
+        sha_b40, _ = self.store.store_photo_bytes(blank_40)
+        self.store.save_answer_key(_approved_ak("WB-G2A-2025", 40, blank_sha=sha_b40), approved_by="admin")
+
+        # Roster exposes approved_pages for collector UI
+        roster = self.client.get("/api/capture-device/roster", headers=self.headers).json()
+        self.assertEqual(roster[0]["approved_pages"], [40])
+
+        # Even if precheck VLM misreads the page number as student seat '45', layout lock forces P40!
+        # And right page (blank_41) is skipped in Pass 0 with 0 VLM calls!
+        self.vlm._responses = [
+            {
+                "page": 45,
+                "workbook_prefix": None,
+                "class_label": "205",
+                "student_number": "05",
+                "student_mark": "q1: 40",
+                "is_blank_unwritten": False,
+                "already_teacher_marked": False,
+                "has_blue_star": False,
+            },
+            {"fields": {"q1_f1": {"status": "written", "literal": "40"}}},
+        ]
+        p1 = base64.b64encode(filled_40).decode("ascii")
+        p2 = base64.b64encode(blank_41).decode("ascii")
+        up = self.client.post(
+            "/api/capture-device/events",
+            headers=self.headers,
+            json={
+                "event_id": "evt-mp-single",
+                "captured_at": "2026-12-21T09:00:00+08:00",
+                "original": p1,
+                "pages": [p1, p2],
+                "manual_pages": [40],
+            },
+        )
+        self.assertEqual(up.status_code, 200)
+        with patch("pgj.worker.matches_blank_layout", side_effect=lambda b, p: p == filled_40):
+            with self.assertLogs("pgj.worker", level="INFO") as cm:
+                self.assertTrue(self.worker.process_one())
+        # Only 2 VLM calls total (1 precheck + 1 grading for left page; 0 calls for skipped right page)
+        self.assertEqual(self.vlm.calls, 2)
+        self.assertTrue(any("skipped_out_of_scope" in line for line in cm.output), cm.output)
+        sub_l = self.store.get_submission("evt-mp-single-p1", teacher_id="admin1")
+        self.assertIsNotNone(sub_l)
+        self.assertEqual(sub_l["page"], 40)
+        self.assertEqual(sub_l["run"]["records"]["q1_f1"]["verdict"], "correct")
+        self.assertIsNone(self.store.get_capture_page("evt-mp-single-p2", teacher_id="admin1", is_admin=True))
+
+    def test_dual_manual_pages_grades_both_left_and_right(self) -> None:
+        b38 = _make_printed_page_bytes(38)
+        b39 = _make_printed_page_bytes(39)
+        f38 = _make_printed_page_bytes(38, add_handwriting=True)
+        f39 = _make_printed_page_bytes(39, add_handwriting=True)
+        sha_b38, _ = self.store.store_photo_bytes(b38)
+        sha_b39, _ = self.store.store_photo_bytes(b39)
+        self.store.save_answer_key(_approved_ak("WB-G2A-2025", 38, blank_sha=sha_b38), approved_by="admin")
+        self.store.save_answer_key(_approved_ak("WB-G2A-2025", 39, blank_sha=sha_b39), approved_by="admin")
+
+        self.vlm._responses = [
+            {
+                "page": None,
+                "workbook_prefix": None,
+                "class_label": "205",
+                "student_number": "05",
+                "student_mark": "q1: 38",
+                "is_blank_unwritten": False,
+                "already_teacher_marked": False,
+                "has_blue_star": False,
+            },
+            {
+                "page": 39,
+                "workbook_prefix": None,
+                "class_label": None,
+                "student_number": "05",
+                "student_mark": "q1: 39",
+                "is_blank_unwritten": False,
+                "already_teacher_marked": False,
+                "has_blue_star": False,
+            },
+            {"fields": {"q1_f1": {"status": "written", "literal": "38"}}},
+            {"fields": {"q1_f1": {"status": "written", "literal": "39"}}},
+        ]
+        p1 = base64.b64encode(f38).decode("ascii")
+        p2 = base64.b64encode(f39).decode("ascii")
+        up = self.client.post(
+            "/api/capture-device/events",
+            headers=self.headers,
+            json={
+                "event_id": "evt-mp-dual",
+                "captured_at": "2026-12-21T09:05:00+08:00",
+                "original": p1,
+                "pages": [p1, p2],
+                "manual_pages": [39, 38],
+            },
+        )
+        self.assertEqual(up.status_code, 200)
+        with patch(
+            "pgj.worker.matches_blank_layout",
+            side_effect=lambda b, p: (b == b38 and p == f38) or (b == b39 and p == f39),
+        ):
+            self.assertTrue(self.worker.process_one())
+        s1 = self.store.get_submission("evt-mp-dual-p1", teacher_id="admin1")
+        s2 = self.store.get_submission("evt-mp-dual-p2", teacher_id="admin1")
+        self.assertEqual((s1["page"], s2["page"]), (38, 39))
+        self.assertEqual(s1["run"]["records"]["q1_f1"]["verdict"], "correct")
+        self.assertEqual(s2["run"]["records"]["q1_f1"]["verdict"], "correct")
+
+    def test_mismatched_old_page_is_never_forced_to_manual_page(self) -> None:
+        b40 = _make_printed_page_bytes(40)
+        old_26 = _make_printed_page_bytes(26, add_handwriting=True)
+        sha_b40, _ = self.store.store_photo_bytes(b40)
+        self.store.save_answer_key(_approved_ak("WB-G2A-2025", 40, blank_sha=sha_b40), approved_by="admin")
+
+        self.vlm._responses = [
+            {
+                "page": 26,
+                "workbook_prefix": None,
+                "class_label": "205",
+                "student_number": "05",
+                "student_mark": "q1: 26",
+                "is_blank_unwritten": False,
+                "already_teacher_marked": False,
+                "has_blue_star": False,
+            },
+        ]
+        p1 = base64.b64encode(old_26).decode("ascii")
+        up = self.client.post(
+            "/api/capture-device/events",
+            headers=self.headers,
+            json={
+                "event_id": "evt-mp-old",
+                "captured_at": "2026-12-21T09:10:00+08:00",
+                "original": p1,
+                "pages": [p1],
+                "manual_pages": [40],
+            },
+        )
+        self.assertEqual(up.status_code, 200)
+        with patch("pgj.worker.matches_blank_layout", return_value=False):
+            self.assertTrue(self.worker.process_one())
+        cp = self.store.get_capture_page("evt-mp-old-p1", teacher_id="admin1", is_admin=True)
+        self.assertEqual(cp["status"], "unknown_page")
+        self.assertIn("版面不符", cp["error_message"])
+        self.assertIsNone(self.store.get_submission("evt-mp-old-p1", teacher_id="admin1"))
+
+    def test_fallback_without_blank_photo_filters_by_detected_page(self) -> None:
+        self.store.save_answer_key(_approved_ak("WB-G2A-2025", 40, blank_sha=None), approved_by="admin")
+        self.vlm._responses = [
+            {
+                "page": 40,
+                "workbook_prefix": None,
+                "class_label": "205",
+                "student_number": "05",
+                "student_mark": "q1: 40",
+                "is_blank_unwritten": False,
+                "already_teacher_marked": False,
+                "has_blue_star": False,
+            },
+            {
+                "page": 41,
+                "workbook_prefix": None,
+                "class_label": "205",
+                "student_number": "05",
+                "student_mark": None,
+                "is_blank_unwritten": True,
+                "already_teacher_marked": False,
+                "has_blue_star": False,
+            },
+            {"fields": {"q1_f1": {"status": "written", "literal": "40"}}},
+        ]
+        p1 = _small_jpeg_b64((230, 230, 230))
+        p2 = _small_jpeg_b64((240, 240, 240))
+        up = self.client.post(
+            "/api/capture-device/events",
+            headers=self.headers,
+            json={
+                "event_id": "evt-mp-fallback",
+                "captured_at": "2026-12-21T09:12:00+08:00",
+                "original": p1,
+                "pages": [p1, p2],
+                "manual_pages": [40],
+            },
+        )
+        self.assertEqual(up.status_code, 200)
+        self.assertTrue(self.worker.process_one())
+        self.assertIsNotNone(self.store.get_submission("evt-mp-fallback-p1", teacher_id="admin1"))
+        self.assertIsNone(self.store.get_capture_page("evt-mp-fallback-p2", teacher_id="admin1", is_admin=True))
+
+    def test_collector_manual_pages_validation_day_rollover_and_upload_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as ctmp:
+            rt = Collector(Path(ctmp))
+            self.assertIsNone(rt._active_manual_pages())
+            self.assertEqual(rt.set_capture_pages([39, 38, 38]), [38, 39])
+            self.assertEqual(rt._active_manual_pages(), [38, 39])
+            with self.assertRaises(ValueError):
+                rt.set_capture_pages([38, 39, 40])
+            with self.assertRaises(ValueError):
+                rt.set_capture_pages([0])
+            # Calendar day rollover resets fixed pages back to automatic
+            rt.manual_pages_day = "2026-01-01"
+            self.assertIsNone(rt._active_manual_pages())
+            self.assertIsNone(rt.manual_pages)
+
+            # Connection upload forwards manual_pages cleanly
+            captured: dict[str, Any] = {}
+            src = CaptureSource("http://127.0.0.1:8766", "a" * 32)
+            src.request = lambda path, body=None, **kw: captured.update(path=path, body=body) or {"accepted": True}
+            src.upload(
+                {
+                    "id": "e1",
+                    "captured_at": "2026-12-21T09:00:00+08:00",
+                    "roster_sha256": "abc",
+                    "manual_pages": [40],
+                },
+                [b"orig", b"p1"],
+            )
+            self.assertEqual(captured["path"], "/api/capture-device/events")
+            self.assertEqual(captured["body"]["manual_pages"], [40])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -27,6 +27,9 @@ header{padding:10px 20px}header strong{font-size:19px}main{padding:12px 20px 40p
  <button id="classSwitch" type="button" role="switch" aria-checked="false">手动选班</button>
  <span id="autoClass">自动识别班级</span>
  <button id="changeClass" type="button" aria-haspopup="dialog" hidden></button>
+ <button id="pagesSwitch" type="button" role="switch" aria-checked="false">固定批改页</button>
+ <span id="autoPages">自动识页</span>
+ <button id="changePages" type="button" aria-haspopup="dialog" hidden></button>
 </div>
 <div class="header-controls"><button id="start" class="secondary" title="查看采集提示"><span id="deviceSummary" role="status">正在连接本地服务…</span></button><button id="teacherSwitch" class="secondary">切换教师</button></div></header>
 <dialog id="classDialog" aria-labelledby="classTitle">
@@ -34,6 +37,20 @@ header{padding:10px 20px}header strong{font-size:19px}main{padding:12px 20px 40p
  <p>请先移开作业本。选好后，从下一次拍摄开始固定班级，学号仍自动识别。</p>
  <div id="classChoices"></div>
  <button id="classCancel" class="secondary">取消</button>
+</dialog>
+<dialog id="pagesDialog" aria-labelledby="pagesTitle">
+ <h2 id="pagesTitle">指定本日批改页</h2>
+ <p>可选 1 页（仅批该页，同拍空白页自动跳过）或 2 页（同时批左右两页）。次日自动恢复为自动识页。</p>
+ <div id="pagesChoices" style="display:flex;flex-wrap:wrap;gap:8px;margin:10px 0"></div>
+ <div style="display:flex;gap:8px;align-items:center;margin:10px 0">
+  <label for="pagesInput">手动输入页码（如 40 或 38,39）：</label>
+  <input id="pagesInput" type="text" placeholder="如 40 或 38,39" style="font:inherit;padding:8px;width:150px">
+ </div>
+ <div style="display:flex;gap:8px;margin-top:12px">
+  <button id="pagesApply" type="button">确定固定</button>
+  <button id="pagesClear" type="button" class="secondary">恢复自动识页</button>
+  <button id="pagesCancel" type="button" class="secondary">取消</button>
+ </div>
 </dialog>
 <main>
 
@@ -70,6 +87,50 @@ function drawCaptureClass(){
  $('changeClass').hidden=!id;
  if(id)$('changeClass').textContent=state.manual_class_unavailable||!board?'暂停 · 请重新选班 ▾':classTabLabel(board.class_name)+' ▾';
  if($('captureClass').hidden&&$('classDialog').open)$('classDialog').close();
+ const mp=Array.isArray(state.manual_pages)&&state.manual_pages.length?state.manual_pages:null;
+ $('pagesSwitch').setAttribute('aria-checked',String(!!mp));
+ $('autoPages').hidden=!!mp;
+ $('changePages').hidden=!mp;
+ if(mp)$('changePages').textContent=mp.map(p=>'P'+p).join('+')+' ▾';
+ if($('captureClass').hidden&&$('pagesDialog').open)$('pagesDialog').close();
+}
+let draftPages=[];
+async function setCapturePages(pages){
+ if(working)return;working=true;
+ $('pagesSwitch').disabled=$('changePages').disabled=true;
+ if($('pagesDialog').open)$('pagesDialog').close();
+ try{
+  csrf=(await api('/api/session')).csrf;
+  const saved=await api('/api/capture-pages-scope',{manual_pages:pages});
+  state.manual_pages=saved.manual_pages;
+  drawCaptureClass();
+  $('message').textContent='';
+ }catch(e){$('message').textContent='固定批改页未确认：'+e.message}
+ finally{working=false;$('pagesSwitch').disabled=$('changePages').disabled=false}
+}
+function renderPagesChoices(){
+ const box=$('pagesChoices');box.replaceChildren();
+ const approved=[...(state.approved_pages||[])].sort((a,b)=>b-a);
+ for(const p of approved.slice(0,24)){
+  const b=document.createElement('button');b.type='button';
+  const on=draftPages.includes(p);
+  b.className=on?'':'secondary';
+  b.textContent='P'+p;
+  b.onclick=()=>{
+   if(draftPages.includes(p))draftPages=draftPages.filter(x=>x!==p);
+   else if(draftPages.length<2)draftPages=[...draftPages,p].sort((a,b)=>a-b);
+   else draftPages=[draftPages[1],p].sort((a,b)=>a-b);
+   $('pagesInput').value=draftPages.join(',');
+   renderPagesChoices();
+  };
+  box.append(b);
+ }
+}
+function openPagesDialog(){
+ draftPages=Array.isArray(state.manual_pages)?[...state.manual_pages]:[];
+ $('pagesInput').value=draftPages.join(',');
+ renderPagesChoices();
+ $('pagesDialog').showModal();
 }
 async function setCaptureClass(id){
  if(working)return;
@@ -103,6 +164,16 @@ function chooseCaptureClass(){
 $('classSwitch').onclick=()=>state.manual_class_id?setCaptureClass(null):chooseCaptureClass();
 $('changeClass').onclick=chooseCaptureClass;
 $('classCancel').onclick=()=>$('classDialog').close();
+$('pagesSwitch').onclick=()=>state.manual_pages?.length?setCapturePages(null):openPagesDialog();
+$('changePages').onclick=openPagesDialog;
+$('pagesCancel').onclick=()=>$('pagesDialog').close();
+$('pagesClear').onclick=()=>setCapturePages(null);
+$('pagesApply').onclick=()=>{
+ const nums=$('pagesInput').value.split(/[,，\s+/]+/).map(s=>parseInt(s,10)).filter(n=>Number.isInteger(n)&&n>=1&&n<=999);
+ const uniq=[...new Set(nums)].sort((a,b)=>a-b);
+ if(!uniq.length||uniq.length>2){$('message').textContent='请输入 1～2 个有效页码（例如 40 或 38,39）';return}
+ setCapturePages(uniq);
+};
 function drawResults(){const {boards,defaultCid,current}=activeBoard();const cTabs=$('classTabs');cTabs.replaceChildren();cTabs.hidden=!boards.length;for(const board of boards){const b=document.createElement('button');b.type='button';b.setAttribute('role','tab');const on=board.class_id===current?.class_id;b.className=on?'on':'';b.textContent=classTabLabel(board.class_name);b.setAttribute('aria-selected',String(on));b.onclick=()=>{selectedClassId=board.class_id;userSelectedClass=(board.class_id!==defaultCid);assignmentId=null;drawResults()};cTabs.append(b)}$('className').textContent=current?.class_name||state.config?.class_name||'尚未绑定班级';const students=[...(current?.students||[])].sort((a,b)=>a.number.localeCompare(b.number,'zh-CN',{numeric:true}));const pages=studentPages(current?.assignments||[],Date.now());if(!pages.some(a=>a.id===assignmentId))assignmentId=pages[0]?.id||null;const tabs=$('assignmentTabs');tabs.replaceChildren();tabs.hidden=!pages.length;for(const assignment of pages){const b=document.createElement('button');b.className=assignment.id===assignmentId?'on':'';b.textContent=assignment.title;b.setAttribute('aria-selected',String(assignment.id===assignmentId));b.onclick=()=>{assignmentId=assignment.id;drawResults()};tabs.append(b)}const assignment=pages.find(a=>a.id===assignmentId);ResultGrid.render($('rosters'),{students,results:assignment?.results||[],studentView:true,onOpen:(result,student)=>StudentScan.open(result,student,assignment?.page)});$('emptyRoster').hidden=!!students.length;}
 async function playLatest(events){if(!events.length)return;const event=events[events.length-1];if(event.id<=lastVoice)return;lastVoice=event.id;if(!audioReady)return;try{const response=await fetch('/api/voice/'+event.id);if(!response.ok){$('voiceStatus').textContent='语音：本地文件未准备';return}const url=URL.createObjectURL(await response.blob());const audio=new Audio(url);audio.onended=()=>URL.revokeObjectURL(url);await audio.play();$('voiceStatus').textContent='语音：已启用'}catch{$('voiceStatus').textContent='语音：请检查播放权限'}}
 let enteringSource=false;

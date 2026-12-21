@@ -88,6 +88,8 @@ class CaptureSource:
             # silently accept a manually assigned spread in automatic mode.
             path += '/manual'
             body['manual_class_id'] = event['manual_class_id']
+        if event.get('manual_pages'):
+            body['manual_pages'] = event['manual_pages']
         return self.request(path, body)
 
     def status(self,identifier):

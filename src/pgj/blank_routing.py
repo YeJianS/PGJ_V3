@@ -55,6 +55,51 @@ def _page_features(photo: bytes):
 _source_features = lru_cache(maxsize=4)(_page_features)
 
 
+def matches_blank_layout(blank: bytes, photo: bytes) -> bool | None:
+    """Verify whether a filled homework photo shares the same printed page layout as an approved blank source.
+
+    Returns True when the printed layout matches, False when it clearly does not match,
+    and None when visual registration is unavailable (e.g. missing cv2/numpy or tiny synthetic image).
+    """
+    try:
+        import cv2 as cv
+        import numpy as np
+    except ImportError:
+        return None
+    try:
+        reference = _source_features(blank)
+        scan = _page_features(photo)
+    except Exception:
+        return None
+    if reference is None or scan is None:
+        return None
+    ref, a, left = reference
+    image, b, right = scan
+    pairs = cv.BFMatcher(cv.NORM_HAMMING).knnMatch(left, right, k=2)
+    good = [m for m, n in pairs if m.distance < 0.75 * n.distance]
+    if len(good) < 35:
+        return False
+    src = a[[m.queryIdx for m in good]]
+    dst = b[[m.trainIdx for m in good]]
+    matrix, mask = cv.findHomography(src, dst, cv.RANSAC, 10)
+    if matrix is None or not np.isfinite(matrix).all() or mask is None or mask.sum() < max(35, len(good) * 0.45):
+        return False
+    support = src[mask.ravel() > 0]
+    corners = np.float32([[0, 0], [0, 1500], [1000, 0], [1000, 1500]])
+    mapped = cv.perspectiveTransform(corners[None], matrix)[0]
+    if (np.ptp(support, axis=0) < [420, 620]).any() or np.abs(mapped - corners).max() > 220:
+        return False
+    aligned = cv.warpPerspective(image, matrix, (1000, 1500), flags=cv.INTER_LINEAR | cv.WARP_INVERSE_MAP)
+    body = np.s_[45:1455, 30:970]
+    neighborhood = np.ones((11, 11), np.uint8)
+    present = cv.dilate((aligned > 16).astype("uint8"), neighborhood)
+    printed = ref[body] > 32
+    printed_count = int(np.count_nonzero(printed))
+    if printed_count == 0:
+        return None
+    return bool(np.count_nonzero(printed & (present[body] > 0)) >= 0.85 * printed_count)
+
+
 def _matches_empty_source(blank: bytes, photo: bytes) -> bool:
     """Require the same printed layout and no substantial added stroke anywhere in the body.
 

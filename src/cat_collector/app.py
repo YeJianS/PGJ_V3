@@ -134,6 +134,11 @@ class CaptureClass(BaseModel):
     manual_class_id: str | None = Field(min_length=1, max_length=100)
 
 
+class CapturePages(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    manual_pages: list[int] | None = None
+
+
 class TeacherLogin(BaseModel):
     password: str = Field(max_length=100)
 
@@ -610,6 +615,14 @@ def create_app(root='data/collector', source=None, background_sync=True, capture
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
         return {'manual_class_id': body.manual_class_id}
+
+    @app.post('/api/capture-pages-scope')
+    def capture_pages_scope(body: CapturePages):
+        try:
+            saved = runtime.set_capture_pages(body.manual_pages)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {'manual_pages': saved}
 
     @app.post('/api/choose')
     def choose():
