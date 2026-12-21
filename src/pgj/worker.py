@@ -17,6 +17,8 @@ from .stamp_routing import for_device
 from .storage import PGJStore, workbook_by_prefix
 from .vlm import VLMClient
 
+logger = logging.getLogger(__name__)
+
 PRECHECK_SYSTEM_PROMPT = (
     "你是小学作业本页面预检助手。请快速观察这张作业照片，仅输出合法 JSON：\n"
     "{\n"
@@ -681,6 +683,13 @@ class GradingWorker:
                         detected_prefix=eff_prefix,
                         has_blue_star=h["has_blue_star"],
                     )
+                    logger.info(
+                        "precheck_route event=%s page_id=%s pos=%s wb=%s page=%s cls=%s stu=%s prefix=%s "
+                        "blank=%s mark_seen=%s marked=%s blue_star=%s status=%s",
+                        event_id, page_id, idx, eff_wb, h["page"], eff_class_label, eff_student_no, eff_prefix,
+                        h["is_blank_unwritten"], h.get("student_mark_seen"), h["already_teacher_marked"],
+                        h["has_blue_star"], "archived_marked",
+                    )
                     statuses.append("archived_marked")
                     continue
 
@@ -690,6 +699,13 @@ class GradingWorker:
                         and empty_frame(self.store.photo_path(sha))):
                     self.store.delete_capture_page(page_id)
                     blank_shas_to_drop.add(sha)
+                    logger.info(
+                        "precheck_route event=%s page_id=%s pos=%s wb=%s page=%s cls=%s stu=%s prefix=%s "
+                        "blank=%s mark_seen=%s marked=%s blue_star=%s status=%s",
+                        event_id, page_id, idx, eff_wb, h["page"], eff_class_label, eff_student_no, eff_prefix,
+                        h["is_blank_unwritten"], h.get("student_mark_seen"), h["already_teacher_marked"],
+                        h["has_blue_star"], "skipped_blank",
+                    )
                     statuses.append("skipped_blank")
                     continue
 
@@ -709,6 +725,13 @@ class GradingWorker:
                     detected_prefix=eff_prefix,
                     has_blue_star=h["has_blue_star"],
                     header=h,
+                )
+                logger.info(
+                    "precheck_route event=%s page_id=%s pos=%s wb=%s page=%s cls=%s stu=%s prefix=%s "
+                    "blank=%s mark_seen=%s marked=%s blue_star=%s status=%s",
+                    event_id, page_id, idx, eff_wb, h["page"], eff_class_label, eff_student_no, eff_prefix,
+                    h["is_blank_unwritten"], h.get("student_mark_seen"), h["already_teacher_marked"],
+                    h["has_blue_star"], st,
                 )
                 statuses.append(st)
 

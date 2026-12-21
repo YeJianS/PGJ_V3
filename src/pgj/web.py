@@ -1534,7 +1534,18 @@ def create_app(
         if errors:
             raise HTTPException(status_code=422, detail={"validation_errors": errors})
         store.save_answer_key(ak, approved_by=teacher["username"] if body.approve else None)
-        return {"answer_key": ak, "status": ak["status"]}
+        requeued = 0
+        if body.approve:
+            eff_wb = str(ak.get("workbook_id") or workbook_id or "WB-G2A-2025")
+            requeued = store.requeue_awaiting_answer_key(
+                eff_wb,
+                page,
+                teacher_id=teacher["id"],
+                is_admin=True,
+            )
+            if requeued > 0:
+                worker.wake()
+        return {"answer_key": ak, "status": ak["status"], "requeued": requeued}
 
     @app.delete("/api/answer-keys/{page}")
     def delete_answer_key(

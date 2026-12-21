@@ -989,6 +989,70 @@ class ManagementAndInboxTests(unittest.TestCase):
         self.assertEqual(adm_latest["selected_page"], 52)
         self.assertEqual([g["page"] for g in adm_latest["groups"]], [52])
 
+    def test_approve_answer_key_auto_requeues_and_precheck_logs(self) -> None:
+        dev = self.client.post(
+            "/api/devices",
+            json={"device_id": "n150-requeue", "class_id": "c205"},
+        ).json()
+        headers = {"Authorization": f"Bearer {dev['token']}"}
+        b64 = base64.b64encode(_jpeg_bytes((200, 200, 200))).decode("ascii")
+        self.vlm._responses = [
+            {
+                "page": 61,
+                "workbook_prefix": None,
+                "class_label": "205",
+                "student_number": "01",
+                "student_mark": "q1: 61",
+                "is_blank_unwritten": False,
+                "already_teacher_marked": False,
+                "has_blue_star": False,
+            },
+        ]
+        ev = self.client.post(
+            "/api/capture-device/events",
+            headers=headers,
+            json={"event_id": "evt-wait-61", "captured_at": "2026-12-21T09:00:00+08:00", "original": b64, "pages": [b64]},
+        )
+        self.assertEqual(ev.status_code, 200)
+        with self.assertLogs("pgj.worker", level="INFO") as cm:
+            self.assertTrue(self.worker.process_one())
+        self.assertTrue(
+            any("precheck_route" in line and "evt-wait-61" in line and "status=awaiting_answer_key" in line for line in cm.output),
+            cm.output,
+        )
+        cp = self.store.get_capture_page("evt-wait-61-p1", teacher_id="admin1", is_admin=True)
+        self.assertEqual(cp["status"], "awaiting_answer_key")
+
+        # Saving as draft must not requeue waiting pages
+        ak = _approved_ak("WB-G2A-2025", 61)
+        ak["status"] = "draft"
+        r_draft = self.client.put(
+            "/api/answer-keys/61?workbook_id=WB-G2A-2025",
+            json={"answer_key": ak, "approve": False},
+        )
+        self.assertEqual(r_draft.status_code, 200)
+        self.assertEqual(r_draft.json()["requeued"], 0)
+        self.assertEqual(
+            self.store.get_capture_page("evt-wait-61-p1", teacher_id="admin1", is_admin=True)["status"],
+            "awaiting_answer_key",
+        )
+
+        # Approving automatically requeues waiting pages for grading
+        r_approve = self.client.put(
+            "/api/answer-keys/61?workbook_id=WB-G2A-2025",
+            json={"answer_key": ak, "approve": True},
+        )
+        self.assertEqual(r_approve.status_code, 200)
+        self.assertEqual(r_approve.json()["requeued"], 1)
+        self.assertEqual(
+            self.store.get_capture_page("evt-wait-61-p1", teacher_id="admin1", is_admin=True)["status"],
+            "requeued",
+        )
+        self.vlm._responses = [{"fields": {"q1_f1": {"status": "written", "literal": "61"}}}]
+        self.assertTrue(self.worker.process_one())
+        cp_done = self.store.get_capture_page("evt-wait-61-p1", teacher_id="admin1", is_admin=True)
+        self.assertEqual(cp_done["status"], "graded")
+
 
 if __name__ == "__main__":
     unittest.main()
