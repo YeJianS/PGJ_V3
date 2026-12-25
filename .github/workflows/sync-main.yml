@@ -1,0 +1,129 @@
+name: Sync main with Gitee
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '3-58/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pgj-v3-sync-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'YeJianS/PGJ_V3' && github.ref == 'refs/heads/main' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - name: Compare public main branches
+        id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 只匿名读取公开仓库。任一端转为私有或缺少 main 时停止。
+          git init --quiet --bare "$RUNNER_TEMP/sync.git"
+          cd "$RUNNER_TEMP/sync.git"
+          git config credential.helper ''
+          git config http.followRedirects false
+          git remote add github https://github.com/YeJianS/PGJ_V3.git
+          git remote add gitee https://gitee.com/ye-jiansheng-cy/pgj_v3.git
+
+          tip() {
+            git ls-remote --exit-code --refs "$1" refs/heads/main | cut -f1
+          }
+          github=$(tip github)
+          gitee=$(tip gitee)
+          echo "GitHub $github / Gitee $gitee"
+          if [[ "$github" == "$gitee" ]]; then
+            echo "两端 main 一致，未推送。" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # 裸仓库只收取 Git 对象，不检出或执行对端的文件。
+          for remote in github gitee; do
+            git fetch --quiet --no-tags --no-recurse-submodules "$remote" refs/heads/main
+            if [[ "$(git rev-parse FETCH_HEAD)" != "${!remote}" ]]; then
+              echo "::error::读取期间 main 已更新，留待下一轮重新检查。"
+              exit 1
+            fi
+          done
+          base=$(git merge-base "$github" "$gitee") || {
+            echo "::error::无法确定共同祖先，请人工检查两端历史。"
+            exit 1
+          }
+          if [[ "$base" == "$gitee" ]]; then
+            target=gitee
+            new=$github
+          elif [[ "$base" == "$github" ]]; then
+            target=github
+            new=$gitee
+            workflow_change=$(git rev-list --full-history --max-count=1 "$base..$new" -- .github/workflows)
+            if [[ -n "$workflow_change" ]]; then
+              echo "::error::工作流文件需要在 GitHub 侧审核并推送。"
+              exit 1
+            fi
+          else
+            echo "::error::两端 main 已分叉，未写入。请人工合并两端历史后再同步。"
+            exit 1
+          fi
+          # 扫描新增历史，包含先提交后删除的文件。日志不输出私有文件名。
+          blocked=$(git rev-list --full-history --max-count=1 "$base..$new" -- \
+            ':(glob,icase)**/.env' ':(glob,icase)**/data/**' ':(glob,icase)**/runs/**' \
+            ':(icase)config/classroom.json' ':(icase)*.local.json' ':(icase)*.db' ':(icase)*.sqlite3')
+          if [[ -n "$blocked" ]]; then
+            echo "::error::待同步历史涉及项目私有路径，已停止。请先检查源仓库。"
+            exit 1
+          fi
+          printf 'target=%s\nold=%s\nnew=%s\n' "$target" "$base" "$new" >> "$GITHUB_OUTPUT"
+
+      - name: Fast-forward ${{ steps.plan.outputs.target }} and verify
+        if: steps.plan.outputs.target != ''
+        shell: bash
+        env:
+          TARGET: ${{ steps.plan.outputs.target }}
+          OLD: ${{ steps.plan.outputs.old }}
+          NEW: ${{ steps.plan.outputs.new }}
+          GITEE_TOKEN: ${{ steps.plan.outputs.target == 'gitee' && secrets.GITEE_TOKEN || '' }}
+          GH_TOKEN: ${{ steps.plan.outputs.target == 'github' && github.token || '' }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/sync.git"
+          tip() {
+            git ls-remote --exit-code --refs "$1" refs/heads/main | cut -f1
+          }
+          case "$TARGET" in
+            gitee)
+              : "${GITEE_TOKEN:?请在仓库 Actions Secrets 中配置 GITEE_TOKEN}"
+              source=github
+              user=ye-jiansheng-cy
+              export SYNC_TOKEN="$GITEE_TOKEN"
+              ;;
+            github)
+              : "${GH_TOKEN:?缺少 GitHub 工作流令牌}"
+              source=gitee
+              user=x-access-token
+              export SYNC_TOKEN="$GH_TOKEN"
+              ;;
+            *) exit 1 ;;
+          esac
+          if [[ "$(tip "$source")" != "$NEW" || "$(tip "$TARGET")" != "$OLD" ]]; then
+            echo "::error::推送前分支状态已变化，留待下一轮重新检查。"
+            exit 1
+          fi
+          # 只为本次普通推送提供对应主机的凭据。Git 仍会拒绝非快进更新。
+          helper='!f() { if test "$1" = get; then printf "password=%s\n" "$SYNC_TOKEN"; fi; }; f'
+          git -c "credential.https://$TARGET.com.username=$user" \
+              -c "credential.https://$TARGET.com.helper=$helper" \
+              push --no-follow-tags "$TARGET" "$NEW:refs/heads/main"
+          if [[ "$(tip github)" != "$NEW" || "$(tip gitee)" != "$NEW" ]]; then
+            echo "::error::推送后未能确认两端一致，请检查两端 main。"
+            exit 1
+          fi
+          echo "$source → $TARGET · main · $OLD → $NEW" >> "$GITHUB_STEP_SUMMARY"
