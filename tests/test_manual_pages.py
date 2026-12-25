@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -126,6 +128,130 @@ class ManualPagesTests(unittest.TestCase):
         self.client.post("/api/auth/login", json={"username": "admin", "password": "secret123"})
         dev = self.client.post("/api/devices", json={"device_id": "n150-mp", "class_id": "c205"}).json()
         self.headers = {"Authorization": f"Bearer {dev['token']}"}
+
+    def _fixed_page_with_stamp(
+        self, event_id, *, target=2, number="50", vote=("05", False, .10),
+        second_stamp=False, manual=True, prefix_required=False, sibling_read=None,
+    ):
+        """Keep both real page files, but pay for grading only the matching layout."""
+        directory = self.store.data_dir / "stamp-routing"
+        directory.mkdir(exist_ok=True)
+        config = dict(classes=["205"], digits=[[[0] * 20] * 30] * 10)
+        if prefix_required:
+            config["require_prefix"] = {"205": "other"}
+        (directory / (hashlib.sha256(b"n150-mp").hexdigest() + ".json")).write_text(json.dumps(config))
+        page = 39 + target
+        blank_sha, _ = self.store.store_photo_bytes(_make_printed_page_bytes(page))
+        self.store.save_answer_key(_approved_ak("WB-G2A-2025", page, blank_sha), approved_by="admin")
+        photos = [_make_printed_page_bytes(i, add_handwriting=True) for i in (40, 41)]
+        encoded = [base64.b64encode(p).decode("ascii") for p in photos]
+        body = dict(event_id=event_id, captured_at="2026-12-21T09:00:00+08:00",
+                    original=encoded[0], pages=encoded, manual_pages=[page])
+        if manual:
+            body["manual_class_id"] = "c205"
+        route = "/api/capture-device/events" + ("/manual" if manual else "")
+        self.assertEqual(self.client.post(route, headers=self.headers, json=body).status_code, 200)
+        self.vlm._responses = [
+            dict(page=page, class_label=None, workbook_prefix=None, student_number=number, student_mark="pencil"),
+        ]
+        if number in (None, "?"):
+            self.vlm._responses.extend([{}, dict(student_number=sibling_read)])
+        self.vlm._responses.append({"fields": {"q1_f1": {"status": "written", "literal": str(page)}}})
+        with (
+            patch("pgj.worker.matches_blank_layout", side_effect=lambda b, p: p == photos[target - 1]),
+            patch("pgj.stamp_routing.candidate", return_value=vote),
+            patch("pgj.stamp_routing.components", return_value=(None, [1, 2] if second_stamp else [])),
+        ):
+            self.assertTrue(self.worker.process_one())
+        self.assertIsNone(self.store.get_capture_page(f"{event_id}-p{3-target}", teacher_id="admin1"))
+        return self.store.get_capture_page(f"{event_id}-p{target}", teacher_id="admin1")
+
+    def test_fixed_right_page_uses_front_stamp_despite_reverse_ink_on_right(self):
+        cp = self._fixed_page_with_stamp("fixed-right")
+        self.assertEqual((cp["status"], cp["student_id"], cp["detected_student_no"]), ("graded", "s205-05", "05"))
+        self.assertEqual(self.vlm.calls, 2)
+
+    def test_fixed_right_page_can_use_strong_front_stamp_when_both_header_reads_empty(self):
+        cp = self._fixed_page_with_stamp("empty-read", number="?")
+        self.assertEqual((cp["status"], cp["student_id"]), ("graded", "s205-05"))
+        self.assertEqual(self.vlm.calls, 4)
+
+    def test_pending_front_preview_is_cropped_scoped_and_retired_on_resolution(self):
+        cp = self._fixed_page_with_stamp("preview", vote=None)
+        self.assertEqual(cp["status"], "unknown_student")
+        item, = self.client.get("/api/capture-pages").json()["items"]
+        url = item["left_header_url"]
+        self.assertEqual(url, f"/api/capture-pages/{cp['id']}/left-header")
+        response = self.client.get(url)
+        self.assertEqual(response.headers["cache-control"], "private, no-store")
+        self.assertEqual(response.headers["content-type"], "image/jpeg")
+        raw = _make_printed_page_bytes(40, add_handwriting=True)
+        expected = io.BytesIO()
+        with Image.open(io.BytesIO(raw)) as im:
+            im.crop((0, 0, 360, 240)).save(expected, format="JPEG", quality=92)
+        self.assertEqual(response.content, expected.getvalue())
+        digest = hashlib.sha256(raw).hexdigest()
+        self.assertEqual(self.store.pending_left_headers([cp["id"]], teacher_id="admin1"), {cp["id"]: digest})
+        self.store.create_teacher(teacher_id="other", username="other", display_name="教师", password="secret123")
+        other = TestClient(self.app)
+        self.addCleanup(other.close)
+        self.assertEqual(other.get(url).status_code, 401)
+        login = other.post("/api/auth/login", json={"username": "other", "password": "secret123"})
+        self.assertEqual(login.status_code, 200)
+        self.assertEqual(other.get(url).status_code, 404)
+        self.assertEqual(other.get("/api/capture-pages").json()["items"], [])
+        path = self.store.photo_path(digest)
+        path.write_bytes(_make_printed_page_bytes(42))
+        self.assertEqual(self.client.get(url).status_code, 404)
+        path.unlink()
+        self.assertNotIn("left_header_url", self.client.get("/api/capture-pages").json()["items"][0])
+        path.write_bytes(raw)
+        resolved = self.client.post(f"/api/capture-pages/{cp['id']}/resolve", json={"student_id": "s205-05"})
+        self.assertEqual(resolved.status_code, 200)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertTrue(self.worker.process_one())
+        self.assertEqual(self.client.get(url).status_code, 404)
+        receipt = self.client.get("/api/capture-device/events/preview", headers=self.headers).json()
+        self.assertEqual((receipt["state"], receipt["number"]), ("complete", "05"))
+        self.assertIsNone(self.store.get_capture_page(cp["id"], teacher_id="admin1")["detected_student_no"])
+        hidden = self.store.get_capture_event("preview", class_id="c205", allowed_class_ids=set())
+        self.assertEqual((hidden["pages"], hidden["number"]), ([], None))
+
+    def test_no_header_preview_for_unlocked_or_mismatched_pages(self):
+        self._fixed_page_with_stamp("automatic", vote=None, manual=False)
+        self._fixed_page_with_stamp("left", vote=None, target=1)
+        self._fixed_page_with_stamp("mismatch", vote=None)
+        with self.store._conn() as conn:
+            conn.execute("UPDATE capture_events SET manual_pages_json='[40]' WHERE event_id='mismatch'")
+        items = self.client.get("/api/capture-pages").json()["items"]
+        self.assertEqual(len(items), 3)
+        for item in items:
+            self.assertNotIn("left_header_url", item)
+            self.assertEqual(self.client.get(f"/api/capture-pages/{item['id']}/left-header").status_code, 404)
+
+    def test_fixed_left_page_still_checks_skipped_right_for_second_stamp(self):
+        cp = self._fixed_page_with_stamp("fixed-left", target=1, number="05")
+        self.assertEqual((cp["status"], cp["student_id"]), ("graded", "s205-05"))
+        self.assertEqual(self.vlm.calls, 2)
+        cp = self._fixed_page_with_stamp("second-stamp", target=1, number="05", second_stamp=True)
+        self.assertEqual((cp["status"], cp["student_id"]), ("unknown_student", None))
+        self.assertEqual(self.vlm.calls, 3)
+
+    def test_skipped_sibling_cannot_bypass_identity_checks(self):
+        for event_id, options in (
+            ("unread", dict(vote=None, number="05")),
+            ("weak", dict(vote=("05", False, .05), number="05")),
+            ("two-stamps", dict(second_stamp=True)),
+            ("prefix", dict(prefix_required=True)),
+            ("not-on-roster", dict(vote=("06", False, .1))),
+            ("left-conflict", dict(number=None, sibling_read="06")),
+            ("not-selected", dict(manual=False)),
+        ):
+            with self.subTest(event_id=event_id):
+                cp = self._fixed_page_with_stamp(event_id, **options)
+                self.assertIn(cp["status"], ("unknown_student", "unknown_class"))
+                self.assertIsNone(cp["student_id"])
+                self.assertIsNone(cp["submission_id"])
 
     def test_matches_blank_layout_distinguishes_same_vs_different_pages(self) -> None:
         blank_40 = _make_printed_page_bytes(40)

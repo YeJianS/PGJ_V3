@@ -915,9 +915,13 @@ class PGJStore:
             ).fetchone()
             if not row or (device_id is not None and row["device_id"] != device_id):
                 return None
+            # A manual assignment or correction does not rewrite the scanner's
+            # original detection. Report the actual graded seat to the device.
             pages = conn.execute(
-                "SELECT position, page, class_id, status, detected_student_no, submission_id "
-                "FROM capture_pages WHERE event_id = ? ORDER BY position", (event_id,),
+                "SELECT p.position, p.page, p.class_id, p.status, p.submission_id, "
+                "CASE WHEN p.status='graded' THEN s.seat_no ELSE p.detected_student_no END AS receipt_no "
+                "FROM capture_pages p LEFT JOIN students s ON s.id=p.student_id AND s.class_id=p.class_id "
+                "WHERE p.event_id = ? ORDER BY p.position", (event_id,),
             ).fetchall()
 
         statuses = {p["status"] for p in pages}
@@ -950,7 +954,7 @@ class PGJStore:
         return {
             "id": event_id, "event_id": event_id, "seq": row["seq"],
             "status": _resolved_receipt(row, pages), "state": state,
-            "number": next((p["detected_student_no"] for p in visible if p["detected_student_no"]), None),
+            "number": next((p["receipt_no"] for p in visible if p["receipt_no"]), None),
             "pages": [
                 {"position": max(0, p["position"] - 1), "page": p["page"], "state": p["status"],
                  "submission_id": p["submission_id"]}
@@ -2177,6 +2181,37 @@ class PGJStore:
         d["created_at"] = _bj_ts(d.get("created_at"))
         d["updated_at"] = _bj_ts(d.get("updated_at"))
         return d
+
+    def pending_left_headers(
+        self, page_ids: list[str], *, teacher_id: str, is_admin: bool = False,
+    ) -> dict[str, str]:
+        """Identify skipped left photos only for unresolved, class-locked right pages."""
+        if not page_ids:
+            return {}
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT p.id, p.photo_sha256, p.page, e.page_shas_json, e.manual_pages_json "
+                "FROM capture_pages p JOIN capture_events e ON e.event_id=p.event_id "
+                "JOIN classes c ON c.id=p.class_id AND c.teacher_id=p.teacher_id "
+                f"WHERE p.id IN ({','.join('?' for _ in page_ids)}) AND (? OR p.teacher_id=?) "
+                "AND p.status='unknown_student' AND p.student_id IS NULL AND p.submission_id IS NULL "
+                "AND p.position=2 AND p.class_id=e.manual_class_id AND p.page IS NOT NULL "
+                "AND NOT EXISTS (SELECT 1 FROM capture_pages s WHERE s.event_id=p.event_id AND s.position=1)",
+                [*page_ids, is_admin, teacher_id],
+            ).fetchall()
+        sources = {}
+        for row in rows:
+            try:
+                photos = json.loads(row["page_shas_json"])
+                targets = json.loads(row["manual_pages_json"] or "null")
+            except (TypeError, ValueError):
+                continue
+            if (targets == [row["page"]] and isinstance(photos, list) and len(photos) == 2
+                    and photos[1] == row["photo_sha256"] and photos[0] != photos[1]
+                    and isinstance(photos[0], str) and re.fullmatch("[0-9a-f]{64}", photos[0])
+                    and self.photo_path(photos[0]).is_file()):
+                sources[row["id"]] = photos[0]
+        return sources
 
     def discard_duplicate_submission(
         self, submission_id: str, *, teacher_id: str, is_admin: bool,

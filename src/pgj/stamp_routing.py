@@ -16,7 +16,7 @@ def read_band(path: Path):
         return np.array(im.crop((0, 0, im.width, int(im.height * .20))).convert("RGB"))
 
 
-def components(band, contrast=23):
+def components(band, contrast=23, *, max_width=47):
     import cv2
     import numpy as np
 
@@ -25,7 +25,7 @@ def components(band, contrast=23):
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((4, 3), "uint8"))
     stats = cv2.connectedComponentsWithStats(mask)[2][1:]
     boxes = sorted((int(x), int(y), int(w), int(h)) for x, y, w, h, area in stats
-                   if x < 295 and y < 145 and 24 < h < 63 and 6 < w < 47 and area > 100)
+                   if x < 295 and y < 145 and 24 < h < 63 and 6 < w < max_width and area > 100)
     return mask, boxes
 
 
@@ -36,25 +36,38 @@ def glyph(mask, box):
     return cv2.resize(mask[y:y+h, x:x+w].astype("float32"), (20, 30), interpolation=cv2.INTER_AREA)
 
 
-def candidate(band, templates, contrast):
+def _match_digits(letters, templates):
     import numpy as np
 
+    error, confidence, number = 0.0, 1.0, ""
+    for letter in letters:
+        distances = np.mean((templates - letter) ** 2, axis=(1, 2))
+        best, runner = np.argsort(distances)[:2]
+        error = max(error, distances[best])
+        confidence = min(confidence, distances[runner] - distances[best])
+        number += str(best)
+    if error > .18 or confidence < .035:
+        return None
+    return number, error, confidence
+
+
+def _touches_edge(mask, box):
+    x, y, w, h = box
+    return x <= 1 or y <= 1 or x + w >= mask.shape[1] - 1 or y + h >= mask.shape[0] - 1
+
+
+def candidate(band, templates, contrast, *, require_complete=False):
     mask, boxes = components(band, contrast)
-    if len(boxes) != 2:
+    if len(boxes) != 2 or (require_complete and any(_touches_edge(mask, b) for b in boxes)):
         return None
     x0, y0, w0, h0 = boxes[0]
     x, y, w, h = boxes[1]
     if not 14 <= x - x0 <= 65 or abs(y - y0) > 15 or abs(h - h0) > 15:
         return None
-    confidence = 1.0
-    number = ""
-    for box in boxes:
-        distances = np.mean((templates - glyph(mask, box)) ** 2, axis=(1, 2))
-        best, runner = np.argsort(distances)[:2]
-        if distances[best] > .18 or distances[runner] - distances[best] < .035:
-            return None
-        confidence = min(confidence, distances[runner] - distances[best])
-        number += str(best)
+    match = _match_digits((glyph(mask, box) for box in boxes), templates)
+    if match is None:
+        return None
+    number, _, confidence = match
     # Do not silently default a class when handwriting follows the stamp.
     area = band[max(0, y-10):y+h+35, x+w+5:x+w+235].astype("int16")
     hi, lo = area.max(axis=2), area.min(axis=2)
@@ -62,22 +75,76 @@ def candidate(band, templates, contrast):
     return number, bool(has_text), confidence
 
 
-def resolve(bands, readings, templates, classes, *, manual_label=None):
+def _pair_vote(band, templates, contrast):
+    """Try a shared baseline when adjoining digits touch or one stroke breaks."""
+    import cv2
+
+    mask, boxes = components(band, contrast, max_width=95)
+    if len(boxes) not in (1, 2):
+        return None
+    x = min(b[0] for b in boxes)
+    y = min(b[1] for b in boxes)
+    w = max(b[0] + b[2] for b in boxes) - x
+    h = max(b[1] + b[3] for b in boxes) - y
+    if _touches_edge(mask, (x, y, w, h)):
+        return None
+    if not 32 <= h <= 60 or not .95 <= w / h <= 2.15:
+        return None
+    # Split only in a low-ink valley near the centre. Each half must contain
+    # a full-height digit, not a fragment of a cropped or overwritten stamp.
+    pair = mask[y:y+h, x:x+w]
+    profile = pair.sum(axis=0)
+    start = int(.32 * w)
+    cut = start + int(profile[start:int(.68 * w)].argmin())
+    if profile[cut] > .30 * h:
+        return None
+    letters = []
+    for part in (pair[:, :cut], pair[:, cut:]):
+        box = cv2.boundingRect(part)
+        if box[3] < .80 * h or box[2] < .20 * h:
+            return None
+        letters.append(glyph(part, box))
+    return _match_digits(letters, templates)
+
+
+def _strong_pair(band, templates, *, back=False):
+    # As with separated digits, a disagreement at any usable contrast vetoes
+    # the match. Faint ink at the two lowest contrasts alone can be bleed-through.
+    # The back must also have ink at the normal second-stamp threshold (23).
+    high = (23, 32, 44) if back else (16, 23, 32, 44)
+    low = (10, 13, 16) if back else (10, 13)
+    votes = [v for threshold in high
+             if (v := _pair_vote(band, templates, threshold))]
+    if not votes:
+        return None
+    votes.extend(v for threshold in low if (v := _pair_vote(band, templates, threshold)))
+    if len({v[0] for v in votes}) != 1:
+        return None
+    if sum(error <= .12 and gap >= .070 for _, error, gap in votes) < 2:
+        return None
+    return votes[0][0]
+
+
+def resolve(bands, readings, templates, classes, *, manual_label=None, fixed_side=False):
     """Return one (label, seat) pair. '?' blocks fallback to an unlabeled class."""
     import re
 
+    left = readings[0][1]
+    # Without a corroborating front reading, require the full stamp and
+    # at least one match above the two bleed-through contrasts.
+    stamp_only = fixed_side and left in (None, "?")
     votes = [v for threshold in (16, 23, 32, 44)
-             if (v := candidate(bands[0], templates, threshold))]
+             if (v := candidate(bands[0], templates, threshold, require_complete=stamp_only))]
+    normal_match = bool(votes)
     if len(votes) < 2:
         votes.extend(v for threshold in (10, 13)
-                     if (v := candidate(bands[0], templates, threshold)))
+                     if (v := candidate(bands[0], templates, threshold, require_complete=stamp_only)))
     reliable = len({v[0] for v in votes}) == 1
     number = votes[0][0] if reliable else None
     has_text = not votes or any(v[1] for v in votes)
-    strong = reliable and sum(v[2] >= .070 for v in votes) >= 2
+    strong = reliable and (normal_match or not stamp_only) and sum(v[2] >= .070 for v in votes) >= 2
     labels = {label.strip().removesuffix("班") for label, _ in readings if label}
     label = next(iter(labels)) if len(labels) == 1 else None
-    left = readings[0][1]
     if strong and has_text and left in classes and len(left) == 3 and (
             not labels or label in (number, left)) and manual_label in (None, left):
         # A clear stamp and separate writing recover a class mistaken for a seat.
@@ -87,6 +154,12 @@ def resolve(bands, readings, templates, classes, *, manual_label=None):
         if manual_label not in classes:
             return "?", None
         label = manual_label
+        if fixed_side and not strong and (not votes or reliable):
+            pair = _strong_pair(bands[0], templates)
+            if pair and number and number != pair:
+                return label, None
+            if pair:
+                number, strong = pair, True
     elif label not in classes and (labels or has_text):
         return "?", None
     if left in (None, "?") and strong:
@@ -96,12 +169,15 @@ def resolve(bands, readings, templates, classes, *, manual_label=None):
     if len(bands) > 1:
         # A second strong blue header may be a different book. Faint reverse
         # ink alone cannot supply a student or override the verified left.
-        if any(len(components(corner)[1]) >= 2 for corner in (bands[1], bands[1][:, ::-1])):
-            return label, None
+        for corner in (bands[1], bands[1][:, ::-1]):
+            if len(components(corner)[1]) >= 2 or (fixed_side and _strong_pair(corner, templates, back=True)):
+                return label, None
     return label, number
 
 
-def for_device(store, device_id, headers, allowed_classes, *, manual_label=None):
+def for_device(
+    store, device_id, headers, allowed_classes, *, manual_label=None, skipped_positions=frozenset(),
+):
     """A configured scanner must never fall back to unverified page-level routing."""
     import logging
 
@@ -117,11 +193,26 @@ def for_device(store, device_id, headers, allowed_classes, *, manual_label=None)
         if templates.shape != (10, 30, 20) or not np.isfinite(templates).all():
             raise ValueError("Invalid stamp templates")
         classes = set(config["classes"]) & {c["name"] for c in allowed_classes}
-        if not classes or len(headers) not in (1, 2) or any(not h for _, _, h in headers):
+        if not classes or len(headers) not in (1, 2):
             return "?", None
+        fixed_side = (manual_label is not None and [p for p, _, _ in headers] == [1, 2]
+                      and skipped_positions in ({1}, {2}))
+        readings = []
+        for position, _, header in headers:
+            if header:
+                readings.append((header["class_label"], header["student_number"]))
+            elif header is None and fixed_side and position in skipped_positions:
+                # Layout filtering skipped the precheck, not the physical page.
+                # Only a selected class can safely omit a possible handwritten label.
+                # An unread front must pass the strong-stamp check in resolve().
+                readings.append((None, None))
+            else:
+                return "?", None
+        # Always inspect both images, including the skipped side for a second stamp.
         bands = [read_band(store.photo_path(sha)) for _, sha, _ in headers]
-        readings = [(h["class_label"], h["student_number"]) for _, _, h in headers]
-        label, seat = resolve(bands, readings, templates, classes, manual_label=manual_label)
+        label, seat = resolve(
+            bands, readings, templates, classes, manual_label=manual_label, fixed_side=fixed_side,
+        )
         if label is None:
             defaults = [c["name"] for c in allowed_classes if c.get("unlabeled_default")]
             if len(defaults) != 1 or defaults[0] not in classes:
@@ -129,7 +220,7 @@ def for_device(store, device_id, headers, allowed_classes, *, manual_label=None)
             label = defaults[0]
         required = config.get("require_prefix", {}).get(label)
         if required:
-            prefixes = {h["workbook_prefix"] for _, _, h in headers if h["workbook_prefix"]}
+            prefixes = {h["workbook_prefix"] for _, _, h in headers if h and h["workbook_prefix"]}
             if prefixes != {required}:
                 return "?", None
         return label, seat

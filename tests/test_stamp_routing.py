@@ -2,16 +2,98 @@ import hashlib
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from pgj.stamp_routing import resolve
+from PIL import Image
+
+from pgj.stamp_routing import components, for_device, glyph, resolve
 from pgj.storage import PGJStore
 from pgj.worker import GradingWorker
 from test_worker_and_migration import _SequenceVLM, _jpeg_bytes
 
 
 class StampTests(unittest.TestCase):
+    @staticmethod
+    def _stamp_images():
+        """Synthetic 01, with a second version bridged by two rows of ink."""
+        import numpy as np
+
+        paper = np.full((200, 800, 3), 245, dtype="uint8")
+        clean = paper.copy()
+        blue = (36, 93, 166)
+        clean[28:70, 40:65] = blue
+        clean[34:64, 46:59] = 245
+        clean[28:70, 76:83] = blue
+        clean[28:34, 69:83] = blue
+        clean[64:70, 69:90] = blue
+        mask, boxes = components(clean)
+        templates = np.zeros((10, 30, 20), dtype="float32")
+        for i, box in enumerate(boxes):
+            templates[i] = glyph(mask, box)
+        joined = clean.copy()
+        joined[30:32, 64:70] = blue
+        return paper, clean, joined, templates
+
+    def test_touching_digits_only_recover_on_selected_side_and_never_replace_a_conflict(self):
+        paper, clean, joined, templates = self._stamp_images()
+
+        def identify(front, back=paper, *, left=None, fixed=True):
+            return resolve([front, back], [(None, left), (None, "10")], templates, {"102"},
+                           manual_label="102", fixed_side=fixed)
+
+        self.assertEqual(components(joined)[1], [])
+        self.assertEqual(identify(joined), ("102", "01"))
+        self.assertEqual(identify(joined, fixed=False), ("102", None))
+        self.assertEqual(identify(joined, left="10"), ("102", None))
+        self.assertEqual(identify(paper, joined), ("102", None))
+        self.assertEqual(identify(joined, joined[:, ::-1]), ("102", None))
+        for stamp in (clean, joined):
+            for cropped in (stamp[:, 41:], stamp[:69], stamp[:, :89], stamp[29:]):
+                self.assertEqual(identify(cropped), ("102", None))
+
+    def test_faint_reverse_ink_cannot_veto_a_clear_front_or_supply_a_joined_stamp(self):
+        paper, clean, joined, templates = self._stamp_images()
+        for contrast in (15, 20):
+            back = joined[:, ::-1].copy()
+            back[back[:, :, 0] < 100] = (210, 215, 210 + contrast)
+            result = resolve([clean, back], [(None, "01"), (None, "10")], templates, {"102"},
+                             manual_label="102", fixed_side=True)
+            self.assertEqual(result, ("102", "01"))
+        for stamp in (clean, joined):
+            faint = stamp.copy()
+            faint[faint[:, :, 0] < 100] = (210, 215, 225)
+            self.assertEqual(resolve([faint, paper], [(None, None)] * 2, templates, {"102"},
+                                     manual_label="102", fixed_side=True), ("102", None))
+
+    def test_only_skipped_header_can_be_omitted_both_photos_are_required(self):
+        paper, clean, _, templates = self._stamp_images()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = SimpleNamespace(data_dir=root, photo_path=lambda sha: root / sha)
+            folder = root / "stamp-routing"
+            folder.mkdir()
+            path = folder / (hashlib.sha256(b"scanner").hexdigest() + ".json")
+            path.write_text(json.dumps(dict(classes=["102"], digits=templates.tolist())))
+            for name, band in (("left.png", clean), ("right.png", paper)):
+                photo = Image.new("RGB", (800, 1000), "white")
+                photo.paste(Image.fromarray(band))
+                photo.save(root / name)
+
+            def check(left=None, skip=1, front="left.png", back="right.png"):
+                target = dict(student_number="10", class_label=None, workbook_prefix=None)
+                return for_device(store, "scanner", [(1, front, left), (2, back, target)], [{"name": "102"}],
+                                  manual_label="102", skipped_positions={skip})
+
+            self.assertEqual(check(), ("102", "01"))
+            self.assertEqual(check(left={}), ("?", None))
+            self.assertEqual(check(skip=2), ("?", None))
+            self.assertEqual(check(front="right.png", back="left.png"), ("102", None))
+            with self.assertLogs(level="ERROR"):
+                self.assertEqual(check(front="missing"), ("?", None))
+                self.assertEqual(check(back="missing"), ("?", None))
+
     def route(self, readings, vote=("12", True, .1), second=False, manual_label=None):
         with patch("pgj.stamp_routing.candidate", return_value=vote), patch(
             "pgj.stamp_routing.components", return_value=(None, [1, 2] if second else [])

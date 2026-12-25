@@ -149,10 +149,13 @@
 
     /* Inbox & Management */
     .nav-badge { display: inline-block; min-width: 18px; padding: 0 5px; font-size: 11px; line-height: 18px; border-radius: 99px; background: var(--red); color: #fff; margin-left: 5px; font-weight: 700; text-align: center; }
-    .inbox-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 12px; }
+    .inbox-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr)); gap: 12px; }
     .inbox-card { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
     .inbox-card img { width: 100%; max-height: 220px; object-fit: contain; background: #fafafa; border: 1px solid #e5e7eb; border-radius: 6px; cursor: zoom-in; }
-    .inbox-form { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-size: 12px; }
+    .inbox-header-preview { display: flex; align-items: center; gap: 10px; padding: 6px; border: 1px solid var(--border); border-radius: 6px; background: #f6f8fa; text-align: left; cursor: zoom-in; }
+    .inbox-header-preview img { width: 48%; max-height: 108px; }
+    .inbox-header-preview span { color: var(--muted); font-size: 12px; line-height: 1.6; }
+    .inbox-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; font-size: 12px; }
     .inbox-form select, .inbox-form input { width: 100%; padding: 5px 6px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
     .mgmt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 16px; }
     @media (max-width: 600px) { .mgmt-grid { grid-template-columns: 1fr; } }
@@ -2424,7 +2427,8 @@
         const wbOpts = (it.status === "unknown_workbook" ? '<option value="" selected>-- 选作业本 --</option>' : '') + wbs.map(wb =>
           `<option value="${esc(wb.id)}" ${wb.id === it.workbook_id ? "selected" : ""}>${esc(wb.name)}${wb.prefix_tag ? "（" + esc(wb.prefix_tag) + "）" : ""}</option>`
         ).join("");
-        const detectedHint = [
+        const assigned = it.status === "graded" && stuList.find(st => st.id === it.student_id);
+        const detectedHint = assigned ? `${classes.find(c => c.id === it.class_id)?.name || ""} 班 · ${assigned.seat_no} 号` : [
           it.detected_class ? `班:${it.detected_class}` : "",
           it.detected_student_no ? `号:${it.detected_student_no}` : "",
           it.detected_prefix ? `册:${it.detected_prefix}` : "",
@@ -2441,6 +2445,11 @@
             </div>
             ${it.status === "blank_candidate" ? `<div class="muted">${esc(it.error_message || "未见明确作答")}。未计入成绩。如有作答，请核对归属后保存并重批。</div>` : ""}
             <img src="${esc(it.photo_url)}" alt="采集照片" loading="lazy" onclick="openPreviewModal('${esc(it.photo_url)}','待处理照片 · ${esc(stLbl)}')" title="点击放大查看（点空白处关闭）" />
+            ${it.left_header_url ? `<button type="button" class="inbox-header-preview"
+                onclick="openPreviewModal(this.querySelector('img').src, '同拍左页 · 学号特写')">
+              <img src="${esc(it.left_header_url)}" loading="lazy" alt="同拍左页学号特写" onerror="this.parentElement.remove()" />
+              <span><strong>同拍左页学号</strong><br>点击放大核对正面印章</span>
+            </button>` : ""}
             ${canResolve ? `<div class="inbox-form">
               <select class="cp-cls" onchange="syncInboxStudents(this)">${clsOpts}</select>
               <select class="cp-stu">${stuOpts}</select>

@@ -6,6 +6,7 @@ import asyncio
 import base64
 import gzip
 import hashlib
+import io
 import json
 import logging
 import threading
@@ -2075,8 +2076,14 @@ def create_app(
             c["id"]: store.list_students_for_class(c["id"], include_inactive=False) for c in classes
         }
         workbooks = store.list_workbooks()
+        left_headers = store.pending_left_headers(
+            [it["id"] for it in data["items"] if it["status"] == "unknown_student" and it["position"] == 2],
+            teacher_id=teacher["id"], is_admin=is_admin,
+        )
         for it in data["items"]:
             it["photo_url"] = f"/api/capture-pages/{it['id']}/photo"
+            if it["id"] in left_headers:
+                it["left_header_url"] = f"/api/capture-pages/{it['id']}/left-header"
         return {
             **data,
             "classes": classes,
@@ -2094,6 +2101,29 @@ def create_app(
         if not p.is_file():
             raise HTTPException(status_code=404, detail="原图文件缺失")
         return Response(p.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.get("/api/capture-pages/{page_id}/left-header")
+    def pending_left_header(page_id: str, request: Request) -> Response:
+        from PIL import Image
+
+        teacher = require_teacher(request)
+        digest = store.pending_left_headers(
+            [page_id], teacher_id=teacher["id"], is_admin=bool(teacher.get("is_admin")),
+        ).get(page_id)
+        if not digest:
+            raise HTTPException(status_code=404, detail="同拍页眉不可用")
+        try:
+            raw = store.photo_path(digest).read_bytes()
+            if hashlib.sha256(raw).hexdigest() != digest:
+                raise ValueError("Photo changed")
+            with Image.open(io.BytesIO(raw)) as im:
+                corner = im.crop((0, 0, round(im.width * .45), round(im.height * .20))).convert("RGB")
+                corner.thumbnail((960, 560))
+                out = io.BytesIO()
+                corner.save(out, format="JPEG", quality=92)
+        except (OSError, ValueError, Image.DecompressionBombError):
+            raise HTTPException(status_code=404, detail="同拍页眉不可用") from None
+        return Response(out.getvalue(), media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
     @app.post("/api/capture-pages/{page_id}/resolve")
     def resolve_capture_page(

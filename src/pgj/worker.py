@@ -633,6 +633,7 @@ class GradingWorker:
             verified = for_device(
                 self.store, device_id, headers, allowed_classes,
                 manual_label=manual_class["name"] if manual_class else None,
+                skipped_positions=pre_skipped_idxs,
             )
             labels = {h["class_label"] for _, _, h in headers if h and h["class_label"]}
             numbers = {h["student_number"] for _, _, h in headers if h and h["student_number"]}
