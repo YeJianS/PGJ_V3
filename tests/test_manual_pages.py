@@ -229,6 +229,38 @@ class ManualPagesTests(unittest.TestCase):
             self.assertNotIn("left_header_url", item)
             self.assertEqual(self.client.get(f"/api/capture-pages/{item['id']}/left-header").status_code, 404)
 
+    def test_receipt_reports_only_one_visible_graded_identity_after_reassignment(self):
+        cp = self._fixed_page_with_stamp("reassigned")
+        self.store.add_student(student_id="s205-08", class_id="c205", seat_no="08", name="学生八")
+        self.store.create_class(class_id="c206", teacher_id="admin1", name="206")
+        self.store.add_student(student_id="s206-08", class_id="c206", seat_no="08", name="学生八")
+        left = dict(page_id="reassigned-p1", event_id="reassigned", position=1, teacher_id="admin1",
+                    class_id="c205", workbook_id=cp["workbook_id"], page=40, detected_student_no="05",
+                    photo_sha256=hashlib.sha256(_make_printed_page_bytes(40, add_handwriting=True)).hexdigest())
+
+        def receipt(*classes):
+            return self.store.get_capture_event("reassigned", class_id="c205", allowed_class_ids=set(classes))
+
+        self.store.upsert_capture_page(**left, student_id="s205-05", status="archived_marked")
+        self.store.reassign_submission_student(cp["submission_id"], new_student_id="s205-08")
+        self.assertEqual(receipt("c205")["number"], "08")
+        self.store.upsert_capture_page(**left, student_id="s205-05", status="discarded")
+        self.assertEqual(receipt("c205")["number"], "08")
+        self.store.upsert_capture_page(**left, student_id="s205-05", status="graded")
+        self.assertIsNone(receipt("c205")["number"])
+        left["class_id"] = "c206"
+        self.store.upsert_capture_page(**left, student_id="s206-08", status="graded")
+        self.assertIsNone(receipt("c205", "c206")["number"])
+        self.assertEqual(receipt("c205")["number"], "08")
+        self.assertEqual(len(receipt("c205")["pages"]), 1)
+        self.assertIsNone(receipt()["number"])
+
+    def test_fixed_stamp_cannot_choose_between_duplicate_active_numbers(self):
+        self.store.add_student(student_id="duplicate", class_id="c205", seat_no="005", name="重复号")
+        cp = self._fixed_page_with_stamp("duplicate-seat")
+        self.assertEqual((cp["status"], cp["student_id"]), ("unknown_student", None))
+        self.assertEqual(self.vlm.calls, 1)
+
     def test_fixed_left_page_still_checks_skipped_right_for_second_stamp(self):
         cp = self._fixed_page_with_stamp("fixed-left", target=1, number="05")
         self.assertEqual((cp["status"], cp["student_id"]), ("graded", "s205-05"))

@@ -67,6 +67,20 @@ class StampTests(unittest.TestCase):
             self.assertEqual(resolve([faint, paper], [(None, None)] * 2, templates, {"102"},
                                      manual_label="102", fixed_side=True), ("102", None))
 
+    def test_class_number_in_the_seat_slot_does_not_corroborate_a_weak_stamp(self):
+        paper, clean, _, templates = self._stamp_images()
+        clean[29:50, 94:118] = 90  # Separate handwritten class beside the stamp.
+
+        def identify(front):
+            return resolve([front, paper], [(None, "102"), (None, "10")], templates, {"102"},
+                           manual_label="102", fixed_side=True)
+
+        self.assertEqual(identify(clean), ("102", "01"))
+        self.assertEqual(identify(clean[:, 41:]), ("102", None))
+        faint = clean.copy()
+        faint[faint[:, :, 0] < 80] = (210, 215, 225)
+        self.assertEqual(identify(faint), ("102", None))
+
     def test_only_skipped_header_can_be_omitted_both_photos_are_required(self):
         paper, clean, _, templates = self._stamp_images()
         with tempfile.TemporaryDirectory() as tmp:

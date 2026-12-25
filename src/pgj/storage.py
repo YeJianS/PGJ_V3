@@ -919,7 +919,7 @@ class PGJStore:
             # original detection. Report the actual graded seat to the device.
             pages = conn.execute(
                 "SELECT p.position, p.page, p.class_id, p.status, p.submission_id, "
-                "CASE WHEN p.status='graded' THEN s.seat_no ELSE p.detected_student_no END AS receipt_no "
+                "p.student_id, p.detected_student_no, s.seat_no "
                 "FROM capture_pages p LEFT JOIN students s ON s.id=p.student_id AND s.class_id=p.class_id "
                 "WHERE p.event_id = ? ORDER BY p.position", (event_id,),
             ).fetchall()
@@ -951,10 +951,17 @@ class PGJStore:
             except FileNotFoundError:
                 continue
         visible = [p for p in pages if allowed_class_ids is None or p["class_id"] in allowed_class_ids]
+        # An archived sibling can retain the old number. Never report it over
+        # an assignment, or pick a single student when a spread has two.
+        graded = {(p["class_id"], p["student_id"]): p["seat_no"] for p in visible if p["status"] == "graded"}
+        if graded:
+            number = next(iter(graded.values())) if len(graded) == 1 else None
+        else:
+            number = next((p["detected_student_no"] for p in visible if p["detected_student_no"]), None)
         return {
             "id": event_id, "event_id": event_id, "seq": row["seq"],
             "status": _resolved_receipt(row, pages), "state": state,
-            "number": next((p["receipt_no"] for p in visible if p["receipt_no"]), None),
+            "number": number,
             "pages": [
                 {"position": max(0, p["position"] - 1), "page": p["page"], "state": p["status"],
                  "submission_id": p["submission_id"]}
@@ -1299,11 +1306,8 @@ class PGJStore:
                 "SELECT id, seat_no FROM students WHERE class_id = ? AND active = 1",
                 (class_id,),
             ).fetchall()
-        for r in rows:
-            s = str(r["seat_no"]).strip()
-            if s == seat_no.strip() or (s.lstrip("0") or "0") == norm:
-                return str(r["id"])
-        return None
+        matches = [str(r["id"]) for r in rows if (str(r["seat_no"]).strip().lstrip("0") or "0") == norm]
+        return matches[0] if len(matches) == 1 else None
 
     def get_students_map(self, teacher_id: str, *, is_admin: bool = False) -> dict[str, dict[str, str]]:
         """Map student_id -> {number, name, label} for classes owned by teacher (or all classes for admin)."""

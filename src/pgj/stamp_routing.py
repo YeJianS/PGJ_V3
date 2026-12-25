@@ -132,7 +132,7 @@ def resolve(bands, readings, templates, classes, *, manual_label=None, fixed_sid
     left = readings[0][1]
     # Without a corroborating front reading, require the full stamp and
     # at least one match above the two bleed-through contrasts.
-    stamp_only = fixed_side and left in (None, "?")
+    stamp_only = fixed_side and not re.fullmatch(r"[0-9]{1,2}", left or "")
     votes = [v for threshold in (16, 23, 32, 44)
              if (v := candidate(bands[0], templates, threshold, require_complete=stamp_only))]
     normal_match = bool(votes)
