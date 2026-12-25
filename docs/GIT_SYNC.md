@@ -1,34 +1,31 @@
-# Gitee 与 GitHub 双向同步
+# Gitee 与 GitHub 双向镜像
 
-[Gitee](https://gitee.com/ye-jiansheng-cy/pgj_v3) 和 [GitHub](https://github.com/YeJianS/PGJ_V3) 都是公开仓库。两端只同步 `main` 的 Git 提交和文件。其他分支、标签、Issue、PR、发行附件和本地未提交文件均不在范围内。同步不会部署应用，也不会修改工作目录。
+[Gitee](https://gitee.com/ye-jiansheng-cy/pgj_v3) 和 [GitHub](https://github.com/YeJianS/PGJ_V3) 均公开。镜像由 Gitee 在云端执行，可从不同电脑或网页提交。本机默认远端仍为 Gitee。启用与验证状态见 [PLAN 第 9 节](PLAN.md#9-当前状态)。
+
+## 配置
+
+在 [Gitee 仓库镜像管理](https://gitee.com/ye-jiansheng-cy/pgj_v3/mirrors) 绑定 GitHub 账号，核对两端的分支、标签和提交一致后，给同一个仓库 `YeJianS/PGJ_V3` 分别添加两条镜像。
+
+| 方向 | 触发方式 | 配置 |
+| --- | --- | --- |
+| Push | 推送到 Gitee 后，Gitee 向 GitHub 推送 | 镜像方向选 Push |
+| Pull | 推送到 GitHub 后，GitHub 通过 Webhook 通知 Gitee 拉取 | 镜像方向选 Pull，勾选「自动从 GitHub 同步仓库」 |
+
+按 [Gitee 官方说明](https://help.gitee.com/repository/settings/sync-between-gitee-github) 为镜像单独申请 GitHub 个人访问令牌并设置有效期。Push 和 Pull 需要 `repo`，自动创建 Webhook 还需要 `admin:repo_hook`。仅在 Gitee 镜像表单中填写。不要提交令牌或含凭据的 Webhook 地址。令牌到期前更新两条配置。
 
 ## 日常使用
 
-- 在 GitHub 更新 `main` 会触发 [Sync main with Gitee](https://github.com/YeJianS/PGJ_V3/actions/workflows/sync-main.yml)。
-- 在 Gitee 更新 `main` 后，由同一工作流每 5 分钟检查一次。GitHub 可能排队或跳过某一轮。要立即检查，可在上述页面点 **Run workflow**，选择 `main`。
-- 切换平台前，确认两边 `main` 的最新提交号相同。先在同一端完成一轮修改，可降低分叉概率。
-
-本工作区的 `origin` 指向 Gitee，`github` 指向 GitHub。重新克隆时以实际远端为准。开始工作前，先比较两个远端的提交号。
+**每次只向一端推送。** 镜像可能覆盖目标端的分支、标签和提交记录，无法保证在分叉时停止。Gitee 文档给出的单条镜像最短触发间隔为 5 分钟，建议跨平台提交相隔超过 30 分钟。切换平台或电脑前，先核对最新提交已经同步。
 
 ```powershell
-git ls-remote origin refs/heads/main
-git ls-remote github refs/heads/main
+git ls-remote https://gitee.com/ye-jiansheng-cy/pgj_v3.git refs/heads/main
+git ls-remote https://github.com/YeJianS/PGJ_V3.git refs/heads/main
 ```
 
-两行提交号相同后，在干净的本地 `main` 上执行 `git pull --ff-only origin main`。提交后按项目规则确认推送授权，只向一端推送即可。请勿再叠加 Gitee 强制镜像或 Git 多地址推送。
+两行提交号相同后，在干净的本地 `main` 上执行 `git pull --ff-only`。按项目规定取得同意后，正常 `git push` 即可。无需更改默认远端或添加多个推送地址。镜像会同步远端其他分支和标签，推送前请检查提交历史中没有私有数据和密钥。Git LFS 对象不在镜像范围内。
 
-## 同步停止时
+## 未同步时
 
-1. **两边各有新提交**。工作流会报错并保留两条历史。先运行下面的命令核对两端差异。在本地合并两个分支并解决冲突，使合并提交包含双方历史。验证并获准后只向一端正常推送，等待工作流快进另一端。不要强推。
-
-   ```powershell
-   git fetch --no-tags origin main
-   git fetch --no-tags github main
-   git log --oneline --left-right origin/main...github/main
-   ```
-
-2. **工作流或私有路径变动**。只从 GitHub 更新 `.github/workflows/`。从 Gitee 引入工作流变动会停止。一旦新增历史含 `data/`、`runs/`、`.env`、本地配置或数据库等受保护路径，工作流也会停止。即使随后删除文件，原提交仍可能公开。请及时处置源仓库中的泄露并撤销受影响的凭据。路径检查不能识别所有敏感内容，推送前仍要审查暂存区。
-3. **权限或读取失败**。两端均须公开且已有 `main`。向 Gitee 写入使用 [GitHub 仓库 Actions Secret](https://github.com/YeJianS/PGJ_V3/settings/secrets/actions) `GITEE_TOKEN`，只授予所需的 Git 读写权限。令牌到期时替换同名 Secret，再手动运行一次。向 GitHub 写入使用任务临时令牌。
-4. **定时检查停用**。公开仓库连续 60 天没有仓库活动时，GitHub 会自动停用定时工作流。到 Actions 中重新启用并手动运行一次。详见 [GitHub 调度说明](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。
-
-如需暂停，在该工作流页面右上角菜单选择 **Disable workflow**。恢复前先核对两端提交号。
+1. 暂停向两端提交，先看 Gitee 镜像管理页中对应方向的状态及报错。若 GitHub 的更新没有到达 Gitee，确认 Pull 已勾选自动同步，并检查 [GitHub Webhooks](https://github.com/YeJianS/PGJ_V3/settings/hooks) 中最近的 Push 投递结果。
+2. 若两个远端均有新提交，先分别保留两端历史。不要直接点「更新」或强推。在本地比较、合并并验证，确认合并结果包含两端提交后再按项目规则推送。
+3. 若只有一端领先，先排除凭据过期、权限不足和网络错误。确认源端包含目标端的全部分支、标签和提交后，才可在正确方向手动更新。连续失败 5 次会停止镜像，按管理页提示恢复。
