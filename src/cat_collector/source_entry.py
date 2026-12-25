@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 
 COOKIE = 'cat_source_teacher'
 SOURCE_PATHS = frozenset((
+    '/api/maintenance/source/workbooks',
     '/api/maintenance/source/start', '/api/maintenance/source/finish', '/api/maintenance/source/retry',
     '/api/maintenance/student-mode', '/api/maintenance/preview/reconnect',
     '/api/maintenance/automatic/start', '/api/maintenance/automatic/stop',
@@ -73,13 +74,7 @@ class SourceEntry:
             raise HTTPException(409, '无法确认远程录页请求，未开始录页；请检查数据端连接') from None
         if busy:
             raise HTTPException(409, '正在拍摄或已在教师模式，请稍后重试或在触屏上继续')
-        try:
-            automatic.request_source('start')
-        except Exception:
-            with automatic.lock: automatic.teacher_mode = False
-            try: source.source_entry_receipt(identifier, 'failed')
-            except Exception: pass
-            raise HTTPException(409, '切换录页失败，请在数据端重试') from None
+        # Enter teacher preview only. The teacher must select a workbook before capture.
         now = time.monotonic()
         token = secrets.token_urlsafe(32)
         with self.lock:

@@ -32,6 +32,11 @@ class PageProcessingMode(BaseModel):
     mode: str = Field(pattern=r'^(auto|flat|curved)$')
 
 
+class SourceStart(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    workbook_id: str = Field(min_length=1)
+
+
 class RecoverPhoto(BaseModel):
     model_config = ConfigDict(extra='forbid')
     original_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
@@ -527,9 +532,34 @@ def create_app(root='data/collector', source=None, background_sync=True, capture
         automatic.stop()
         return automatic.snapshot()
 
+    @app.get('/api/maintenance/source/workbooks')
+    def source_workbooks():
+        # Roster sync holds source_lock across multiple network calls. Snapshot the
+        # client and reject a connection switch instead of queuing a late start.
+        current = source
+        if not isinstance(current, CaptureSource):
+            raise HTTPException(503, '请先连接采集设备与数据端')
+        try:
+            books = current.source_workbooks()
+            options = [{'id': b['id'], 'name': b['name']} for b in books if b['id'] and b['name']]
+        except Exception:
+            raise HTTPException(503, '无法获取作业本，请检查数据端连接后刷新列表') from None
+        if current is not source:
+            raise HTTPException(409, '数据端连接已切换，请刷新列表后重新选择')
+        return {'workbooks': options}
+
     @app.post('/api/maintenance/source/start', status_code=202)
-    def start_source():
-        try:return {'source_operation': automatic.request_source('start')}
+    def start_source(body: SourceStart):
+        started = time.monotonic()
+        books = source_workbooks()['workbooks']
+        if time.monotonic() - started > 8:
+            raise HTTPException(503, '获取作业本超时，未开始录页，请重试')
+        selected = next((book for book in books if book['id'] == body.workbook_id), None)
+        if not selected:
+            raise HTTPException(409, '所选作业本未授权，请刷新列表后重新选择')
+        try:
+            op = automatic.request_source('start', workbook_id=selected['id'], workbook_name=selected['name'])
+            return {'source_operation': op}
         except ValueError as exc:raise HTTPException(409, str(exc))
 
     @app.post('/api/maintenance/source/finish', status_code=202)

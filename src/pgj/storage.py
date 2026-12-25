@@ -306,6 +306,7 @@ class PGJStore:
                     device_id TEXT NOT NULL,
                     teacher_id TEXT NOT NULL,
                     class_id TEXT NOT NULL,
+                    workbook_id TEXT,
                     state TEXT NOT NULL DEFAULT 'open',
                     created_at TEXT NOT NULL,
                     closed_at TEXT
@@ -346,6 +347,7 @@ class PGJStore:
             ("capture_events", "device_token_hash", "TEXT"),
             ("capture_events", "manual_class_id", "TEXT"),
             ("capture_events", "manual_pages_json", "TEXT"),
+            ("source_batches", "workbook_id", "TEXT"),
             ("device_tokens", "last_seen_at", "TEXT"),
             ("device_tokens", "upload_count", "INTEGER NOT NULL DEFAULT 0"),
         ]
@@ -967,23 +969,29 @@ class PGJStore:
         device_id: str,
         teacher_id: str,
         class_id: str,
+        workbook_id: str | None,
     ) -> dict[str, Any]:
         now = beijing_now_iso()
         with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT device_id FROM source_batches WHERE batch_id = ?",
+                "SELECT device_id, teacher_id, workbook_id FROM source_batches WHERE batch_id = ?",
                 (batch_id,),
             ).fetchone()
             if row:
-                if row["device_id"] != device_id:
+                if row["device_id"] != device_id or row["teacher_id"] != teacher_id:
                     raise ValueError("原稿批次属于其他采集设备")
-                return {"accepted": True, "id": batch_id}
+                if row["workbook_id"] != workbook_id:
+                    raise ValueError("原稿批次不能换册，请结束本批后重新选册")
+                return {"accepted": True, "id": batch_id, "workbook_id": workbook_id}
+            if not workbook_id:
+                raise ValueError("采集底页前请先选择作业本")
             conn.execute(
-                "INSERT INTO source_batches(batch_id, device_id, teacher_id, class_id, state, created_at) "
-                "VALUES (?, ?, ?, ?, 'open', ?)",
-                (batch_id, device_id, teacher_id, class_id, now),
+                "INSERT INTO source_batches(batch_id, device_id, teacher_id, class_id, workbook_id, state, created_at) "
+                "VALUES (?, ?, ?, ?, ?, 'open', ?)",
+                (batch_id, device_id, teacher_id, class_id, workbook_id, now),
             )
-        return {"accepted": True, "id": batch_id}
+        return {"accepted": True, "id": batch_id, "workbook_id": workbook_id}
 
     def record_source_spread(
         self,
@@ -992,22 +1000,25 @@ class PGJStore:
         position: int,
         captured_at: str,
         device_id: str,
+        teacher_id: str,
+        allowed_workbook_ids: set[str],
         original_bytes: bytes,
         page_bytes_list: list[bytes],
     ) -> dict[str, Any]:
-        if original_bytes:
-            self.store_photo_bytes(original_bytes)
-        stored_pages = [self.store_photo_bytes(b) for b in page_bytes_list if b]
-        page_shas = [sha for sha, _ in stored_pages]
         now = beijing_now_iso()
         captured_at_bj = to_beijing_iso(captured_at)
+        page_shas = [sha256_bytes(b) for b in page_bytes_list]
         with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             batch = conn.execute(
-                "SELECT device_id FROM source_batches WHERE batch_id = ?",
+                "SELECT device_id, teacher_id, workbook_id, state FROM source_batches WHERE batch_id = ?",
                 (batch_id,),
             ).fetchone()
-            if not batch or batch["device_id"] != device_id:
+            if not batch or batch["device_id"] != device_id or batch["teacher_id"] != teacher_id:
                 raise KeyError(batch_id)
+            workbook_id = batch["workbook_id"]
+            if workbook_id and workbook_id not in allowed_workbook_ids:
+                raise PermissionError("所选作业本已不在设备授权范围内")
             existing = conn.execute(
                 "SELECT page_shas_json FROM source_spreads WHERE batch_id = ? AND position = ?",
                 (batch_id, int(position)),
@@ -1023,6 +1034,14 @@ class PGJStore:
                     "duplicate": True,
                     "pages": [],
                 }
+            # Only acknowledge already saved spreads of pre-selection batches.
+            if not workbook_id:
+                raise ValueError("旧原稿批次未选册，请结束本批后重新选册")
+            if batch["state"] != "open":
+                raise ValueError("原稿批次已结束")
+            if original_bytes:
+                self.store_photo_bytes(original_bytes)
+            stored_pages = [self.store_photo_bytes(b) for b in page_bytes_list]
             conn.execute(
                 "INSERT INTO source_spreads(batch_id, position, captured_at, page_shas_json, created_at) "
                 "VALUES (?, ?, ?, ?, ?)",
@@ -1033,17 +1052,18 @@ class PGJStore:
             "id": batch_id,
             "position": int(position),
             "duplicate": False,
+            "workbook_id": workbook_id,
             "pages": [(sha, str(path)) for sha, path in stored_pages],
         }
 
-    def finish_source_batch(self, *, batch_id: str, device_id: str) -> dict[str, Any]:
+    def finish_source_batch(self, *, batch_id: str, device_id: str, teacher_id: str) -> dict[str, Any]:
         now = beijing_now_iso()
         with self._conn() as conn:
             batch = conn.execute(
-                "SELECT device_id, state FROM source_batches WHERE batch_id = ?",
+                "SELECT device_id, teacher_id, state FROM source_batches WHERE batch_id = ?",
                 (batch_id,),
             ).fetchone()
-            if not batch or batch["device_id"] != device_id:
+            if not batch or batch["device_id"] != device_id or batch["teacher_id"] != teacher_id:
                 raise KeyError(batch_id)
             if batch["state"] != "closed":
                 conn.execute(

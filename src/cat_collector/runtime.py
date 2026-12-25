@@ -15,6 +15,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from urllib.error import HTTPError
 
 from cat_poc.capture import CaptureBundle, CaptureSpool
 from .identity import IDENTITY_VERSION, resolve_identity, validate_marks, roster_digest
@@ -76,6 +77,9 @@ CREATE TABLE IF NOT EXISTS paper_recovery_actions(
  capture_id TEXT PRIMARY KEY REFERENCES paper_captures(id),document TEXT NOT NULL,created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS source_batches(
  id TEXT PRIMARY KEY, state TEXT NOT NULL, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS source_batch_books(
+ batch_id TEXT PRIMARY KEY REFERENCES source_batches(id),
+ workbook_id TEXT, workbook_name TEXT, retry_after REAL NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS source_spreads(
  batch_id TEXT NOT NULL, position INTEGER NOT NULL, document TEXT NOT NULL,
  upload_state TEXT NOT NULL, created REAL NOT NULL,
@@ -85,8 +89,11 @@ CREATE TABLE IF NOT EXISTS source_spreads(
             if recover_inflight:
                 db.execute("UPDATE captures SET state='interrupted',error='Restarted' WHERE state='capturing'")
                 db.execute("UPDATE paper_intents SET state='interrupted' WHERE state='capturing'")
-            open_batch = db.execute("SELECT id FROM source_batches WHERE state='open' ORDER BY created DESC LIMIT 1").fetchone()
+            open_batch = db.execute("""SELECT id,workbook_id,workbook_name FROM source_batches
+                LEFT JOIN source_batch_books ON batch_id=id WHERE state='open' ORDER BY created DESC LIMIT 1""").fetchone()
         self.source_id = open_batch[0] if open_batch else None
+        self.source_workbook_id = open_batch['workbook_id'] if open_batch else None
+        self.source_workbook_name = open_batch['workbook_name'] if open_batch else None
         self.storage_status = dict(retention_hours=24,freed_bytes=0,message='上传确认后保留24小时')
         from .retention import initialize
         initialize(self)
@@ -303,11 +310,16 @@ CREATE TABLE IF NOT EXISTS source_spreads(
             return db.execute('SELECT count(*) FROM source_spreads WHERE batch_id=?', (self.source_id,)).fetchone()[0]
 
     def source_line(self):
-        return f'教师原稿采集中，已拍{self.source_count()}开页。'
+        name = self.source_workbook_name or '旧批次未选册，请先完成本次录页'
+        return f'{name}，已拍{self.source_count()}开页。'
 
-    def begin_source(self):
+    def begin_source(self, workbook_id, workbook_name):
         with self.lock:
+            if not workbook_id or not workbook_id.strip() or not workbook_name:
+                raise ValueError('请先选择作业本')
             if self.source_id:
+                if workbook_id != self.source_workbook_id:
+                    raise ValueError('更换作业本前请先完成本次录页')
                 self.view = 'capture'
                 self.prompt = self.source_line()
                 return self.source_id
@@ -319,8 +331,12 @@ CREATE TABLE IF NOT EXISTS source_spreads(
                 raise ValueError('本地空间不足')
             identifier = uuid.uuid4().hex
             with self.db() as db:
-                db.execute("INSERT INTO source_batches VALUES(?,?,?)", (identifier, 'open', time.time()))
+                db.execute("INSERT INTO source_batches(id,state,created) VALUES(?,?,?)", (identifier, 'open', time.time()))
+                db.execute("INSERT INTO source_batch_books(batch_id,workbook_id,workbook_name) VALUES(?,?,?)",
+                           (identifier, workbook_id, workbook_name))
             self.source_id = identifier
+            self.source_workbook_id = workbook_id
+            self.source_workbook_name = workbook_name
             self.view = 'capture'
             self.prompt = self.source_line()
             return identifier
@@ -329,6 +345,8 @@ CREATE TABLE IF NOT EXISTS source_spreads(
         with self.lock:
             if not self.source_id:
                 raise ValueError('当前没有原稿采集')
+            if not self.source_workbook_id:
+                raise ValueError('旧批次未选册，请先完成本次录页')
             if len(bundle.pages) != 2:
                 raise ValueError('一开页需要左右两页')
             batch_id = self.source_id
@@ -351,36 +369,51 @@ CREATE TABLE IF NOT EXISTS source_spreads(
             if not self.source_id:
                 raise ValueError('当前没有原稿采集')
             with self.db() as db:
-                db.execute("UPDATE source_batches SET state='closed' WHERE id=?", (self.source_id,))
+                # Empty batches have never been opened remotely, including pre-upgrade ones.
+                db.execute("""UPDATE source_batches SET state=CASE WHEN EXISTS(
+                            SELECT 1 FROM source_spreads WHERE batch_id=source_batches.id)
+                            THEN 'closed' ELSE 'uploaded' END WHERE id=?""", (self.source_id,))
             self.source_id = None
+            self.source_workbook_id = self.source_workbook_name = None
             self.view = 'results'
             self.prompt = '请放书。'
 
     def upload_source(self, source):
+        # Do not let a rejected batch block later uploads or change its workbook.
         with self.db() as db:
-            row = db.execute('''SELECT s.batch_id,s.position,s.document,b.state FROM source_spreads s
- JOIN source_batches b ON b.id=s.batch_id
- WHERE s.upload_state='pending' ORDER BY s.created LIMIT 1''').fetchone()
-        if row:
+            row = db.execute("""SELECT b.id,b.state,w.workbook_id,s.position,s.document
+                FROM source_batches b LEFT JOIN source_batch_books w ON w.batch_id=b.id
+                LEFT JOIN source_spreads s ON s.batch_id=b.id AND s.upload_state='pending'
+                WHERE (s.position IS NOT NULL OR b.state='closed') AND COALESCE(w.retry_after,0)<=?
+                ORDER BY b.created,s.position LIMIT 1""", (time.time(),)).fetchone()
+        if not row:
+            return False
+        batch_id = row['id']
+        if row['position'] is not None:
             document = json.loads(row['document'])
             verified = self.spool.assets(document)
             assets = [verified[item['sha256']] for item in [document['original'], *document['pages']]]
-            source.open_source_batch(row['batch_id'])
-            source.upload_source_spread(row['batch_id'], row['position'], document['captured_at'], assets)
+        try:
+            source.open_source_batch(batch_id, row['workbook_id'])
+            if row['position'] is None:
+                source.finish_source_batch(batch_id)
+            else:
+                source.upload_source_spread(batch_id, row['position'], document['captured_at'], assets)
+        except HTTPError as exc:
+            if exc.code not in (403, 409):
+                raise
             with self.db() as db:
-                db.execute("UPDATE source_spreads SET upload_state='uploaded' WHERE batch_id=? AND position=?",
-                           (row['batch_id'], row['position']))
-            return True
-        with self.db() as db:
-            closed = db.execute('''SELECT id FROM source_batches WHERE state='closed'
- AND NOT EXISTS(SELECT 1 FROM source_spreads WHERE batch_id=source_batches.id AND upload_state!='uploaded')
- LIMIT 1''').fetchone()
-        if not closed:
+                db.execute("""INSERT INTO source_batch_books(batch_id,retry_after) VALUES(?,?)
+                    ON CONFLICT(batch_id) DO UPDATE SET retry_after=excluded.retry_after""",
+                           (batch_id, time.time() + 300))
             return False
-        source.open_source_batch(closed['id'])
-        source.finish_source_batch(closed['id'])
         with self.db() as db:
-            db.execute("UPDATE source_batches SET state='uploaded' WHERE id=?", (closed['id'],))
+            db.execute("UPDATE source_batch_books SET retry_after=0 WHERE batch_id=?", (batch_id,))
+            if row['position'] is None:
+                db.execute("UPDATE source_batches SET state='uploaded' WHERE id=?", (batch_id,))
+            else:
+                db.execute("UPDATE source_spreads SET upload_state='uploaded' WHERE batch_id=? AND position=?",
+                           (batch_id, row['position']))
         return True
 
     def choose(self):
@@ -864,6 +897,7 @@ CREATE TABLE IF NOT EXISTS source_spreads(
  LEFT JOIN raw_photos r ON r.id=i.id WHERE NOT EXISTS(SELECT 1 FROM paper_captures p WHERE p.id=i.id)
  ORDER BY i.created DESC LIMIT 20''')]
                 query = db.execute('SELECT document,synced FROM queries WHERE id=1').fetchone()
+                blocked_batches = db.execute('SELECT count(*) FROM source_batch_books WHERE retry_after>0').fetchone()[0]
                 paging_counts = dict(db.execute('''SELECT i.state,count(*) FROM raw_photos r
  JOIN paper_intents i ON i.id=r.id WHERE i.state IN ('paging','pending','interrupted','failed')
  AND NOT EXISTS (SELECT 1 FROM paper_captures p WHERE p.id=i.id) GROUP BY i.state'''))
@@ -908,7 +942,9 @@ CREATE TABLE IF NOT EXISTS source_spreads(
                         assignments=default_assignments,
                         results_available=query is not None, results_updated_at=query['synced'] if query else None, captures=rows,
                         paper_captures=paper, prompt=self.prompt,
-                        source=dict(active=bool(self.source_id), count=self.source_count(), message=self.source_line() if self.source_id else ''),
+                        source=dict(active=bool(self.source_id), count=self.source_count(), blocked_batches=blocked_batches,
+                                    workbook_id=self.source_workbook_id, workbook_name=self.source_workbook_name,
+                                    message=self.source_line() if self.source_id else ''),
                         pending_paging=pending_paging, held_photos=sum(paging_counts.values()),
                         pending_upload=self.upload_count(),
                         storage={**self.storage_status,'free_bytes':shutil.disk_usage(self.root).free},

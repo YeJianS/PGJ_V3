@@ -20,7 +20,7 @@ from .blank_routing import (
 )
 from .service import grade_submission
 from .stamp_routing import for_device
-from .storage import PGJStore, workbook_by_prefix
+from .storage import PGJStore
 from .vlm import VLMClient
 
 logger = logging.getLogger(__name__)
@@ -181,30 +181,18 @@ def inspect_page_header(
 
 
 BLANK_SOURCE_INSPECT_SYSTEM = (
-    "你是小学数学作业本空白底页识别助手。请观察这张作业本扫描页，仅输出合法 JSON：\n"
-    "{\n"
-    "  \"page\": 印刷页码整数（如 54、55；封面/目录/无页码填 null）,\n"
-    "  \"workbook_prefix\": 印刷页码前的手写册名（如“经典”，无则填 null，有字但读不清填 \"?\"）,\n"
-    "  \"is_empty_non_question_page\": 布尔值（若整页完全没有印刷练习题，如纯空白纸/封面/封底，填 true；只要印有题目填 false）,\n"
-    "  \"workbook_id\": \"从候选作业本列表中选出最匹配的 id（结合手写前缀、版式、单元标题及题目所属年级知识点判断，如二年级表内乘除/厘米米 vs 三年级线与角/分数/毫米分米千米/多位数乘一位数；无法区分填 null）\"\n"
-    "}"
+    '你是小学数学作业本空白底页识别助手。教师已选好作业本，只需识别印刷页码和有无练习题。'
+    '仅输出合法 JSON，例如 {"page": 54, "is_empty_non_question_page": false}。'
+    'page 是印刷页码正整数，封面、目录、无页码或读不清填 null。'
+    '仅当整页完全没有印刷练习题（如纯空白纸、封面、封底）时，is_empty_non_question_page 填 true。'
 )
 
 
-def inspect_blank_source_page(
-    client: VLMClient,
-    image_path: Path,
-    candidate_workbooks: list[dict[str, Any]],
-    *, default_workbook_id: str | None = None,
-) -> dict[str, Any]:
-    """Identify printed page number and matching workbook_id for a collector blank source page."""
-    wb_desc = "\n".join(
-        f"- id={w['id']} | 名称={w.get('name', '')} | 年级={w.get('grade', '')}年级 | 手写前缀={w.get('prefix_tag') or '无'}"
-        for w in candidate_workbooks
-    )
+def inspect_blank_source_page(client: VLMClient, image_path: Path) -> dict[str, Any]:
+    """Identify the printed page number and blanks. The batch fixes the workbook."""
     resp = client.call_json(
         system_prompt=BLANK_SOURCE_INSPECT_SYSTEM,
-        user_text=f"候选作业本列表：\n{wb_desc or '（无）'}\n\n请识别本空白底页的印刷页码、是否有题目及最匹配的作业本 id。",
+        user_text="请识别本空白底页的印刷页码和有无练习题。",
         image_bytes=image_path.read_bytes(),
         enable_thinking=False,
         temperature=0.0,
@@ -212,35 +200,11 @@ def inspect_blank_source_page(
     )
     p = resp.parsed_json
     raw_page = p.get("page")
-    page: int | None = None
-    if isinstance(raw_page, int) and raw_page > 0:
-        page = raw_page
-    elif isinstance(raw_page, str) and raw_page.strip().isdigit():
-        page = int(raw_page.strip())
-
-    def _clean(val: Any) -> str | None:
-        if val in (None, "", "null", "None"):
-            return None
-        s = str(val).strip()
-        return s or None
-
-    valid_ids = {str(w["id"]) for w in candidate_workbooks}
-    wb_id = _clean(p.get("workbook_id"))
-    if wb_id not in valid_ids:
-        wb_id = None
-    pref = _clean(p.get("workbook_prefix", "?" if default_workbook_id else None))
-    if pref:
-        wb_id = workbook_by_prefix(candidate_workbooks, pref)
-    elif default_workbook_id in valid_ids:
-        wb_id = default_workbook_id
-    elif wb_id is None and len(candidate_workbooks) == 1:
-        wb_id = str(candidate_workbooks[0]["id"])
-
+    if isinstance(raw_page, str) and raw_page.strip().isdecimal():
+        raw_page = int(raw_page.strip())
     return {
-        "page": page,
-        "workbook_prefix": pref,
-        "is_empty_non_question_page": bool(p.get("is_empty_non_question_page", False)),
-        "workbook_id": wb_id,
+        "page": raw_page if type(raw_page) is int and raw_page > 0 else None,
+        "is_empty_non_question_page": p.get("is_empty_non_question_page") is True,
     }
 
 

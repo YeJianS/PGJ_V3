@@ -74,6 +74,8 @@ class ManualCaptureEventBody(CaptureEventBody):
 
 class SourceBatchOpenBody(BaseModel):
     batch_id: str = Field(min_length=1, max_length=128)
+    # Only existing batches from before workbook selection may omit this.
+    workbook_id: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class SourceSpreadBody(BaseModel):
@@ -333,23 +335,8 @@ def create_app(
         drafter_pool.submit(_run_background_draft, workbook_id, int(page), str(blank_sha), saved_path)
         return {"status": "drafting", "workbook_id": workbook_id, "page": int(page)}
 
-    def _process_source_spread_pages(grant: dict[str, Any], pages: list[tuple[str, str]]) -> None:
+    def _process_source_spread_pages(wb_id: str, pages: list[tuple[str, str]]) -> None:
         try:
-            allowed_classes = store.get_device_allowed_classes(
-                grant["device_id"], grant["teacher_id"], grant["class_id"], token_hash=grant["token_hash"],
-            )
-            if not allowed_classes:
-                return
-            defaults = {c["workbook_id"] for c in allowed_classes}
-            default_wb = defaults.pop() if len(defaults) == 1 and any(c["unlabeled_default"] for c in allowed_classes) else None
-            wb_by_id: dict[str, dict[str, Any]] = {}
-            for cls in allowed_classes:
-                for wb in store.get_class_workbooks(cls["id"]):
-                    wb_by_id[str(wb["id"])] = wb
-            if not wb_by_id:
-                for wb in store.list_workbooks():
-                    wb_by_id[str(wb["id"])] = wb
-            candidates = list(wb_by_id.values())
             client = get_vlm()
 
             inspected: list[tuple[str, Path, dict[str, Any]]] = []
@@ -358,23 +345,16 @@ def create_app(
                 if not p.is_file():
                     continue
                 try:
-                    info = inspect_blank_source_page(client, p, candidates, default_workbook_id=default_wb)
+                    info = inspect_blank_source_page(client, p)
                 except Exception:
-                    info = {"page": None, "workbook_id": None, "is_empty_non_question_page": False}
+                    info = {"page": None, "is_empty_non_question_page": False}
                 inspected.append((sha, p, info))
-
-            # Share unambiguous workbook_id across left/right pages of the same physical spread
-            known_wbs = {x[2]["workbook_id"] for x in inspected if x[2].get("workbook_id")}
-            shared_wb = next(iter(known_wbs)) if len(known_wbs) == 1 else None
 
             for sha, p, info in inspected:
                 if info.get("is_empty_non_question_page"):
                     continue
                 pg = info.get("page")
-                wb_id = info.get("workbook_id")
-                if not wb_id and not info.get("workbook_prefix"):
-                    wb_id = shared_wb
-                if not pg or not wb_id:
+                if not pg:
                     unassigned_pg = store.allocate_unassigned_page(pg)
                     _save_blank_placeholder_and_enqueue_draft(
                         UNASSIGNED_WORKBOOK_ID, unassigned_pg, sha, p, auto_draft=False
@@ -389,8 +369,8 @@ def create_app(
                     )
                     continue
                 _save_blank_placeholder_and_enqueue_draft(wb_id, int(pg), sha, p, auto_draft=True)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("Source spread processing failed (%s)", type(exc).__name__)
 
     locator_factory = get_vlm if objective_readers is not None else vlm_client_factory or VLMClient.for_display_locator
     scan_boxes = ScanBoxCache(store.data_dir / "highlights", locator_factory)
@@ -767,12 +747,30 @@ def create_app(
         require_device(request)
         return {"ok": True}
 
+    def _source_workbooks(grant: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        classes = store.get_device_allowed_classes(
+            grant["device_id"], grant["teacher_id"], grant["class_id"], token_hash=grant["token_hash"],
+        )
+        return {
+            wb["id"]: {key: wb[key] for key in ("id", "name", "grade")}
+            for cls in classes for wb in store.get_class_workbooks(cls["id"])
+            if wb["id"] != UNASSIGNED_WORKBOOK_ID
+        }
+
+    @app.get("/api/capture-device/source-workbooks")
+    def device_source_workbooks(request: Request) -> dict[str, Any]:
+        books = _source_workbooks(require_device(request))
+        return {"workbooks": sorted(books.values(), key=lambda w: (w["grade"], w["name"], w["id"]))}
+
     @app.post("/api/capture-device/source-batches")
     def device_open_source_batch(body: SourceBatchOpenBody, request: Request) -> dict[str, Any]:
         grant = require_device(request)
+        if body.workbook_id is not None and body.workbook_id not in _source_workbooks(grant):
+            raise HTTPException(status_code=403, detail="所选作业本不在设备授权范围内")
         try:
             return store.open_source_batch(
                 batch_id=body.batch_id,
+                workbook_id=body.workbook_id,
                 device_id=grant["device_id"],
                 teacher_id=grant["teacher_id"],
                 class_id=grant["class_id"],
@@ -792,7 +790,7 @@ def create_app(
             page_bytes = [base64.b64decode(p, validate=True) for p in body.pages]
         except Exception as exc:
             raise HTTPException(status_code=422, detail="原稿照片 Base64 编码无效") from exc
-        if not page_bytes:
+        if not page_bytes or not all(page_bytes):
             raise HTTPException(status_code=422, detail="至少需要一页原稿图像")
         try:
             res = store.record_source_spread(
@@ -800,11 +798,15 @@ def create_app(
                 position=body.position,
                 captured_at=body.captured_at,
                 device_id=grant["device_id"],
+                teacher_id=grant["teacher_id"],
+                allowed_workbook_ids=set(_source_workbooks(grant)),
                 original_bytes=orig_bytes,
                 page_bytes_list=page_bytes,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="原稿批次不存在") from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -813,18 +815,20 @@ def create_app(
             if enable_worker:
                 threading.Thread(
                     target=_process_source_spread_pages,
-                    args=(grant, res["pages"]),
+                    args=(res["workbook_id"], res["pages"]),
                     daemon=True,
                 ).start()
             else:
-                _process_source_spread_pages(grant, res["pages"])
+                _process_source_spread_pages(res["workbook_id"], res["pages"])
         return {"accepted": True, "id": batch_id, "position": body.position}
 
     @app.post("/api/capture-device/source-batches/{batch_id}/finish")
     def device_finish_source_batch(batch_id: str, request: Request) -> dict[str, Any]:
         grant = require_device(request)
         try:
-            return store.finish_source_batch(batch_id=batch_id, device_id=grant["device_id"])
+            return store.finish_source_batch(
+                batch_id=batch_id, device_id=grant["device_id"], teacher_id=grant["teacher_id"],
+            )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="原稿批次不存在") from exc
 

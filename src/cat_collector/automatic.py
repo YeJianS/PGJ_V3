@@ -119,21 +119,27 @@ class AutomaticCapture:
             self.update('waiting_stability','已允许重试当前页，请放稳等待自动拍摄',source_result='等待重试当前页')
         return self.snapshot()
 
-    def request_source(self, action):
+    def request_source(self, action, *, workbook_id=None, workbook_name=None):
         """Wait for device shutdown off the HTTP thread; never close a live batch."""
         with self.source_control_lock:
+            if action == 'start':
+                if not workbook_id or not workbook_name:
+                    raise ValueError('请先选择作业本')
+                if self.runtime.source_id and self.runtime.source_workbook_id != workbook_id:
+                    raise ValueError('更换作业本前请先完成本次录页')
             if action=='preview' and self.runtime.source_id:
                 raise ValueError('正在录作业页，请先完成本次录页再重新连接预览')
             if self.source_operation['state']=='pending':
-                if self.source_operation['action']!=action:raise ValueError('正在切换原稿采集，请等待当前操作结束')
+                if self.source_operation['action']!=action or self.source_operation.get('workbook_id') != workbook_id:
+                    raise ValueError('正在切换原稿采集，请等待当前操作结束')
                 return dict(self.source_operation)
-            self.source_operation=dict(state='pending',action=action,
+            self.source_operation=dict(state='pending',action=action,workbook_id=workbook_id,
                 message='正在结束当前拍摄并切换到原稿采集…' if action=='start' else '正在保存当前原稿，保存结束后完成采集…')
             response=dict(self.source_operation)
-            threading.Thread(target=self._source_transition,args=(action,),daemon=True,name='source-transition').start()
+            threading.Thread(target=self._source_transition,args=(action,workbook_id,workbook_name),daemon=True,name='source-transition').start()
             return response
 
-    def _source_transition(self, action):
+    def _source_transition(self, action, workbook_id, workbook_name):
         try:
             if action=='finish' and not self.runtime.source_id:raise ValueError('当前没有原稿采集')
             running=self.thread
@@ -144,7 +150,7 @@ class AutomaticCapture:
                 running.join(self.source_wait_seconds)
                 if running.is_alive():
                     raise ValueError('设备处理尚未结束，原稿批次已保留；请等待处理结束后重试，不会提前关闭或丢弃图片')
-            if action=='start':self.start(source=True)
+            if action=='start':self.start(source=True, workbook_id=workbook_id, workbook_name=workbook_name)
             elif action=='preview':
                 self.teacher_mode=True
                 self.start()
@@ -168,7 +174,7 @@ class AutomaticCapture:
             result=dict(state='error',action=action,message='原稿切换失败，已有图片保留，请重试')
         with self.source_control_lock:self.source_operation=result
 
-    def start(self, source=False):
+    def start(self, source=False, *, workbook_id=None, workbook_name=None):
         if self.device_factory is CzurSession and self.shared:
             from .dependencies import check_capture_dependencies
             check_capture_dependencies()
@@ -177,7 +183,7 @@ class AutomaticCapture:
             with self.runtime.lock:
                 if self.runtime.inflight:raise ValueError('请等待当前拍摄结束')
                 if source:
-                    self.runtime.begin_source()
+                    self.runtime.begin_source(workbook_id, workbook_name)
                 else:
                     if self.runtime.source_id:raise ValueError('请先完成原稿采集')
                     roster,_=self.runtime.cached_roster()

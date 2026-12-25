@@ -65,8 +65,17 @@ class CaptureSource:
             path += '?class_id=' + quote(str(class_id), safe='')
         return self.request(path)
 
-    def open_source_batch(self, batch_id):
-        return self.request('/api/capture-device/source-batches', dict(batch_id=batch_id))
+    def source_workbooks(self):
+        return self.request('/api/capture-device/source-workbooks', timeout=6)['workbooks']
+
+    def open_source_batch(self, batch_id, workbook_id):
+        body = dict(batch_id=batch_id)
+        if workbook_id:
+            body['workbook_id'] = workbook_id
+        receipt = self.request('/api/capture-device/source-batches', body)
+        if workbook_id and receipt.get('workbook_id') != workbook_id:
+            raise ValueError('数据端未确认所选作业本，底页已保留在本机')
+        return receipt
 
     def upload_source_spread(self, batch_id, position, captured_at, assets):
         return self.request('/api/capture-device/source-batches/'+batch_id+'/spreads', dict(

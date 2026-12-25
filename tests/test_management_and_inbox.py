@@ -355,14 +355,67 @@ class ManagementAndInboxTests(unittest.TestCase):
         page = self.store.get_capture_page("prefix-p1", teacher_id="admin1")
         self.assertEqual((page["status"], page["class_id"], page["workbook_id"]), ("unknown_workbook", "c205", None))
 
-    def test_blank_source_follows_explicit_prefix_and_common_default(self) -> None:
+    def test_blank_source_inspection_cannot_choose_workbook(self) -> None:
         _, photo = self.store.store_photo_bytes(_jpeg_bytes())
-        candidates = [{"id":"g2", "prefix_tag":""}, {"id":"g3", "prefix_tag":"经典"}]
-        for pref, expected in ((None, "g2"), ("经 典", "g3"), ("经", None), ("?", None)):
-            with self.subTest(prefix=pref):
-                self.vlm._responses = [{"page":54, "workbook_id":"g3", "workbook_prefix":pref}]
-                info = inspect_blank_source_page(self.vlm, photo, candidates, default_workbook_id="g2")
-                self.assertEqual(info["workbook_id"], expected)
+        for page, expected in ((" 57 ", 57), (0, None), ("?", None), (True, None)):
+            with self.subTest(page=page):
+                self.vlm._responses = [{"page": page, "workbook_id": "g3", "workbook_prefix": "经典"}]
+                info = inspect_blank_source_page(self.vlm, photo)
+                self.assertEqual(info, {"page": expected, "is_empty_non_question_page": False})
+
+    def test_source_batch_requires_authorized_immutable_workbook_and_rechecks_upload(self):
+        wb = "WB-G2A-2025"
+        for wid in ("g3", "unbound"):
+            self.store.upsert_workbook(workbook_id=wid, name=wid, grade=3,
+                                       curriculum_file="curriculum-g3.json", prefix_tag=wid)
+        self.store.set_class_workbooks("c206", [wb, "g3"])
+        token = self.store.issue_device_token(device_id="shared", teacher_id="admin1", class_id="c205",
+                                              allowed_class_ids=["c206"])
+        headers = {"Authorization": f"Bearer {token}"}
+        books = "/api/capture-device/source-workbooks"
+        url = "/api/capture-device/source-batches"
+        self.assertEqual(self.client.get(books).status_code, 401)
+        data = self.client.get(books, headers=headers).json()["workbooks"]
+        self.assertEqual([d["id"] for d in data], [wb, "g3"])
+        self.assertTrue(all(set(d) == {"id", "grade", "name"} for d in data))
+
+        def open_batch(**extra):
+            return self.client.post(url, headers=headers, json={"batch_id": "batch", **extra})
+
+        self.assertEqual(open_batch().status_code, 409)
+        self.assertEqual(open_batch(workbook_id="unbound").status_code, 403)
+        self.assertEqual(open_batch(workbook_id="g3").json()["workbook_id"], "g3")
+        self.assertEqual(open_batch(workbook_id="g3").json()["workbook_id"], "g3")
+        self.assertEqual(open_batch(workbook_id=wb).status_code, 409)
+        self.assertEqual(open_batch().status_code, 409)
+        self.store.update_device_classes("shared", teacher_id="admin1", class_id="c205", allowed_class_ids=[])
+        self.assertEqual(open_batch(workbook_id="g3").status_code, 403)
+        body = {"position": 1, "captured_at": "2026-12-25T08:00:00+08:00",
+                "pages": [base64.b64encode(_jpeg_bytes()).decode()]}
+        self.assertEqual(self.client.post(url + "/batch/spreads", headers=headers, json=body).status_code, 403)
+        with self.store._conn() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM source_spreads").fetchone()[0], 0)
+
+    def test_existing_source_batch_migration_only_allows_replay_and_finish(self):
+        from pgj.storage import PGJStore
+        token = self.store.issue_device_token(device_id="shared", teacher_id="admin1", class_id="c205")
+        headers = {"Authorization": f"Bearer {token}"}
+        url = "/api/capture-device/source-batches"
+        sha, _ = self.store.store_photo_bytes(_jpeg_bytes())
+        with self.store._conn() as conn:
+            conn.execute("ALTER TABLE source_batches DROP COLUMN workbook_id")
+            conn.execute("INSERT INTO source_batches VALUES ('legacy','shared','admin1','c205','open','now',NULL)")
+            conn.execute("INSERT INTO source_spreads VALUES ('legacy',1,'now',?,'now')", (json.dumps([sha]),))
+        PGJStore(self.store.data_dir)
+        response = self.client.post(url, headers=headers, json={"batch_id": "legacy"})
+        self.assertIsNone(response.json()["workbook_id"])
+        body = {"position": 1, "captured_at": "2026-12-25T08:00:00+08:00",
+                "pages": [base64.b64encode(_jpeg_bytes()).decode()]}
+        self.assertEqual(self.client.post(url + "/legacy/spreads", headers=headers, json=body).status_code, 200)
+        body["position"] = 2
+        self.assertEqual(self.client.post(url + "/legacy/spreads", headers=headers, json=body).status_code, 409)
+        self.assertEqual(self.client.post(url + "/legacy/finish", headers=headers, json={}).status_code, 200)
+        self.assertEqual(self.store.list_answer_keys(), [])
 
     def test_inbox_manual_resolve_and_management_apis(self) -> None:
         # Multi-class device uploads page without class_label -> must NOT guess across classes -> unknown_class
@@ -591,6 +644,9 @@ class ManagementAndInboxTests(unittest.TestCase):
 
         # P54 is already teacher_approved -> must never be overwritten by collector source upload
         self.store.save_answer_key(_approved_ak("WB-G2A-2025", 54), approved_by="admin")
+        self.store.upsert_workbook(workbook_id="g3", name="三上经典", grade=3,
+                                   curriculum_file="curriculum-g3.json", prefix_tag="经典")
+        self.store.set_class_workbooks("c206", ["g3"])
 
         dev = self.client.post(
             "/api/devices",
@@ -601,7 +657,7 @@ class ManagementAndInboxTests(unittest.TestCase):
         # Responses: 1) inspect left P54, 2) inspect right P55, 3) drafter step1 for P55, 4) drafter tagging for P55
         self.vlm._responses = [
             {"page": 54, "workbook_id": "WB-G2A-2025", "is_empty_non_question_page": False},
-            {"page": 55, "workbook_id": "WB-G2A-2025", "is_empty_non_question_page": False},
+            {"page": 55, "workbook_id": "g3", "workbook_prefix": "经典", "is_empty_non_question_page": False},
             {
                 "questions": [
                     {
@@ -619,7 +675,7 @@ class ManagementAndInboxTests(unittest.TestCase):
 
         r_open = self.client.post(
             "/api/capture-device/source-batches",
-            json={"batch_id": "batch-p54-55"},
+            json={"batch_id": "batch-p54-55", "workbook_id": "WB-G2A-2025"},
             headers=headers,
         )
         self.assertEqual(r_open.status_code, 200)
@@ -677,6 +733,7 @@ class ManagementAndInboxTests(unittest.TestCase):
 
         ak55 = self.store.get_answer_key("WB-G2A-2025", 55)
         self.assertIsNotNone(ak55)
+        self.assertIsNone(self.store.get_answer_key("g3", 55))
         self.assertEqual(ak55["status"], "draft")
         self.assertEqual(ak55["rules"][0]["expected"], 56)
 
@@ -689,6 +746,26 @@ class ManagementAndInboxTests(unittest.TestCase):
         self.assertEqual(anc2["anchors"]["q1_f1"], [320, 185])
         self.assertTrue(anc2.get("cached"))
         self.assertNotIn("box", self.store.get_answer_key("WB-G2A-2025", 55)["questions"][0]["fields"][0])
+
+    def test_source_unknown_page_is_held_and_empty_page_skipped(self):
+        token = self.store.issue_device_token(device_id="camera", teacher_id="admin1", class_id="c205")
+        headers = {"Authorization": f"Bearer {token}"}
+        url = "/api/capture-device/source-batches"
+        response = self.client.post(url, headers=headers, json={"batch_id": "b", "workbook_id": "WB-G2A-2025"})
+        self.assertEqual(response.status_code, 200)
+        self.vlm._responses = [{"page": None}, {"page": 42, "is_empty_non_question_page": True}]
+        left = _jpeg_bytes()
+        pages = [base64.b64encode(img).decode() for img in (left, _jpeg_bytes((255, 255, 255)))]
+        body = {"position": 1, "captured_at": "2026-12-25T08:00:00+08:00", "pages": pages}
+        self.assertEqual(self.client.post(url + "/b/spreads", headers=headers, json=body).status_code, 200)
+        self.assertEqual(self.store.list_answer_keys("WB-G2A-2025"), [])
+        (held,) = self.store.list_answer_keys("__UNASSIGNED__")
+        draft = self.store.get_answer_key("__UNASSIGNED__", held["page"])
+        self.assertEqual(self.store.photo_path(draft["blank_photo_sha256"]).read_bytes(), left)
+        self.assertEqual(self.client.post(url + "/b/finish", headers=headers, json={}).status_code, 200)
+        self.assertEqual(self.client.post(url + "/b/spreads", headers=headers, json=body).status_code, 200)
+        body["position"] = 2
+        self.assertEqual(self.client.post(url + "/b/spreads", headers=headers, json=body).status_code, 409)
 
     def test_blank_candidate_is_recoverable_and_does_not_count_as_a_grade(self):
         sha, _ = self.store.store_photo_bytes(_jpeg_bytes())
