@@ -206,7 +206,7 @@ class ReportWebTests(unittest.TestCase):
     def test_assets_allow_list(self):
         c = self.client(None)
         html = c.get("/").text
-        for asset in ("report.js", "report_metrics.js", "report_paper.js", "report.css"):
+        for asset in ("report.js", "report_metrics.js", "report_paper.js", "report_scan.js", "report.css"):
             path = "/report-assets/"+asset
             self.assertIn(path, html)
             self.assertEqual(c.get(path).status_code, 200)

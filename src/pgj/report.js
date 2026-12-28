@@ -26,7 +26,14 @@ window.LearningReport = (() => {
   const defaults = () => ({tab:"page",filter:"",dimension:"knowledge",tag:"",student:"",page:null,period:"",
     peer:"",peerCells:null,mode:"grid", range:"", notebook:"",activeCell:""});
   let state = defaults(), whole, data, classes, paper, requestId=0, comparisonId=0, timer;
+  let rosterRows=[], rosterObserver;
+  function clearRoster() {
+    ReportScan.close();
+    rosterObserver?.disconnect();
+    rosterRows=[];
+  }
   function reset() {
+    clearRoster();
     requestId++;
     comparisonId++;
     whole = data = paper = classes = null;
@@ -43,6 +50,7 @@ window.LearningReport = (() => {
   }
   const url = id => "/api/classes/" + encodeURIComponent(id) + "/learning-report";
   async function load(classId=data?.class_id, workbook=data?.workbook_id) {
+    clearRoster();
     const seq = ++requestId;
     comparisonId++;
     root().innerHTML = empty("正在读取班级学情…");
@@ -104,6 +112,7 @@ window.LearningReport = (() => {
   const studentLink = id => btn(label(data.byId.get(id)),"student",id,"rp-link");
   const pageLink = p => btn("第 "+p+" 页","page",p,"rp-link");
   function render() {
+    clearRoster();
     const weeks=M.periods(whole.pages);
     if (!weeks.has(state.period)) state.period="";
     const analytic=["book","topic","student"].includes(state.tab);
@@ -145,6 +154,8 @@ window.LearningReport = (() => {
       const view = {page:pageView, book:bookView, topic:topicView, student:studentView}[state.tab];
       body.innerHTML = view() + `<p class="rp-muted rp-note">整册只统计有采集记录的页，按在籍名单、每人每页首份有效记录及教师复核结果计算。正确率 = 对格 ÷ 已判对错格，待核率 = 待核格 ÷（已判对错格 + 待核格）。未批项、归档和未采集不计分。“—”表示没有可计算的样本。“已批全对”只表示已批的作答全部正确。</p>`;
     }
+    const roster=body.querySelector(".rp-roster");
+    if (roster) mountRoster(roster);
     if (state.resetMessage) {notify(state.resetMessage);delete state.resetMessage;}
   }
 
@@ -224,8 +235,7 @@ window.LearningReport = (() => {
       "建议先讲首项，展示不同作答，请学生解释思路，再用同类题复练。" : "每处只有一人出错，可先查看个人错题，再安排个别订正。")
       : M.totals(p.fields).n?"已判格暂无错误。":"暂无已判作答。";
     const reviews=p.fields.filter(f=>f.needs_review);
-    const work=reviews.length ? row(btn("去审核本页","review","","primary")+
-      muted(`${new Set(reviews.map(f=>f.sid)).size} 人 · ${reviews.length} 格需复核，按 4 秒/格约 ${(reviews.length/15).toFixed(1)} 分钟`)) : "";
+    const work=reviews.length ? row(muted(`${new Set(reviews.map(f=>f.sid)).size} 人 · ${reviews.length} 格需复核，按 4 秒/格约 ${(reviews.length/15).toFixed(1)} 分钟`)) : "";
     return panel("讲评重点",focus+`<p class="rp-tip">${esc(text)}${pending?"有 "+pending+" 人待核，讲评前先核对。":""}</p>`+work,
       muted("按答错人数排序"));
   }
@@ -241,34 +251,86 @@ window.LearningReport = (() => {
     return row(photo(r.photo_url)+(r.archive_url && r.archive_url!==r.photo_url ? photo(r.archive_url,"归档图"):"")+
       (r.submission_id ? btn("改页码","correct",r.submission_id)+btn("改学号","reassign",r.student_id):""));
   }
+  // A question may contain both wrong and undecided answers. Count it once in each group.
+  function rosterGrade(r) {
+    const parts=[];
+    for (const [verdict,text,cls] of [["incorrect","错","wrong"],["uncertain","待定","review"]]) {
+      const fields=r.fields.filter(f=>f.verdict===verdict);
+      if (!fields.length) continue;
+      const numbers=new Set(fields.map(f=>f.number).filter(Boolean));
+      const count=fields.every(f=>f.number) ? numbers.size+"题" : fields.length+"格";
+      parts.push(`<strong class="rp-grade-${cls}">${text}${count}</strong>`);
+    }
+    if (!parts.length) parts.push(esc(states[M.status(r)] || "未评"));
+    if (r.excluded || r.coverage_unknown) parts.push(muted(omitted(r) || "仅批客观题"));
+    if (r.submissions.length>1) parts.push(`<span class="rp-copies">×${r.submissions.length}</span>`);
+    return parts.join(" ");
+  }
+  function rosterRow(r) {
+    const id=esc(r.student_id), name=r.student.name || "未命名";
+    const action=r.photo_url ? `data-rp="scan" data-v="${id}"` : "";
+    const hint=r.state==="archived" ? "查看教师已批归档图" : "查看当页作业";
+    const student=action ? `<button type="button" ${action} aria-label="${esc(label(r.student))} · ${hint}">${esc(name)}</button>` : esc(name);
+    const archive=r.archive_url ? `<button type="button" data-rp="archive" data-v="${id}"
+      title="查看教师已批归档图" aria-label="${esc(label(r.student))} · 查看归档图">是</button>` : (r.state==="missing"?"—":"否");
+    return `<tr class="rp-seat is-${M.status(r)}" ${action}
+      title="${esc([label(r.student),action?hint:"未采集",scope(r)].filter(Boolean).join(" · "))}">
+      <td>${esc(r.student.number)}</td><td>${student}</td>
+      <td>${rosterGrade(r)}</td><td>${archive}</td></tr>`;
+  }
+  function mountRoster(host) {
+    // Split down the columns, in the same order as the collector. Resize only this table.
+    let last=0;
+    const paint=()=>{
+      if (!host.isConnected || !host.clientWidth) return;
+      const columns=host.clientWidth>=1000 ? 3 : host.clientWidth>=650 ? 2 : 1;
+      if (last===columns) return;
+      last=columns;
+      const size=Math.ceil(rosterRows.length/columns), groups=[];
+      for (let i=0;i<rosterRows.length;i+=size) {
+        groups.push(`<table aria-label="当页全班第 ${groups.length+1} 栏"><colgroup><col><col><col><col></colgroup>
+          <thead><tr><th>学号</th><th>姓名</th><th>批改结果</th><th title="教师已批页是否已归档">落库</th></tr></thead>
+          <tbody>${rosterRows.slice(i,i+size).map(rosterRow).join("")}</tbody></table>`);
+      }
+      host.style.setProperty("--columns",columns);
+      host.innerHTML=groups.join("");
+    };
+    paint();
+    rosterObserver=new ResizeObserver(paint);
+    rosterObserver.observe(host);
+  }
   function seats(p) {
-    const filters=[["","全部",()=>true],["wrong","有错",r=>r.stats.wrong],["review","待核",r=>r.stats.pending],
+    const filters=[["","全部",()=>true],["wrong","有错",r=>r.stats.wrong],["review","待定",r=>r.stats.pending],
       ["ok","已判无错",r=>["clean","partial"].includes(M.status(r))],
       ["missing","未采集",r=>r.state==="missing"],["archived","归档",r=>r.archived],
       ["other","未评/处理中",r=>["ungraded","grading","error"].includes(r.state)],
       ["dup","重复",r=>r.submissions.length>1]];
-    const filtered=p.results.filter(filters.find(([k])=>k===state.filter)[2]);
+    const filtered=p.results.filter(filters.find(([k])=>k===state.filter)[2])
+      .sort((a,b)=>String(a.student.number).localeCompare(String(b.student.number),"zh-CN",{numeric:true}));
     const buttons=filters.map(([k,t,test])=>{
       const n=p.results.filter(test).length;
       return n||!k||state.filter===k ? btn(t+" "+n,"filter",k,state.filter===k?"active":"") : "";
     }).join("");
-    const seats=filtered.map(r=>`<button data-rp="student" data-v="${esc(r.student_id)}"
-        class="rp-seat is-${M.status(r)}" title="${esc(label(r.student))} · 点击查看个人学情">
-        <b>${esc(label(r.student))}</b>
-        <span>${esc(statusText(r))}${r.submissions.length>1?" ×"+r.submissions.length:""}</span>
-        ${r.excluded?muted(omitted(r)):""}</button>`).join("");
+    const grid=state.mode==="grid";
+    if (grid) rosterRows=filtered;
     const list=()=>table(["学生","状态","已判正确率","对 / 错 / 待核","错题与范围","原图与更正"],filtered.map(r=>[
       studentLink(r.student_id),esc(statusText(r))+(r.submissions.length>1?btn("重复 ×"+r.submissions.length,"reassign",r.student_id):""),
       ratio(r.stats),[r.stats.right,r.stats.wrong,r.stats.pending].join(" / "),
       esc([...new Set(r.fields.filter(f=>f.verdict==="incorrect").map(f=>source(f)))].join("、"))+
         muted(scope(r)),resultTools(r)]));
-    return panel("全班完成图 · 第 "+p.page+" 页", row(buttons)+
-      (!filtered.length?empty("没有符合条件的学生"):state.mode==="grid"?`<div class="rp-seats">${seats}</div>`:list())+
-      muted("点击姓名查看个人学情。错与待核可重叠，× 表示提交份数。未采集不等于未完成。"),
-      btn(state.mode==="grid"?"明细与更正":"返回完成图","mode"));
+    const help=grid ? "单击学生所在行看当页作业。落库指教师已批页归档，点“是”看归档图。"
+      : "点击姓名查看个人学情。对、错和待核按作答格统计。";
+    const tools=btn(grid?"明细与更正":"返回一页表","mode")+
+      (p.fields.some(f=>f.needs_review)?btn("去审核本页","review","","primary"):"");
+    return `<section class="rp-panel rp-overview">
+      <div class="rp-row rp-heading"><h3>第 ${p.page} 页 · ${grid?"全班一页表":"明细与更正"}</h3>
+        <div class="rp-row rp-filters">${buttons}</div>${row(tools)}</div>
+      ${!filtered.length ? empty("没有符合条件的学生") : grid ? '<div class="rp-roster"></div>' : list()}
+      <div class="rp-muted">${help}有错与待定可重叠，× 表示提交份数。未采集不等于未完成。</div>
+    </section>`;
   }
   function scope(r) {
-    return r.omission_note || omitted(r);
+    return r.omission_note || omitted(r) || (r.coverage_unknown ? "仅批客观题，未记录整页覆盖情况" : "");
   }
   const captured = p => p.results.filter(r=>r.state!=="missing").length;
   function pageView() {
@@ -276,9 +338,10 @@ window.LearningReport = (() => {
     if (!p) return empty("这本作业本暂无采集记录，可先到题库查看已审试题。")+btn("查看题库","tab","paper");
     if (p.uncollected) return panel("全页尚未采集",muted("本页已有已审试题，尚无采集记录，未计入整册统计。")+
       btn("查看本页题库","bankPage",p.page))+seats(p);
-    return `<div class="rp-split">${seats(p)}${priorities(p)}</div>`+
+    return seats(p)+`<div class="rp-split">`+
       panel("逐题讲评 · 错答与待核",questionList(p.fields),row(muted("每行对应一个作答位，分母为已判人数")+
         (p.fields.some(f=>f.verdict==="incorrect")?btn("按本页错题配练","classPractice","","primary"):"")))+
+      priorities(p)+"</div>"+
       panel("逐格热力图",heatmap(p));
   }
   function heatmap(p) {
@@ -581,6 +644,11 @@ window.LearningReport = (() => {
       case "reveal":state.reveal=!state.reveal;break;
       case "endLesson":state.lesson=null;await exitFull();break;
       case "photo": await exitFull();return openPreviewModal(v,"作业原图");
+      case "scan":case "archive":
+        return ReportScan.open(root(),rosterRows,v,action==="archive",{
+          class_id:data.class_id,workbook_id:data.workbook_id,page:state.page,label,
+          className:classes.find(c=>c.id===data.class_id)?.name,
+        });
       case "review":
         await exitFull();
         selectedClassFilter=data.class_id;

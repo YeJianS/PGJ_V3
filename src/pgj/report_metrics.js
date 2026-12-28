@@ -86,8 +86,8 @@ const ReportMetrics = (() => {
   function status(r) {
     if (r.stats.wrong) return "wrong";
     if (r.stats.pending || r.state === "review") return "review";
-    // A zero count confirms full coverage. Stay conservative for older responses without a count.
-    if (r.stats.right) return (r.excluded ?? r.objective_only) ? "partial" : "clean";
+    // Older objective runs may have neither recorded exclusions nor proof of coverage.
+    if (r.stats.right) return r.coverage_unknown || (r.excluded ?? r.objective_only) ? "partial" : "clean";
     return r.state;
   }
   function comparable(fields, peer) {

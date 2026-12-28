@@ -181,6 +181,17 @@ class ReportDataTests(unittest.TestCase):
         self.assertEqual((b["state"], b["fields"]), ("ungraded", []))
         self.assertEqual((c["state"], c["excluded"]), ("ungraded", 1))
 
+    def test_unknown_objective_coverage_stays_distinct_from_proven_coverage(self):
+        self.scan("old", scope="objective", verdict="correct")
+        self.scan("full", student="s2", scope="objective", excluded_fields=[], verdict="correct")
+        self.scan("short", student="s3", scope="objective", verdict="correct", excluded_fields=[],
+                  display_questions=[{"question_id": "q1", "fields": [{"field_id": "q1_f1"}, {"field_id": "x"}]}])
+        old, full, short = self.report()["pages"][0]["results"]
+        self.assertEqual([r["excluded"] for r in (old, full, short)], [0, 0, 0])
+        self.assertTrue(old["coverage_unknown"])
+        self.assertFalse(full.get("coverage_unknown"))
+        self.assertTrue(short["coverage_unknown"])
+
     def test_no_mixing_across_workbooks_students_or_classes(self):
         self.scan("here")
         self.scan("other-book", day=2, book="historical", verdict="correct")

@@ -105,15 +105,20 @@ def _field_omissions(excluded: set, questions: list[dict]) -> dict:
     return {"short": f"未批{len(excluded)}处", "note": f"{where}有{len(excluded)}处未批"}
 
 
-def device_summary(run: dict, questions: list[dict], verdicts: dict[str, str]) -> dict:
-    """The device only needs question numbers, never answer-key text."""
-    omission = omission_info(run, questions)
+def needs_objective_notice(run: dict, questions: list[dict], verdicts: dict[str, str], omission: dict) -> bool:
+    """An old objective run without an explicit coverage record cannot prove a complete page."""
     has_drawing = any(r.get("source") == "drawing" for r in run.get("records", {}).values())
     expected = {f["field_id"] for q in questions for f in q["fields"]} - set(run.get("not_required_fields", []))
     covered = run.get("excluded_fields") == [] and not omission and bool(verdicts) and set(verdicts) == expected
+    return (run.get("scope") == "objective" and not has_drawing and not covered
+            and not (omission and verdicts))
+
+
+def device_summary(run: dict, questions: list[dict], verdicts: dict[str, str]) -> dict:
+    """The device only needs question numbers, never answer-key text."""
+    omission = omission_info(run, questions)
     result = grade_summary(verdicts, question_numbers(questions, verdicts),
-                           objective_only=run.get("scope") == "objective" and not has_drawing and not covered
-                           and not (omission and verdicts))
+                           objective_only=needs_objective_notice(run, questions, verdicts, omission))
     if omission:
         if result["grade"] == "全对":
             result["grade"] = "已批全对"

@@ -39,7 +39,7 @@ from .drafter import (
     materialize_question_figures,
     normalize_blank_image_bytes,
 )
-from .report_data import class_report_data
+from .report_data import REPORT_SCAN_STATES, class_report_data, visible_scan_run
 from .service import _sha256_json, build_exception_list, needs_teacher, visible_field
 from .storage import UNASSIGNED_WORKBOOK_ID, PGJStore
 from .visual_audit import (
@@ -676,10 +676,9 @@ def create_app(
             raise HTTPException(status_code=404, detail="扫描原图缺失")
         return rec, photo
 
-    @app.get("/api/capture-device/scans/{identifier}")
-    def device_scan_detail(identifier: str, request: Request, response: Response) -> dict[str, Any]:
-        rec, photo = device_scan(identifier, request)
-        response.headers["Cache-Control"] = "no-store"
+    def scan_detail(rec: dict[str, Any], photo: Path, *, cache_only: bool) -> dict[str, Any]:
+        """Project current verdicts onto a page already authorized by the caller."""
+        identifier = rec["id"]
         detail = {
             "submission_id": identifier, "page": rec["page"], "photo_sha256": rec["photo_sha256"],
             "summary": "教师已批，照片已存档", "source": "teacher_marked_archive",
@@ -697,6 +696,7 @@ def create_app(
         detail["source"] = "teacher_review" if rec["overrides"] else "machine"
         missing = {fid for fid, verdict in verdicts.items() if verdict != "correct"}
         slots = aligned_slots(rec, photo) if missing else {}
+        raw_axes_match = None
         for question in questions:
             fields = [f["field_id"] for f in question["fields"] if f["field_id"] in missing]
             if not fields:
@@ -704,18 +704,35 @@ def create_app(
             targets = question_targets(question, rec["run"]["records"], verdicts)
             args = (photo, identifier, question["question_id"], question.get("title", ""), targets)
             cached = scan_boxes.get(*args, wait=False, cache_only=True)
+            if cache_only and cached and cached.get("exif_transposed") is not True:
+                # Legacy locator boxes use raw pixels. The browser, local
+                # evidence and aligned slots use the EXIF-oriented page.
+                if raw_axes_match is None:
+                    from PIL import Image
+
+                    try:
+                        with Image.open(photo) as image:
+                            raw_axes_match = image.getexif().get(274, 1) == 1
+                    except (OSError, ValueError, Image.DecompressionBombError):
+                        raw_axes_match = False
+                if not raw_axes_match:
+                    cached = {}
             for fid in fields:
                 if rec["run"]["records"][fid].get("source") == "drawing":
                     boxes = evidence_boxes(rec["run"]["records"], [fid])
                 else:
                     boxes = field_geometry(rec["run"]["records"], fid, slots, cached) or cached
-                    if not boxes:
+                    if not boxes and not cache_only:
                         boxes = scan_boxes.get(*args, wait=False)
                 box = (boxes.get("focus_boxes") or {}).get(fid)
                 scope = "nearby" if boxes.get("nearby") else "field"
                 if not box:
                     scope, box = "question", boxes.get("question_box")
                 if not box:
+                    continue
+                if cache_only and (not isinstance(box, (list, tuple)) or len(box) != 4
+                                   or not all(type(x) in (int, float) and 0 <= x <= 1000 for x in box)
+                                   or box[0] >= box[2] or box[1] >= box[3]):
                     continue
                 mark = {"region": scan_region(box, scope), "verdict": verdicts[fid],
                         "label": f"第{numbers[fid]}题"}
@@ -730,6 +747,12 @@ def create_app(
                 if item not in detail["unlocated"]:
                     detail["unlocated"].append(item)
         return detail
+
+    @app.get("/api/capture-device/scans/{identifier}")
+    def device_scan_detail(identifier: str, request: Request, response: Response) -> dict[str, Any]:
+        rec, photo = device_scan(identifier, request)
+        response.headers["Cache-Control"] = "no-store"
+        return scan_detail(rec, photo, cache_only=False)
 
     @app.get("/api/capture-device/scans/{identifier}/photo")
     def device_scan_photo(identifier: str, request: Request) -> Response:
@@ -878,7 +901,7 @@ def create_app(
 
     @app.get("/report-assets/{name}")
     def report_asset(name: str) -> Response:
-        if name not in {"report.css", "report_metrics.js", "report_paper.js", "report.js"}:
+        if name not in {"report.css", "report_metrics.js", "report_paper.js", "report_scan.js", "report.js"}:
             raise HTTPException(status_code=404)
         return Response(
             UI_HTML_PATH.with_name(name).read_bytes(),
@@ -1928,8 +1951,77 @@ def create_app(
             updated += 1
         return {"updated": updated, "verdict": body.verdict}
 
+    def report_record(identifier: str, request: Request, *, capture: bool) -> dict:
+        """Resolve the current report identity on both the metadata and image requests."""
+        teacher = require_teacher(request)
+        missing = HTTPException(status_code=404, detail="作业记录不存在", headers={"Cache-Control": "private, no-store"})
+        load = store.get_capture_page if capture else store.get_submission
+        row = load(identifier, teacher_id=teacher["id"], is_admin=bool(teacher.get("is_admin")))
+        if not row or row["class_id"] not in {c["id"] for c in _visible_classes(teacher)}:
+            raise missing
+        if capture:
+            if (row["status"] not in REPORT_SCAN_STATES or not row["workbook_id"] or not row["page"]
+                    or row["student_id"] not in {
+                        s["id"] for s in store.list_students_for_class(row["class_id"], include_inactive=False)
+                    }):
+                raise missing
+            rec = row
+        else:
+            # Apply the report's active-roster and capture-page checks as well
+            # as submission ownership. Reject an intervening reassignment.
+            rec = store.get_device_scan_record(identifier, allowed_class_ids={row["class_id"]})
+            identity = ("id", "class_id", "workbook_id", "page", "student_id", "photo_sha256")
+            if not rec or rec["kind"] != "submission" or any(rec[k] != row[k] for k in identity):
+                raise missing
+            rec = {**rec, "run": visible_scan_run(rec["run"])}
+        if not store.photo_path(rec["photo_sha256"]).is_file():
+            raise missing
+        return rec
+
+    def report_photo_info(rec: dict) -> dict:
+        info = {k: rec[k] for k in ("class_id", "workbook_id", "student_id", "page")}
+        # A revision identifies a particular report image, never a credential
+        # or a raw storage key. Bind even transitions within the same UI state.
+        state = (["submission", student_verdicts(rec["run"], rec["overrides"])]
+                 if rec.get("kind") == "submission" else ["capture", rec["status"]])
+        revision = _sha256_json(["report-photo-v1", rec["id"], info, state, rec["photo_sha256"]])
+        return {**info, "photo_revision": revision}
+
+    def report_photo(identifier: str, request: Request, *, capture: bool) -> Response:
+        rec = report_record(identifier, request, capture=capture)
+        headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+        if request.headers["X-Report-Revision"] != report_photo_info(rec)["photo_revision"]:
+            raise HTTPException(status_code=412, detail="作业记录已变化，请刷新报告", headers=headers)
+        try:
+            raw = store.photo_path(rec["photo_sha256"]).read_bytes()
+        except OSError:
+            raise HTTPException(status_code=404, detail="原图文件缺失", headers=headers) from None
+        # Check the exact bytes about to be sent, once, after checking access.
+        if hashlib.sha256(raw).hexdigest() != rec["photo_sha256"]:
+            raise HTTPException(status_code=412, detail="原图文件不匹配", headers=headers)
+        mime = "image/png" if raw.startswith(b"\x89PNG\r\n\x1a\n") else "image/jpeg"
+        return Response(raw, media_type=mime, headers=headers)
+
+    @app.get("/api/submissions/{submission_id}/scan")
+    def submission_scan(submission_id: str, request: Request) -> Response:
+        rec = report_record(submission_id, request, capture=False)
+        photo = store.photo_path(rec["photo_sha256"])
+        run = rec["run"]
+        if "display_questions" not in run:
+            key = store.get_answer_key(rec["workbook_id"], rec["page"])
+            matched = (key and key.get("status") == "teacher_approved"
+                       and _sha256_json(key) == run.get("frozen_inputs", {}).get("answer_key_sha256"))
+            run = {**run, "display_questions": key["questions"] if matched else []}
+        # A report view must never enqueue a locator request, even on a cache miss.
+        detail = scan_detail({**rec, "run": run}, photo, cache_only=True)
+        detail.pop("photo_sha256")
+        detail.update(report_photo_info(rec))
+        return private_json(request, detail)
+
     @app.get("/api/submissions/{submission_id}/photo")
     def submission_photo(submission_id: str, request: Request) -> Response:
+        if "X-Report-Revision" in request.headers:
+            return report_photo(submission_id, request, capture=False)
         teacher = require_teacher(request)
         sub = store.get_submission(submission_id, teacher_id=teacher["id"], is_admin=bool(teacher.get("is_admin")))
         if not sub:
@@ -2102,8 +2194,15 @@ def create_app(
             "workbooks": workbooks,
         }
 
+    @app.get("/api/capture-pages/{page_id}/scan")
+    def capture_page_scan(page_id: str, request: Request) -> Response:
+        rec = report_record(page_id, request, capture=True)
+        return private_json(request, {**report_photo_info(rec), "state": REPORT_SCAN_STATES[rec["status"]]})
+
     @app.get("/api/capture-pages/{page_id}/photo")
     def capture_page_photo(page_id: str, request: Request) -> Response:
+        if "X-Report-Revision" in request.headers:
+            return report_photo(page_id, request, capture=True)
         teacher = require_teacher(request)
         cp = store.get_capture_page(page_id, teacher_id=teacher["id"], is_admin=bool(teacher.get("is_admin")))
         if not cp:

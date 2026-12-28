@@ -11,7 +11,12 @@ from typing import Any
 from urllib.parse import quote
 
 from .answer_key import CurriculumCatalog
-from .collector_feedback import omission_info, question_numbers, student_verdicts
+from .collector_feedback import (
+    needs_objective_notice,
+    omission_info,
+    question_numbers,
+    student_verdicts,
+)
 from .report_bank import approved_keys, page_items, report_catalog, rule_answer
 from .service import _sha256_json, needs_teacher, visible_field
 from .storage import (
@@ -22,7 +27,7 @@ from .storage import (
 )
 from .time_utils import iso_to_epoch_seconds, to_beijing_iso
 
-_SCAN_STATES = {
+REPORT_SCAN_STATES = {
     "archived_marked": "archived",
     "awaiting_answer_key": "ungraded",
     "requeued": "grading",
@@ -69,16 +74,22 @@ def _result(student_id: str) -> dict[str, Any]:
     }
 
 
+def visible_scan_run(run: dict) -> dict:
+    """Match the report and photo projections without changing the stored run or asserting unknown coverage."""
+    excluded = set(run.get("excluded_fields") or [])
+    records = run.get("records", {})
+    excluded.update(fid for fid, record in records.items() if not visible_field(record))
+    if not excluded:
+        return run
+    return {**run, "excluded_fields": sorted(excluded),
+            "records": {fid: record for fid, record in records.items() if fid not in excluded}}
+
+
 def _effective_verdicts(run: dict, overrides: dict[str, str]) -> tuple[dict[str, str], int]:
     """Use exactly the same eligible cells and teacher decisions in both projections."""
-    excluded = set(run.get("excluded_fields") or [])
-    verdicts = {}
-    for fid, verdict in student_verdicts(run, overrides).items():
-        if fid in excluded or not visible_field(run["records"][fid]):
-            excluded.add(fid)
-        else:
-            verdicts[fid] = "uncertain" if verdict == "review" else verdict
-    return verdicts, len(excluded) + len(run.get("ungraded_actions", []))
+    visible = visible_scan_run(run)
+    verdicts = {fid: "uncertain" if v == "review" else v for fid, v in student_verdicts(visible, overrides).items()}
+    return verdicts, len(visible.get("excluded_fields") or []) + len(run.get("ungraded_actions", []))
 
 
 def _graded_fields(
@@ -100,7 +111,9 @@ def _graded_fields(
     labels = {f["field_id"]: (q, f, i) for q in questions for i, f in enumerate(q["fields"], 1)}
     verdicts, result["excluded"] = _effective_verdicts(run, overrides)
     if result["excluded"]:
-        result["omission_note"] = omission_info(run, questions).get("note", "")
+        result["omission_note"] = omission_info(visible_scan_run(run), questions).get("note", "")
+    elif verdicts and needs_objective_notice(run, questions, verdicts, {}):
+        result["coverage_unknown"] = True
     fields = result["fields"]
     for fid, number in question_numbers(questions, verdicts).items():
         if fid not in verdicts:
@@ -236,7 +249,7 @@ def class_report_data(
             student = scan["student_id"]
             result = by_page[scan["page"]].setdefault(student, _result(student))
             url = f"/api/capture-pages/{quote(scan['id'], safe='')}/photo"
-            state = _SCAN_STATES[scan["status"]]
+            state = REPORT_SCAN_STATES[scan["status"]]
             if state == "archived":
                 result.update(archived=True, archive_url=url)
             if result["submission_id"] or (state == "archived" and result["state"] not in ("missing", "archived")):

@@ -71,6 +71,7 @@ test("an approved uncollected page does not alter overall coverage",()=>{
 test("a correct objective page counts as clean only with confirmed full coverage",()=>{
   const stats=M.totals([field("z","correct")]);
   assert.equal(M.status({stats,objective_only:true,excluded:0}),"clean");
+  assert.equal(M.status({stats,objective_only:true,excluded:0,coverage_unknown:true}),"partial");
   assert.equal(M.status({stats,objective_only:true,excluded:16}),"partial");
   assert.equal(M.status({stats,excluded:1}),"partial");
   // Older objective responses may not have supplied a coverage count.

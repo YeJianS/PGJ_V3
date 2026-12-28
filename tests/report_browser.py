@@ -1,15 +1,42 @@
 """Optional Chromium smoke test. Run with uv run --with playwright python tests/report_browser.py."""
-from pathlib import Path
-from tempfile import TemporaryDirectory
+import io
 import os
 import socket
 import threading
 import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import uvicorn
-from playwright.sync_api import sync_playwright, expect
+from PIL import Image
+from playwright.sync_api import expect, sync_playwright
+from test_report_web import BOOK, add_duplicate, report_app
 
-from test_report_web import add_duplicate, report_app
+
+def scan_samples(store):
+    def image(width, color):
+        buf = io.BytesIO()
+        Image.new("RGB", (width, 800), color).save(buf, format="JPEG")
+        return buf.getvalue()
+
+    # One question with two different decisions, plus a separate teacher-marked copy.
+    run = store.get_submission("a-9-3", teacher_id="teacher")["run"]
+    for fid, box in (("q1_f1", [.1, .2, .3, .4]), ("q1_f2", [.5, .6, .7, .8])):
+        run["records"][fid].update(evidence_box=box, evidence_kind="digits")
+    run["frozen_inputs"]["photo_sha256"], _ = store.store_photo_bytes(image(560, "white"))
+    store.save_submission(submission_id="a-9-3", teacher_id="teacher", class_id="a", student_id="a9", run=run)
+    photo = image(600, "#fffaf0")
+    for student, number in [("a9", 3), ("a45", 2)]:
+        sid = "archive-" + student
+        event = store.record_capture_event(
+            event_id=sid, teacher_id="teacher", class_id="a", device_id="fixture",
+            captured_at="2026-12-16T12:00:00+08:00", roster_sha256="",
+            original_bytes=photo, page_bytes_list=[photo],
+        )
+        store.upsert_capture_page(
+            page_id=sid, event_id=sid, position=1, teacher_id="teacher", class_id="a", student_id=student,
+            workbook_id=BOOK, page=number, photo_sha256=event["original_sha256"], status="archived_marked",
+        )
 
 
 def exercise(url):
@@ -55,11 +82,141 @@ def exercise(url):
         def fit():
             assert page.evaluate("document.documentElement.scrollWidth<=window.innerWidth")
 
+        def check_roster():
+            tables = report.locator(".rp-roster table")
+            viewer = report.locator(".rp-viewer")
+            prev = viewer.locator('[data-scan="prev"]')
+            photo = viewer.locator(".rp-sheet img")
+            wrong, pending = viewer.locator(".rp-box-wrong"), viewer.locator(".rp-box-review")
+            first = report.locator('tr[data-v="a1"]')
+            ninth = report.locator('tr[data-v="a9"]')
+            expect(tables).to_have_count(3)
+            expect(tables.locator("tbody tr:first-child td:first-child")).to_have_text(["01", "16", "31"])
+            expect(first).to_contain_text("错1题")  # Three wrong fields in one question.
+            expect(ninth).to_contain_text("错1题")
+            expect(ninth).to_contain_text("待定1题")
+            expect(report.locator(".rp-seat.is-missing[data-rp]")).to_have_count(0)
+            page.set_viewport_size({"width": 1366, "height": 768})
+            expect(report.locator(".rp-seat").last).to_be_in_viewport(ratio=1)
+            ninth.locator("td").nth(2).click()
+            expect(photo).to_be_visible()
+            expect(viewer).to_contain_text("09号 示例9")
+            expect(photo).to_have_js_property("naturalWidth", 560)
+            expect(wrong).to_have_count(1)
+            expect(pending).to_have_count(1)
+            expect(viewer.locator(".rp-key-wrong")).to_contain_text("第1题")
+            expect(viewer.locator(".rp-key-review")).to_contain_text("第1题")
+            expect(pending).to_have_css("stroke-dasharray", "8px, 5px")
+            assert wrong.bounding_box()["x"] < pending.bounding_box()["x"]
+            shot("scan")
+            before = wrong.evaluate("el => el.getBoundingClientRect().width")
+            viewer.locator('[data-scan="in"]').click()
+            after = wrong.evaluate("el => el.getBoundingClientRect().width")
+            assert abs(after/before - 1.5) < .01, (before, after)
+            viewer.locator('[data-scan="fit"]').click()
+            page.keyboard.press("ArrowRight")
+            expect(viewer).to_contain_text("10号 示例10")
+            expect(photo).to_be_visible()
+            expect(photo).to_have_js_property("naturalWidth", 80)
+            expect(wrong).to_have_count(0)
+            expect(pending).to_have_count(0)
+            prev.click()
+            expect(pending).to_have_count(1)
+            page.keyboard.press("Escape")
+            expect(viewer).to_have_count(0)
+            # The roster can become stale after a reassignment. Never open another child's photo.
+            path = "**/api/submissions/a-9-3/scan"
+
+            def changed(route):
+                result = route.fetch().json()
+                result["student_id"] = "a10"
+                route.fulfill(json=result)
+
+            page.route(path, changed)
+            ninth.locator("td").first.click()
+            expect(viewer).to_contain_text("请返回一页表刷新")
+            expect(photo).to_have_count(0)
+            page.keyboard.press("Escape")
+            page.unroute(path, changed)
+            # Let the previous student's response finish after navigating to the next one.
+            page.evaluate("""() => {
+                const send=window.fetch;
+                window.fetch=async (url,opts) => {
+                    if (!String(url).endsWith('/a-9-3/scan')) return send(url,opts);
+                    const data=await (await send(url,opts)).json();
+                    window.fetch=send;
+                    return new Promise(resolve=>window.finishScan=()=>resolve(Response.json(data)));
+                };
+            }""")
+            ninth.locator("td").first.click()
+            page.wait_for_function("typeof window.finishScan === 'function'")
+            viewer.locator('[data-scan="next"]').click()
+            expect(photo).to_have_js_property("naturalWidth", 80)
+            page.evaluate("window.finishScan()")
+            expect(viewer).to_contain_text("10号 示例10")
+            expect(photo).to_have_js_property("naturalWidth", 80)
+            expect(wrong).to_have_count(0)
+            page.keyboard.press("Escape")
+            ninth.locator('[data-rp="archive"]').click()
+            expect(viewer).to_contain_text("教师已批页归档")
+            expect(photo).to_be_visible()
+            expect(photo).to_have_js_property("naturalWidth", 600)
+            expect(wrong).to_have_count(0)
+            expect(pending).to_have_count(0)
+            viewer.locator('[data-scan="close"]').click()
+            first.locator("button").first.click()
+            expect(viewer).to_contain_text("首份作业")
+            expect(viewer).to_contain_text("未定位")
+            expect(wrong).to_have_count(0)
+            expect(prev).to_be_disabled()
+            viewer.locator('[data-rp="student"]').click()
+            expect(report.locator("#rp-notebook")).to_be_visible()
+            expect(viewer).to_have_count(0)
+            click("tab", "page")
+            change("page", "2")
+            report.locator(".rp-seat.is-archived").locator("td").first.click()
+            expect(viewer).to_contain_text("教师已批页归档")
+            expect(photo).to_be_visible()
+            page.keyboard.press("Escape")
+            change("page", "3")
+            page.set_viewport_size({"width": 840, "height": 850})
+            expect(tables).to_have_count(2)
+            expect(tables.locator("tbody tr:first-child td:first-child")).to_have_text(["01", "24"])
+            fit()
+            page.set_viewport_size({"width": 390, "height": 844})
+            expect(tables).to_have_count(1)
+            click("filter", "review")
+            expect(report.locator(".rp-seat")).to_have_count(7)
+            ninth.locator("td").first.click()
+            expect(photo).to_be_visible()
+            expect(wrong).to_have_count(1)
+            expect(pending).to_have_count(1)
+            fit()
+            shot("mobile-scan")
+            prev.click()
+            expect(viewer).to_contain_text("02号 示例2")
+            expect(photo).to_be_visible()
+            expect(photo).to_have_js_property("naturalWidth", 80)
+            expect(prev).to_be_disabled()
+            viewer.locator('[data-scan="close"]').click()
+            expect(report.locator(".rp-seat")).to_have_count(7)
+            click("filter", "")
+            page.set_viewport_size({"width": 1366, "height": 900})
+            click("full")
+            page.wait_for_function("document.fullscreenElement?.id === 'report'")
+            ninth.locator("button").first.click()
+            expect(photo).to_have_js_property("naturalWidth", 560)
+            expect(pending).to_have_count(1)
+            viewer.locator('[data-scan="close"]').click()
+            click("full")
+            page.wait_for_function("!document.fullscreenElement")
+
         try:
             expect(report.locator(".rp-seat")).to_have_count(45)
             expect(report.locator('[data-rp-select="page"]')).to_have_value("3")
             expect(report.locator(".rp-heat tbody tr")).to_have_count(45)
             shot("page")
+            check_roster()
             click("lesson")
             expect(report.locator(".rp-lesson")).to_be_visible()
             assert "示例" not in report.inner_text()
@@ -190,6 +347,7 @@ if __name__ == "__main__":
         sock.bind(("127.0.0.1", 0))
         app = report_app(directory, size=45)
         add_duplicate(app.state.store)
+        scan_samples(app.state.store)
         server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
         thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         thread.start()
