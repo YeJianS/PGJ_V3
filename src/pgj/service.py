@@ -5,13 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import asdict
-from .time_utils import beijing_now_iso
 from pathlib import Path
 from typing import Any
 
 from .answer_key import build_transcription_checklist
+from .answer_scope import has_omissions
 from .collector_feedback import display_questions
 from .grader import GRADE_TWO_CONVENTIONS, FieldJudgment, grade_deterministic
+from .time_utils import beijing_now_iso
 from .vlm import VLMClient, crop_question_region
 
 GRADING_RUN_SCHEMA = "pgj-v3-grading-run-v1"
@@ -498,7 +499,7 @@ def build_exception_list(
                     "incorrect_fields": incorrect_items,
                 }
             )
-        elif (records and not run.get("excluded_fields")
+        elif (records and not has_omissions(run)
               and all(not visible_field(r) or r["verdict"] == "correct" for r in records.values())):
             clean_ids.append(sub_id)
 

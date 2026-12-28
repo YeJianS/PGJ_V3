@@ -218,6 +218,6 @@ def blank_review_reason(run: dict) -> str | None:
                 returned[fid].add(call.get("returned_model") or model)
     if any(v != readers or len(returned[fid]) != 3 for fid, v in votes.items()):
         return None
-    omitted = len(run.get("excluded_fields", []))
+    omitted = len(run.get("excluded_fields", [])) + len(run.get("ungraded_actions", []))
     extra = f"，另有 {omitted} 项未批" if omitted else ""
     return f"三路读图均未见 {len(records)} 个可批位置有作答{extra}，请核对整页"

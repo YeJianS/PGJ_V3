@@ -268,7 +268,7 @@ window.LearningReport = (() => {
       btn(state.mode==="grid"?"明细与更正":"返回完成图","mode"));
   }
   function scope(r) {
-    return [r.objective_only?"客观题模式":"",omitted(r)].filter(Boolean).join(" · ");
+    return r.omission_note || omitted(r);
   }
   const captured = p => p.results.filter(r=>r.state!=="missing").length;
   function pageView() {

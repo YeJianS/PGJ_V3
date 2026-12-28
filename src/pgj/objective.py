@@ -6,11 +6,24 @@ import re
 import unicodedata
 from typing import Any
 
-from .answer_key import build_transcription_checklist
-from .canonical import is_standard_unit_choice, normalize_unit_reading
+from .answer_key import build_transcription_checklist, is_grade_two
+from .answer_scope import (
+    drawing_count,
+    independent_number,
+    printed_example,
+    uses_written_view,
+)
+from .canonical import is_standard_unit_choice, normalize_text, normalize_unit_reading
+from .compound_rows import project_compound
 from .equation_rules import project_equation
+from .extra_equations import normalize_extra_reading, project_extra, project_subtraction
+from .fact_family import project_family
+from .formula_pairs import project_formula, project_marked_axis
 from .length_sum import length_rule, normalize_sum
-from .written_equations import KIND as WRITTEN_EQUATION
+from .multi_answers import project_multi
+from .number_relations import project_product_pairs, project_relation
+from .reasoning_answers import project_reasoning
+from .worked_math import project_math
 
 OBJECTIVE_VERSION = "objective-page-v1"
 OBJECTIVE_SYSTEM = (
@@ -66,6 +79,23 @@ def _objective_rule(rule: dict, field: dict, *, approved: bool) -> dict:
     return {**rule, "kind": "skip"}
 
 
+def _verified_numbers(rule: dict, numbers: dict[str, dict], excluded: set[str]) -> bool:
+    """Check independent integer slots used by a table solution or a subtraction chain."""
+    for i, (fid, expected) in enumerate(rule.get("required_numbers", {}).items()):
+        number = numbers.get(fid, {})
+        if (fid in excluded or number.get("unit") or number.get("expected") != expected
+                or type(number.get("expected")) is not int):
+            return False
+        if rule.get("multi_answer"):
+            step = rule["multi_answer"]["steps"][i]
+            formulas = {f"{form}={expected}{step['unit']}" for form in step["forms"]}
+        else:
+            formulas = {expr + rule["answer_unit"] for expr in rule["review_equations"]}
+        if normalize_text(number.get("basis") or "", math=False) not in formulas:
+            return False
+    return True
+
+
 def objective_key(answer_key: dict[str, Any]) -> dict[str, Any]:
     """Project a key to objective fields without renumbering or editing the approved key."""
     excluded = set()
@@ -83,17 +113,55 @@ def objective_key(answer_key: dict[str, Any]) -> dict[str, Any]:
             elif _DRAW_ACTION.search(title) or _DRAW_ACTION.search(f.get("prompt_label") or ""):
                 excluded.add(f["field_id"])
     approved = answer_key.get("status") == "teacher_approved"
+    book = answer_key.get("workbook_id", "")
+    grade = answer_key.get("grade")
+    curriculum = answer_key.get("curriculum_version") or ""
+    second_grade = is_grade_two(book, curriculum, grade) or (
+        grade is None and not curriculum and bool(re.match(r"^2[SX]-SX-", book))
+    )
+    pairs = {}
+    count_rules = {r["field_ids"][0]: r for r in answer_key["rules"]
+                   if r["kind"] == "integer" and len(r["field_ids"]) == 1}
+    if approved:
+        for q in answer_key["questions"]:
+            pairs.update(project_product_pairs(q, answer_key["rules"]))
+            pairs.update(project_family(q, answer_key["rules"]))
+            pairs.update(project_marked_axis(q, answer_key["rules"]))
     rules = []
     for r in answer_key["rules"]:
-        if excluded.intersection(r["field_ids"]):
-            rules.append({**r, "kind": "skip"})
-            continue
         first = r["field_ids"][0]
-        projected = _objective_rule(r, fields[first], approved=approved)
+        question, field = parents[first], fields[first]
+        if approved and printed_example(r, field):
+            rules.append({**r, "printed_example": True})
+            continue
+        if excluded.intersection(r["field_ids"]):
+            mixed = None
+            if approved:
+                mixed = (independent_number(r, question, field) or drawing_count(r, question, field)
+                         or project_formula(r, question))
+            rules.append(mixed or {**r, "kind": "skip"})
+            continue
+        projected = _objective_rule(r, field, approved=approved)
         if approved and projected["kind"] == "skip" and r["kind"] == "open_question":
-            projected = project_equation(r, parents[first]) or projected
+            projected = (pairs.get(r.get("rule_id")) or drawing_count(r, question, field)
+                         or project_equation(r, question)
+                         or project_extra(r, question) or project_relation(r, question)
+                         or project_formula(r, question) or project_compound(r, question) or projected)
+            if second_grade and projected.get("require_answer"):
+                projected = {**projected, "require_answer": False}
+            if second_grade and projected["kind"] == "skip":
+                difference = project_subtraction(r, question)
+                if difference:
+                    projected = {**difference, "required_numbers": {
+                        difference["count_field_id"]: difference["expected_count"],
+                    }}
+                else:
+                    projected = (project_reasoning(r, question) or project_multi(r, question)
+                                 or project_math(r, question) or projected)
+                if not _verified_numbers(projected, count_rules, excluded):
+                    projected = {**r, "kind": "skip"}
         rules.append(projected)
-    codes = {r["field_ids"][0] for r in rules if r.get("fixed_code")}
+    codes = {r["field_ids"][0] for r in rules if r.get("fixed_code") or r.get("extra_choice")}
     questions = [
         {**q, "fields": [{**f, "slot_kind": "choice"} if f["field_id"] in codes else f for f in q["fields"]]}
         for q in answer_key["questions"]
@@ -102,14 +170,14 @@ def objective_key(answer_key: dict[str, Any]) -> dict[str, Any]:
 
 
 def objective_ids(key: dict[str, Any]) -> list[str]:
-    return [fid for r in key["rules"] if r["kind"] in ("integer", "choice", WRITTEN_EQUATION)
+    return [fid for r in key["rules"] if r["kind"] in ("integer", "choice") or uses_written_view(r)
             for fid in r["field_ids"]]
 
 
 def page_prompt(key: dict[str, Any]) -> str:
     # Some keys have text labels, others have only legacy approximate row positions.
     rules = [{**r, "kind": "skip"} if r.get("fixed_equation") or r.get("length_terms")
-             or r["kind"] == WRITTEN_EQUATION else r
+             or uses_written_view(r) else r
              for r in key["rules"]]
     questions = [
         {
@@ -166,6 +234,10 @@ def normalize_reading(tr: dict, rule: dict) -> str | None:
     if tr["status"] == "blank":
         return ""
     text = tr["literal"].strip()
+    if rule.get("extra_choice"):
+        return normalize_extra_reading(text, rule)
+    if rule["kind"] in ("number_relation", "formula_pair"):
+        return normalize_text(text, math=False) or None
     if rule.get("length_terms"):
         return normalize_sum(text) or None
     if rule.get("fixed_equation"):

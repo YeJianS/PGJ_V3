@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from . import compound_rows
 from .canonical import matches_with_pinyin, resolve_unit_spec
 from .collector_feedback import question_numbers
 
@@ -46,11 +47,17 @@ def written_prompt(key: dict) -> tuple[str, list[str]]:
             rule = rules[fid]
             label = unicodedata.normalize("NFKC", field.get("prompt_label", ""))
             sub = re.search(r"\(([0-9]{1,2})\)", label)
-            if len(rule["field_ids"]) == 4:
+            if len(rule["field_ids"]) == 6:
+                where = "方框与圆圈组成的算式行（□○□○□=□，两个运算符都要抄）"
+            elif len(rule["field_ids"]) == 4:
                 where = "方框与圆圈组成的算式行"
+            elif rule.get("require_answer"):
+                where = "完整手写算式和答语，保留“答”和后面的文字，没写不补"
             else:
                 where = "完整手写算式"
-            if sub:
+            if rule.get("position_hint"):
+                position = rule["position_hint"]
+            elif sub:
                 position = f"小题（{sub[1]}）"
             elif len(rule["field_ids"]) == 1 and isinstance(q.get("layout_cols"), int) and q["layout_cols"] > 1:
                 row, col = divmod(i, q["layout_cols"])
@@ -95,8 +102,15 @@ def _value(raw: dict, rule: dict) -> tuple[str, str] | None:
         return None
     if raw["status"] == "blank":
         return "", ""
-    expr, unit = _parts(raw["literal"])
-    if len(rule["field_ids"]) == 4:
+    literal = raw["literal"]
+    if rule.get("require_answer"):
+        sample = _compact(rule.get("answer_sample") or "")
+        full = _compact(literal)
+        if not sample or not full.endswith(sample):
+            return full + "?", ""
+        literal = full[:-len(sample)]
+    expr, unit = _parts(literal)
+    if len(rule["field_ids"]) in (4, 6):
         expr = expr.translate(_IN_CIRCLE)
     # Some readers include the unit already printed beside the last box.
     if unit and rule.get("printed_unit") and unit == _unit_name(rule["printed_unit"]):
@@ -119,7 +133,8 @@ def expand_call(call: dict, rules: list[dict]) -> dict:
             fields.update((fid, raw) for fid in ids)
         else:
             parts = _value(raw, rule)
-            tokens = _tokens(parts[0]) if parts and not parts[1] else None
+            tokenize = compound_rows.tokens if len(ids) == 6 else _tokens
+            tokens = tokenize(parts[0]) if parts and not parts[1] else None
             for idx, fid in enumerate(ids):
                 fields[fid] = {
                     "status": "written" if tokens else "unclear",
@@ -160,6 +175,10 @@ def _true_equation(expr: str) -> bool:
 
 def _single(rule: dict, expr: str, unit: str) -> tuple[str, str]:
     examples = _variants(rule)
+    if expr in rule.get("review_equations", ()):
+        return "uncertain", "rubric_conflict"
+    if rule.get("allow_result") and re.fullmatch(_NUMBER, expr) and expr == examples[0].split("=")[-1]:
+        expr = examples[0]
     if not (_tokens(expr) or _ADD.fullmatch(expr)):
         return "uncertain", "check_solution"
     if expr not in examples:
@@ -171,7 +190,8 @@ def _single(rule: dict, expr: str, unit: str) -> tuple[str, str]:
             return "incorrect", "equation_mismatch"
         # A sound calculation with the right result may still be unrelated.
         return "uncertain", "check_solution"
-    expected = _unit_name(rule["result_unit"]) if rule["result_unit"] else ""
+    expected = rule.get("equation_units", {}).get(expr, rule["result_unit"])
+    expected = _unit_name(expected) if expected else ""
     if expected != unit and not (unit and expected and matches_with_pinyin(unit, expected)):
         return "uncertain", "check_unit"
     return "correct", "equation_match"
@@ -212,7 +232,8 @@ def grade_rows(key: dict, calls: list[dict]) -> dict:
         first = ids[0]
         rows = [(i, c, c.get("row_readings", {}).get(first, {})) for i, c in numbered
                 if first in c["field_ids"]]
-        distinct = (len(rows) == len({c["model"] for _, c, _ in rows}) ==
+        distinct = (not any(c.get("error") == "EvidenceMismatch" for _, c, _ in rows) and
+                    len(rows) == len({c["model"] for _, c, _ in rows}) ==
                     len({c.get("returned_model") or c["model"] for _, c, _ in rows}) == 3)
         observations = [_value(raw, rule) for _, _, raw in rows]
         clear = [v for v in observations if v is not None]
@@ -231,6 +252,8 @@ def grade_rows(key: dict, calls: list[dict]) -> dict:
             expr, unit = value
             if len(ids) == 1:
                 decisions = [_single(rule, expr, unit)]
+            elif len(ids) == 6 and not unit:
+                decisions = compound_rows.judge(rule, expr)
             elif not unit:
                 decisions = _linked(rule, expr)
             else:

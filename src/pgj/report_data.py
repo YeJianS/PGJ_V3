@@ -11,7 +11,7 @@ from typing import Any
 from urllib.parse import quote
 
 from .answer_key import CurriculumCatalog
-from .collector_feedback import question_numbers, student_verdicts
+from .collector_feedback import omission_info, question_numbers, student_verdicts
 from .report_bank import approved_keys, page_items, report_catalog, rule_answer
 from .service import _sha256_json, needs_teacher, visible_field
 from .storage import (
@@ -21,7 +21,6 @@ from .storage import (
     PGJStore,
 )
 from .time_utils import iso_to_epoch_seconds, to_beijing_iso
-
 
 _SCAN_STATES = {
     "archived_marked": "archived",
@@ -79,7 +78,7 @@ def _effective_verdicts(run: dict, overrides: dict[str, str]) -> tuple[dict[str,
             excluded.add(fid)
         else:
             verdicts[fid] = "uncertain" if verdict == "review" else verdict
-    return verdicts, len(excluded)
+    return verdicts, len(excluded) + len(run.get("ungraded_actions", []))
 
 
 def _graded_fields(
@@ -100,6 +99,8 @@ def _graded_fields(
     questions = run.get("display_questions", matched.get("questions", []))
     labels = {f["field_id"]: (q, f, i) for q in questions for i, f in enumerate(q["fields"], 1)}
     verdicts, result["excluded"] = _effective_verdicts(run, overrides)
+    if result["excluded"]:
+        result["omission_note"] = omission_info(run, questions).get("note", "")
     fields = result["fields"]
     for fid, number in question_numbers(questions, verdicts).items():
         if fid not in verdicts:

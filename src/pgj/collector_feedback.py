@@ -63,12 +63,29 @@ def omitted_labels(run: dict) -> list[str]:
     labels = {f["field_id"]: f"第{n}题 " + (f.get("prompt_label") or f"第{i}空")
               for n, q in zip(_question_numbers(questions), questions)
               for i, f in enumerate(q["fields"], 1) if f["field_id"] in excluded}
-    return [labels.get(fid, fid) for fid in run.get("excluded_fields") or []]
+    return [labels.get(fid, fid) for fid in run.get("excluded_fields") or []] + _action_labels(run, questions)
+
+
+def _action_labels(run: dict, questions: list[dict]) -> list[str]:
+    numbers = {q.get("question_id"): n for n, q in zip(_question_numbers(questions), questions)}
+    return [f"第{numbers[a['question_id']]}题{a['label']}" if a["question_id"] in numbers else a["label"]
+            for a in run.get("ungraded_actions", [])]
 
 
 def omission_info(run: dict, questions: list[dict]) -> dict:
     """No rubric, prompt text or internal IDs in the student-facing notice."""
     excluded = set(run.get("excluded_fields") or [])
+    actions = _action_labels(run, questions)
+    if actions:
+        other = _field_omissions(excluded, questions)
+        note = "、".join(actions) + "未批"
+        if other:
+            note = other["note"] + "，" + note
+        return {"short": f"未批{len(excluded) + len(actions)}处", "note": note}
+    return _field_omissions(excluded, questions)
+
+
+def _field_omissions(excluded: set, questions: list[dict]) -> dict:
     if not excluded:
         return {}
     numbers, covered = [], set()
@@ -92,10 +109,11 @@ def device_summary(run: dict, questions: list[dict], verdicts: dict[str, str]) -
     """The device only needs question numbers, never answer-key text."""
     omission = omission_info(run, questions)
     has_drawing = any(r.get("source") == "drawing" for r in run.get("records", {}).values())
-    covered = (run.get("excluded_fields") == [] and bool(verdicts)
-               and set(verdicts) == {f["field_id"] for q in questions for f in q["fields"]})
+    expected = {f["field_id"] for q in questions for f in q["fields"]} - set(run.get("not_required_fields", []))
+    covered = run.get("excluded_fields") == [] and not omission and bool(verdicts) and set(verdicts) == expected
     result = grade_summary(verdicts, question_numbers(questions, verdicts),
-                           objective_only=run.get("scope") == "objective" and not has_drawing and not covered)
+                           objective_only=run.get("scope") == "objective" and not has_drawing and not covered
+                           and not (omission and verdicts))
     if omission:
         if result["grade"] == "全对":
             result["grade"] = "已批全对"
@@ -126,7 +144,7 @@ def grade_summary(verdicts: dict[str, str], numbers: dict[str, str], *, objectiv
         grade = f"错{len(wrong)}题"
     if objective_only:
         if not verdicts:
-            return {"grade": "未评", "state": "ungraded", "summary": "本页没有可判的客观题",
+            return {"grade": "未评", "state": "ungraded", "summary": "本页暂无可自动批改的作答",
                     "incorrect_questions": [], "review_questions": []}
         parts.insert(0, "仅批客观题" if parts else "仅批客观题，均判对")
     if omitted:

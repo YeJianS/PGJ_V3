@@ -1,4 +1,4 @@
-"""Opt-in objective grading. No teacher decisions, no LLM judging and no request retries."""
+"""Evidence-based grading with optional independent text review and no request retries."""
 
 from __future__ import annotations
 
@@ -15,7 +15,10 @@ from typing import Any
 import httpx
 from dotenv import load_dotenv
 
+from . import independent_review as review
+from . import structured_answers as structured
 from . import written_equations as written
+from .answer_scope import annotate_scope, disputed_estimate, uses_written_view
 from .canonical import matches_with_pinyin, resolve_unit_spec
 from .collector_feedback import display_questions
 from .drawing_review import add_drawing_reviews, replay_drawing_reviews
@@ -45,7 +48,7 @@ from .service import GRADING_RUN_SCHEMA, _sha256_json
 from .time_utils import beijing_now_iso
 from .vlm import GLM_CHAT_ENDPOINT, VLMClient
 
-POLICY_VERSION = "objective-consensus-v7"
+POLICY_VERSION = "objective-consensus-v8"
 
 
 @dataclass(frozen=True)
@@ -55,6 +58,7 @@ class Readers:
     third: VLMClient
     digit_ocr: GLMDigitOCR | None = None
     recheck_empty_page: bool = False
+    independent_review: bool = False
 
     def __post_init__(self) -> None:
         if len({r.model for r in self.clients}) != 3:
@@ -86,6 +90,7 @@ class Readers:
             reader("glm-4.6v-flashx"),
             digit_ocr=GLMDigitOCR(ocr_key),
             recheck_empty_page=True,
+            independent_review=True,
         )
 
 
@@ -128,7 +133,7 @@ def _read(
                 max_tokens=8192 if thinking else 4096,
                 **({"enable_thinking": True} if thinking else {}),
             )
-    except (httpx.HTTPError, ValueError, RuntimeError, TimeoutError) as exc:
+    except (httpx.HTTPError, ValueError, RuntimeError, TimeoutError, KeyError, IndexError, TypeError) as exc:
         return {**meta, "error": type(exc).__name__, "readings": {}}
     readings = {} if view.kind == "layout" else read_fields(resp.parsed_json, ids)
     return {
@@ -142,12 +147,17 @@ def _read(
 
 
 def read_written_equations(reader: VLMClient, photo: bytes, key: dict) -> dict:
-    """One answer-free pass over the original photo for all supported equation rows."""
-    prompt, ids = written.written_prompt(key)
+    """One answer-free pass for all equation rows and other structured responses."""
+    prompt, ids = structured.prompt(key)
     if not ids:
         raise ValueError("没有可转写的列式")
     call = _read(reader, Evidence(written.KIND, photo, prompt, {}), ids)
-    return written.expand_call(call, written.equation_rules(key))
+    if structured.version(key) == structured.VERSION and "error" not in call:
+        expected = hashlib.sha256((reader.model + OBJECTIVE_SYSTEM + prompt).encode())
+        expected.update(photo)
+        if call["input_sha256"] != expected.hexdigest() or call["returned_model"] != reader.model:
+            call = {**call, "error": "EvidenceMismatch", "readings": {}}
+    return structured.expand_call({**call, "prompt_version": structured.version(key)}, key)
 
 
 def _winner(values: list[str | None]) -> str | None:
@@ -297,9 +307,11 @@ def _confirms_option(text: str, number: str) -> bool:
 
 
 def _grade_fields(
-    key: dict, calls: list[dict], views: list[Evidence], *, final: bool = True
+    key: dict, calls: list[dict], views: list[Evidence], *, final: bool = True,
+    check_estimates: bool = True,
 ) -> dict:
-    records = written.grade_rows(key, calls) if final else {}
+    records = {}
+    original = key
     # Reconciliation of single-slot responses must not mix in evidence for
     # whole equations or mistake the first box for an entire linked rule.
     key = _ordinary_key(key)
@@ -402,7 +414,10 @@ def _grade_fields(
         elif value == "" and verdict == "uncertain":
             reason = "required_blank"
         elif verdict == "incorrect":
-            measured = re.search(r"实测|测量|实际量", field.get("prompt_label") or "")
+            label = field.get("prompt_label") or ""
+            measured = re.search(r"实测|测量|实际量", label) or (
+                check_estimates and disputed_estimate(rule, field, value)
+            )
             if rule.get("length_terms") and sum_votes.count(value) != 3:
                 verdict, reason = "uncertain", "equation_conflict"
             elif measured:
@@ -445,6 +460,7 @@ def _grade_fields(
                 records[fid]["evidence_box"] = view.boxes[fid]
                 records[fid]["evidence_kind"] = view.kind
     if final:
+        records.update(structured.grade(original, calls, records))
         for fid in figure_targets(key, records):
             rec = records[fid]
             local = [r.value for r in evidence[fid] if r.view == "figure"]
@@ -460,37 +476,37 @@ def _grade_fields(
 
 
 def _ordinary_key(key: dict) -> dict:
-    return {**key, "rules": [{**r, "kind": "skip"} if r["kind"] == written.KIND else r
+    return {**key, "rules": [{**r, "kind": "skip"} if uses_written_view(r) else r
                              for r in key["rules"]]}
 
 
 def _validate_written_calls(key: dict, calls: list[dict], frozen: dict) -> None:
-    rules = written.equation_rules(key)
+    rules = structured.rules(key)
     reads = [c for c in calls if c["view"] == written.KIND]
     if not rules and not reads:
         return
     fields = [fid for r in rules for fid in r["field_ids"]]
-    prompt, row_ids = written.written_prompt(key)
+    prompt, row_ids = structured.prompt(key)
     digest = _sha256_json([OBJECTIVE_SYSTEM, prompt])
     if (not fields or len(reads) != 3 or [c["model"] for c in reads] != frozen.get("model")
             or any(set(fields).intersection(c["field_ids"]) for c in calls if c["view"] != written.KIND)):
         raise ValueError("列式读数缺失或来源不符")
     for call in reads:
-        if (call.get("prompt_version") != written.VERSION or call.get("prompt_sha256") != digest
+        if (call.get("prompt_version") != structured.version(key) or call.get("prompt_sha256") != digest
                 or call.get("image_sha256") != frozen["photo_sha256"] or call["field_ids"] != fields
                 or call.get("superseded")):
             raise ValueError("列式题位、提示词或图片不符")
         raw = {} if "error" in call else read_fields(call["output"], row_ids)
-        rebuilt = written.expand_call({"readings": raw}, rules)
+        rebuilt = structured.expand_call({"readings": raw}, key)
         if raw != call.get("row_readings") or rebuilt["readings"] != call.get("readings"):
             raise ValueError("列式证据与原响应不一致")
 
 
 def supplement_written_equations(run: dict, answer_key: dict, calls: list[dict]) -> dict:
-    """Append only omitted equations to a frozen run, without changing earlier decisions."""
+    """Append only omitted structured responses, without changing earlier decisions."""
     frozen = run["frozen_inputs"]
     key = objective_key(answer_key)
-    fields = [fid for r in written.equation_rules(key) for fid in r["field_ids"]]
+    fields = structured.field_ids(key)
     expected = {f["field_id"] for q in answer_key["questions"] for f in q["fields"]}
     omitted = run.get("excluded_fields") or []
     if (run.get("scope") != "objective" or frozen.get("answer_key_sha256") != _sha256_json(answer_key)
@@ -503,7 +519,7 @@ def supplement_written_equations(run: dict, answer_key: dict, calls: list[dict])
     previous = run["calls"]["objective"]
     combined = [*previous, *calls]
     _validate_written_calls(key, combined, frozen)
-    additions = written.grade_rows(key, combined)
+    additions = structured.grade(key, combined, run["records"])
     if set(additions) != set(fields):
         raise ValueError("列式补批范围不完整")
     totals = run["totals"].copy()
@@ -512,16 +528,23 @@ def supplement_written_equations(run: dict, answer_key: dict, calls: list[dict])
     totals["failed_calls"] += sum("error" in c for c in calls)
     supplement = {
         "created_at": beijing_now_iso(), "policy_version": POLICY_VERSION,
-        "prompt_version": written.VERSION, "field_ids": fields,
+        "prompt_version": structured.version(key), "field_ids": fields,
         "call_indices": list(range(len(previous), len(combined))), "previous_digest": _sha256_json(run),
     }
     updated = {
-        **run, "records": {**run["records"], **additions},
+        **run, "records": _defer_for_review({**run["records"], **additions}, run.get("photo_review") or {}),
         "excluded_fields": [fid for fid in run["excluded_fields"] if fid not in additions],
         "calls": {**run["calls"], "objective": combined}, "totals": totals,
         "supplements": [*run.get("supplements", []), supplement],
     }
-    replay_objective_records(updated, answer_key)
+    updated = annotate_scope(updated, key)
+    if structured.version(key) == structured.VERSION:
+        updated["frozen_inputs"] = {**frozen, "structured_evidence_sha256": _sha256_json(updated["calls"])}
+    if unpriced := sum(not c.get("usage", {}).get("total_tokens") for c in calls):
+        totals["unpriced_calls"] = totals.get("unpriced_calls", 0) + unpriced
+    replayed = replay_objective_records(updated, answer_key)
+    if any(replayed[f] != updated["records"][f] for f in additions):
+        raise ValueError("新增判定与冻结证据回放不符")
     return updated
 
 
@@ -545,6 +568,10 @@ def _defer_for_review(records: dict, audit: dict) -> dict:
             raise ValueError("原图复核题位或原因无效")
         records[fid] = {**records[fid], "verdict": "uncertain", "reason": item["reason"],
                         "review_required": True}
+    for fid, record in records.items():
+        if fid not in audit and audit.keys() & set(record.get("linked_fields", [])):
+            records[fid] = {**record, "verdict": "uncertain", "reason": "relation_incomplete",
+                            "review_required": True}
     return records
 
 
@@ -561,7 +588,7 @@ def replay_objective_records(run: dict, answer_key: dict) -> dict:
     # Old captures have no readings for newly supported solution areas.
     excluded = set(run.get("excluded_fields") or [])
     for rule in key["rules"]:
-        if (rule.get("length_terms") or rule["kind"] == written.KIND) and set(rule["field_ids"]) <= excluded:
+        if (rule.get("length_terms") or uses_written_view(rule)) and set(rule["field_ids"]) <= excluded:
             rule["kind"] = "skip"
     ids = set(objective_ids(key))
     calls = run["calls"]["objective"]
@@ -576,7 +603,20 @@ def replay_objective_records(run: dict, answer_key: dict) -> dict:
     ):
         raise ValueError("试批记录中的作答位或原图摘要不匹配")
     _validate_written_calls(key, calls, frozen)
-    records = _grade_fields(key, calls, [])
+    evidence_digest = frozen.get("structured_evidence_sha256")
+    typed = frozen.get("prompt_versions", {}).get(written.KIND) == structured.VERSION
+    if (evidence_digest or typed) and evidence_digest != _sha256_json(run["calls"]):
+        raise ValueError("结构化转写或独立复核记录与冻结证据不符")
+    # Historical scores must be reproducible with the policy used on that
+    # scan. The estimate/range conflict guard is new in version 8.
+    legacy = re.fullmatch(r"objective-consensus-v[1-7]", frozen.get("policy_version") or "")
+    records = _grade_fields(key, calls, [], check_estimates=not legacy)
+    version = frozen.get("prompt_versions", {}).get("text_review")
+    if version is not None or "text_review" in run["calls"]:
+        if version != review.VERSION or not isinstance(run["calls"].get("text_review"), list):
+            raise ValueError("独立复核版本不符")
+        records = review.reconcile(review.pending(key, records), records,
+                                   run["calls"]["text_review"], frozen["model"][:2])
     for fid, rec in records.items():
         for attr in ("evidence_kind", "evidence_box"):
             if attr in run["records"][fid]:
@@ -594,7 +634,7 @@ def grade_objective_submission(
 ) -> dict[str, Any]:
     key = objective_key(answer_key)
     ordinary = _ordinary_key(key)
-    written_rules = written.equation_rules(key)
+    written_rules = structured.rules(key)
     equation_text, equations = equation_prompt(key)
     sum_text, sums = sum_prompt(key)
     all_ids = objective_ids(key)
@@ -713,6 +753,11 @@ def grade_objective_submission(
                         collect((readers.primary, readers.second), view)
 
     records = _grade_fields(key, calls, views)
+    pending = review.pending(key, records) if readers.independent_review else []
+    text_calls = review.collect(readers.clients[:2], pending)
+    if text_calls:
+        records = review.reconcile(pending, records, text_calls, [r.model for r in readers.clients[:2]])
+    all_calls = [*calls, *text_calls]
     run = {
         "schema": GRADING_RUN_SCHEMA,
         "scope": "objective",
@@ -727,7 +772,8 @@ def grade_objective_submission(
             "answer_key_sha256": _sha256_json(answer_key),
             "model": [r.model for r in readers.clients],
             "prompt_versions": {"objective": OBJECTIVE_VERSION, **({"sum": SUM_VERSION} if sums else {}),
-                                **({written.KIND: written.VERSION} if written_rules else {})},
+                                **({written.KIND: structured.version(key)} if written_rules else {}),
+                                **({"text_review": review.VERSION} if text_calls else {})},
             **(
                 {"digit_ocr": [readers.digit_ocr.model, OCR_VERSION]}
                 if readers.digit_ocr
@@ -736,15 +782,20 @@ def grade_objective_submission(
             **({"recheck_empty_page": True} if readers.recheck_empty_page else {}),
             "policy_version": POLICY_VERSION,
         },
-        "calls": {"objective": calls},
+        "calls": {"objective": calls, **({"text_review": text_calls} if text_calls else {})},
         "totals": {
             "estimated_cost_cny": round(
-                sum(c.get("usage", {}).get("estimated_cost_cny", 0) for c in calls), 8
+                sum(c.get("usage", {}).get("estimated_cost_cny", 0) for c in all_calls), 8
             ),
-            "latency_ms": sum(c.get("usage", {}).get("latency_ms", 0) for c in calls),
-            "failed_calls": sum("error" in c for c in calls),
+            "latency_ms": sum(c.get("usage", {}).get("latency_ms", 0) for c in all_calls),
+            "failed_calls": sum("error" in c for c in all_calls),
         },
         "records": records,
     }
+    run = annotate_scope(run, key)
+    if written_rules and structured.version(key) == structured.VERSION:
+        run["frozen_inputs"]["structured_evidence_sha256"] = _sha256_json(run["calls"])
+    if unpriced := sum(not c.get("usage", {}).get("total_tokens") for c in all_calls):
+        run["totals"]["unpriced_calls"] = unpriced
     add_drawing_reviews(run, photo, answer_key, blank_photo=blank_photo)
     return run

@@ -1,0 +1,112 @@
+"""Distinguish independent responses, ungraded actions and printed examples."""
+
+from __future__ import annotations
+
+import re
+
+from .canonical import normalize_text
+
+
+def _text(s: str) -> str:
+    return normalize_text((s or "").strip(), math=False)
+
+
+def disputed_estimate(rule: dict, field: dict, value: str) -> bool:
+    """Defer a rejected estimate explicitly permitted by the same reviewed explanation."""
+    label = _text(field.get("prompt_label"))
+    basis = _text(rule.get("basis"))
+    if (rule.get("kind") != "integer" or "估计" not in label or "无唯一固定数值" not in basis
+            or not re.fullmatch(r"[0-9]{1,5}", value)):
+        return False
+    unit = re.search(r"(厘米|分米|毫米|米)$", label)
+    if not unit:
+        return False
+    u = unit[1]
+    if interval := re.search(rf"填写([0-9]{{1,5}})~([0-9]{{1,5}}){u}等[^。;]*合理估计均可", basis):
+        return int(interval[1]) <= int(value) <= int(interval[2])
+    choices = re.search(rf"填写((?:[0-9]{{1,5}}{u}、)+[0-9]{{1,5}}{u})等合理估计均可", basis)
+    return bool(choices and value + u in choices[1].split("、"))
+
+
+def printed_example(rule: dict, field: dict) -> bool:
+    """Only exempt an explicit, already printed example confirmed by both label and skip."""
+    if rule["kind"] != "skip" or len(rule["field_ids"]) != 1:
+        return False
+    example = re.fullmatch(
+        r"底页已经印出乘法示例([0-9]{1,4}×[0-9]{1,4}),此处不计分。", _text(rule.get("basis"))
+    )
+    return bool(example and _text(field.get("prompt_label")) == f"乘法:___(示例已给出{example[1]})"
+                and _text(field.get("display_template")) == "乘法:{{slot}}"
+                and not field.get("question_text"))
+
+
+def independent_number(rule: dict, question: dict, field: dict) -> dict | None:
+    """A direction to circle items need not exclude a separate parenthesized count."""
+    title = re.sub(r"^[0-9]+[.、]", "", _text(question.get("title")))
+    template = _text(field.get("display_template"))
+    label = _text(field.get("prompt_label"))
+    if (title not in ("圈一圈,填一填。", "圈一圈,填一填")
+            or rule["kind"] != "integer" or len(rule["field_ids"]) != 1
+            or field.get("slot_kind") != "integer" or type(rule.get("expected")) is not int
+            or rule.get("unit") or question.get("stem") or field.get("question_text")
+            or field.get("response_mode", question.get("response_mode")) is not None
+            or not re.fullmatch(r"[^(){}]*\(\{\{slot\}\}\)[^(){}]*", template)
+            or re.search(r"圈|图|画|涂|线|标记|勾|划", label)
+            or template.replace("{{slot}}", "") != label):
+        return None
+    return {**rule, "independent_number": True, "pending_action": "圈画"}
+
+
+def drawing_count(rule: dict, question: dict, field: dict) -> dict | None:
+    """A closed ring of equal intervals can have a separate multiplication answer."""
+    if (rule["kind"] != "open_question" or len(rule["field_ids"]) != 1
+            or rule.get("requires_solution") is not True or rule.get("ordered_factors") is not True
+            or rule.get("unit") or len(question["fields"]) != 1 or question.get("stem")
+            or field.get("slot_kind") != "open_question"
+            or field.get("response_mode", question.get("response_mode")) is not None):
+        return None
+    basis = _text(rule.get("basis"))
+    m = re.fullmatch(
+        r"闭合圆圈上逐个核对为([1-9][0-9]?)个圆,形成\1个相邻间隔,每个间隔画([1-9])颗星,"
+        r"按每份数×份数列\2×\1=([1-9][0-9]{0,2});画星操作仍待处理。", basis,
+    )
+    if not m or int(m[1]) < 3 or int(m[1]) * int(m[2]) != int(m[3]):
+        return None
+    title = re.sub(r"^[0-9]+[.、]", "", _text(question.get("title")))
+    cn = "零一二三四五六七八九"[int(m[2])]
+    stem = rf"在每两个○之间画[{cn}{m[2]}{'两' if m[2]=='2' else ''}]颗☆,共要画多少颗☆\?"
+    if (not re.fullmatch(stem, title) or title != _text(field.get("question_text"))
+            or _text(field.get("prompt_label")) != "共要画多少颗☆"):
+        return None
+    return {**rule, "kind": "written_equation", "equation_examples": [f"{m[2]}×{m[1]}={m[3]}"],
+            "printed_unit": "", "result_unit": "颗", "pending_action": "画图",
+            "position_hint": "本题求总数的手写算式"}
+
+
+def annotate_scope(run: dict, key: dict) -> dict:
+    """Keep non-answer and action metadata separate from per-field grading records."""
+    ignored = [r["field_ids"][0] for r in key["rules"] if r.get("printed_example")]
+    actions = {fid: r["pending_action"] for r in key["rules"] if r.get("pending_action")
+               for fid in r["field_ids"] if fid in run["records"]}
+    extra = []
+    for q in key["questions"]:
+        labels = dict.fromkeys(actions[f["field_id"]] for f in q["fields"] if f["field_id"] in actions)
+        for label in labels:
+            extra.append({"question_id": q["question_id"], "label": label})
+    if ignored:
+        run = {**run, "not_required_fields": ignored,
+               "excluded_fields": [fid for fid in run["excluded_fields"] if fid not in ignored]}
+    if extra:
+        run = {**run, "ungraded_actions": extra}
+    return run
+
+
+def has_omissions(run: dict) -> bool:
+    return bool(run.get("excluded_fields") or run.get("ungraded_actions"))
+
+
+def uses_written_view(rule: dict) -> bool:
+    """These rules share one independent, answer-free view per reader and photo."""
+    return rule["kind"] in ("written_equation", "number_relation", "formula_pair", "worked_solution", "fact_family") or bool(
+        rule["kind"] != "skip" and (rule.get("extra_choice") or rule.get("independent_number"))
+    )

@@ -27,19 +27,25 @@ from .answer_key import (
     render_teacher_review_markdown,
     validate_answer_key,
 )
+from .answer_scope import has_omissions
+from .collector_feedback import (
+    device_summary,
+    omitted_labels,
+    question_numbers,
+    student_verdicts,
+)
 from .drafter import (
     draft_answer_key_from_blank_page,
     materialize_question_figures,
     normalize_blank_image_bytes,
 )
-from .collector_feedback import device_summary, omitted_labels, question_numbers, student_verdicts
 from .report_data import class_report_data
 from .service import _sha256_json, build_exception_list, needs_teacher, visible_field
-from .storage import PGJStore, UNASSIGNED_WORKBOOK_ID
+from .storage import UNASSIGNED_WORKBOOK_ID, PGJStore
 from .visual_audit import (
-    locate_blank_page_slots,
     ReviewImageCache,
     ScanBoxCache,
+    locate_blank_page_slots,
     scan_region,
 )
 from .vlm import VLMClient
@@ -1010,7 +1016,7 @@ def create_app(
             )
             ps["submissions"] += 1
             ovs = sub["overrides"]
-            sub_has_exc = bool(sub["run"].get("excluded_fields")) or not sub["run"]["records"]
+            sub_has_exc = has_omissions(sub["run"]) or not sub["run"]["records"]
             for fid, rec in sub["run"]["records"].items():
                 if not visible_field(rec):
                     continue
@@ -1203,7 +1209,7 @@ def create_app(
                 row_status = "incorrect" if inc_f > 0 else ("uncertain" if unc_f > 0 else "clean")
                 if not tot_f:
                     row_status = "ungraded"
-                elif row_status == "clean" and sub["run"].get("excluded_fields"):
+                elif row_status == "clean" and has_omissions(sub["run"]):
                     row_status = "partial"
                 page_roster_rows.append(
                     {
