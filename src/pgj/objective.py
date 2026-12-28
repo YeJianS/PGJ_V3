@@ -8,7 +8,9 @@ from typing import Any
 
 from .answer_key import build_transcription_checklist
 from .canonical import is_standard_unit_choice, normalize_unit_reading
+from .equation_rules import project_equation
 from .length_sum import length_rule, normalize_sum
+from .written_equations import KIND as WRITTEN_EQUATION
 
 OBJECTIVE_VERSION = "objective-page-v1"
 OBJECTIVE_SYSTEM = (
@@ -68,22 +70,29 @@ def objective_key(answer_key: dict[str, Any]) -> dict[str, Any]:
     """Project a key to objective fields without renumbering or editing the approved key."""
     excluded = set()
     fields = {}
+    parents = {}
     for q in answer_key["questions"]:
         title = q.get("title") or ""
         for f in q["fields"]:
             fields[f["field_id"]] = f
+            parents[f["field_id"]] = q
             action = f.get("response_mode", q.get("response_mode"))
             if action is not None:
                 if action != "objective":
                     excluded.add(f["field_id"])
             elif _DRAW_ACTION.search(title) or _DRAW_ACTION.search(f.get("prompt_label") or ""):
                 excluded.add(f["field_id"])
-    rules = [
-        {**r, "kind": "skip"}
-        if excluded.intersection(r["field_ids"])
-        else _objective_rule(r, fields[r["field_ids"][0]], approved=answer_key.get("status") == "teacher_approved")
-        for r in answer_key["rules"]
-    ]
+    approved = answer_key.get("status") == "teacher_approved"
+    rules = []
+    for r in answer_key["rules"]:
+        if excluded.intersection(r["field_ids"]):
+            rules.append({**r, "kind": "skip"})
+            continue
+        first = r["field_ids"][0]
+        projected = _objective_rule(r, fields[first], approved=approved)
+        if approved and projected["kind"] == "skip" and r["kind"] == "open_question":
+            projected = project_equation(r, parents[first]) or projected
+        rules.append(projected)
     codes = {r["field_ids"][0] for r in rules if r.get("fixed_code")}
     questions = [
         {**q, "fields": [{**f, "slot_kind": "choice"} if f["field_id"] in codes else f for f in q["fields"]]}
@@ -93,12 +102,14 @@ def objective_key(answer_key: dict[str, Any]) -> dict[str, Any]:
 
 
 def objective_ids(key: dict[str, Any]) -> list[str]:
-    return [fid for r in key["rules"] if r["kind"] in ("integer", "choice") for fid in r["field_ids"]]
+    return [fid for r in key["rules"] if r["kind"] in ("integer", "choice", WRITTEN_EQUATION)
+            for fid in r["field_ids"]]
 
 
 def page_prompt(key: dict[str, Any]) -> str:
     # Some keys have text labels, others have only legacy approximate row positions.
-    rules = [{**r, "kind": "skip"} if r.get("fixed_equation") or r.get("length_terms") else r
+    rules = [{**r, "kind": "skip"} if r.get("fixed_equation") or r.get("length_terms")
+             or r["kind"] == WRITTEN_EQUATION else r
              for r in key["rules"]]
     questions = [
         {

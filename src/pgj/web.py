@@ -587,7 +587,8 @@ def create_app(
         if scope == "question":
             return {"question_box": box, "exif_transposed": True, "context_only": True}
         # A printed opening takes priority over a legacy box spanning adjacent rows.
-        if scope != "field" and fid in (cached.get("focus_boxes") or {}):
+        written = scope == "line" and records.get(fid, {}).get("method") == "written_line"
+        if scope != "field" and not written and fid in (cached.get("focus_boxes") or {}):
             return cached
         if box:
             return {"focus_boxes": {fid: box}, "exif_transposed": True, "nearby": scope == "nearby"}
@@ -1393,10 +1394,14 @@ def create_app(
             from .review_context import guard_diagram_slots, scan_slots
 
             questions = scan_questions(sub)
+            records = sub["run"]["records"]
             lines = tuple(f["field_id"] for q in questions for f in q["fields"]
-                          if sub["run"]["records"].get(f["field_id"], {}).get("kind") == "open_question"
+                          if records.get(f["field_id"], {}).get("kind") == "open_question"
                           and any(s in (f.get("prompt_label") or "") for s in ("总长", "周长")))
-            return guard_diagram_slots(questions, scan_slots(blank, photo, points, lines), labeled=labeled)
+            written = tuple(fid for fid, rec in records.items() if rec.get("method") == "written_line")
+            slots = (scan_slots(blank, photo, points, lines, written_lines=written) if written
+                     else scan_slots(blank, photo, points, lines))
+            return guard_diagram_slots(questions, slots, labeled=labeled)
         except ImportError:
             return {}
 

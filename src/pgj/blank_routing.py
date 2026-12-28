@@ -210,7 +210,7 @@ def blank_review_reason(run: dict) -> str | None:
         for fid, r in readings.items():
             if fid not in votes or r.get("status") != "blank" or r.get("literal") != "" or r.get("correction"):
                 return None
-            if call.get("view") in ("page", "sum", "equation"):
+            if call.get("view") in ("page", "sum", "equation", "written_equation"):
                 model = call.get("model")
                 if call.get("image_sha256") != frozen.get("photo_sha256") or model in votes[fid]:
                     return None

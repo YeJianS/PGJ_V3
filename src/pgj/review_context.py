@@ -216,6 +216,61 @@ def _solution_line(bars, scan, matrix, anchor):
     return "line", box.astype(int).tolist()
 
 
+@lru_cache(maxsize=6)
+def _written_underlines(blank: Path):
+    """Keep each isolated baseline intact, including slightly sloping printed lines."""
+    ink, _ = _blank_slots(blank)
+    mask = cv.threshold(ink, 24, 255, cv.THRESH_BINARY)[1]
+    _, labels, stats, _ = cv.connectedComponentsWithStats(mask)
+    bars = []
+    for k, (x, y, w, h, _) in enumerate(stats[1:].tolist(), 1):
+        if w < 160 or h > 0.05 * w + 5:
+            continue
+        ys, xs = np.nonzero(labels[y:y + h, x:x + w] == k)
+        slope, intercept = np.polyfit(xs, ys, 1)
+        # A diagram edge with tick marks, a border or a brace is not a solution line.
+        if abs(slope) > 0.05 or np.max(np.abs(ys - (xs * slope + intercept))) > 2.5:
+            continue
+        bars.append((x, round(y + intercept + slope * w / 2), w))
+    return bars
+
+
+def _written_line(bars, scan, matrix, anchor):
+    """Verify a full-width stroke on the scan within a narrow band around the printed line."""
+    ax, ay = anchor[0], anchor[1] * 1.5
+    matches = [(x, y, w) for x, y, w in bars if x + 20 < ax < x + w - 20 and 0 <= y - ay <= 65]
+    if len(matches) != 1:
+        return None
+    x, y, w = matches[0]
+    start = max(0, y - 26)
+    band = scan[start:y + 27, x + 12:x + w - 12]
+    # Slight page curl and registration error can change the local slope.
+    ink = cv.dilate(band, np.ones((7, 1), np.uint8))
+    width = band.shape[1]
+    limit = min(0.06, 26 / width)
+    slopes = np.linspace(-limit, limit, 13)
+    xx = np.arange(width)
+    offsets = np.rint(slopes[:, None] * (xx - width / 2)).astype(int)
+    radius = int(offsets.max())
+    centers = np.arange(radius, len(band) - radius)
+    if not len(centers):
+        return None
+    samples = centers[:, None, None] + offsets
+    support = (ink[samples, xx] > 24).mean(axis=2)
+    row, col = np.unravel_index(np.argmax(support), support.shape)
+    if support[row, col] < .80 or np.any(support[np.abs(centers - centers[row]) > 10] >= .80):
+        return None
+    baseline = start + centers[row]
+    points = np.float32([[[
+        u, (baseline + slopes[col] * (u - x - w / 2) + dy) / 1.5
+    ] for u in (x - 8, x + w + 8) for dy in (-57, 18)]])
+    corners = cv.perspectiveTransform(points, matrix)[0]
+    box = np.rint([*corners.min(axis=0), *corners.max(axis=0)])
+    if (box < 0).any() or (box > 1000).any():
+        return None
+    return "line", box.astype(int).tolist()
+
+
 def _local_box(ink, scan, matrix, slots, anchor):
     # Match a band containing neighboring rows. At curled edges, the global
     # projection can be off by half a line and adjacent prompts can be identical.
@@ -258,15 +313,17 @@ def _local_box(ink, scan, matrix, slots, anchor):
 
 
 @lru_cache(maxsize=256)
-def scan_slots(blank: Path, photo: Path, anchors: tuple, line_ids: tuple = ()) -> dict:
+def scan_slots(blank: Path, photo: Path, anchors: tuple, line_ids: tuple = (),
+               written_lines: tuple[str, ...] = ()) -> dict:
     """Map printed slots to this scan, independently of grades and answer values."""
     try:
-        return _scan_slots(blank, photo, anchors, line_ids)
+        return _scan_slots(blank, photo, anchors, line_ids, written_lines)
     except (cv.error, OSError, ValueError):
         return {}
 
 
-def _scan_slots(blank: Path, photo: Path, anchors: tuple, line_ids: tuple = ()) -> dict:
+def _scan_slots(blank: Path, photo: Path, anchors: tuple, line_ids: tuple = (),
+                written_lines: tuple[str, ...] = ()) -> dict:
     match = _alignment(blank, photo)
     if match is None:
         return {}
@@ -277,8 +334,12 @@ def _scan_slots(blank: Path, photo: Path, anchors: tuple, line_ids: tuple = ()) 
     ink, slots = _blank_slots(blank)
     regions = {}
     for fid, x, y in anchors:
-        result = (_solution_line(_underlines(blank), scan, matrix, (x, y)) if fid in line_ids
-                  else _local_box(ink, scan, matrix, slots, (x, y)))
+        if fid in written_lines:
+            result = _written_line(_written_underlines(blank), scan, matrix, (x, y))
+        elif fid in line_ids:
+            result = _solution_line(_underlines(blank), scan, matrix, (x, y))
+        else:
+            result = _local_box(ink, scan, matrix, slots, (x, y))
         if result:
             regions[fid] = result
     # Two different field IDs mapped to the same printed opening are ambiguous.

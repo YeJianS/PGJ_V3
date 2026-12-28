@@ -92,8 +92,10 @@ def device_summary(run: dict, questions: list[dict], verdicts: dict[str, str]) -
     """The device only needs question numbers, never answer-key text."""
     omission = omission_info(run, questions)
     has_drawing = any(r.get("source") == "drawing" for r in run.get("records", {}).values())
+    covered = (run.get("excluded_fields") == [] and bool(verdicts)
+               and set(verdicts) == {f["field_id"] for q in questions for f in q["fields"]})
     result = grade_summary(verdicts, question_numbers(questions, verdicts),
-                           objective_only=run.get("scope") == "objective" and not has_drawing)
+                           objective_only=run.get("scope") == "objective" and not has_drawing and not covered)
     if omission:
         if result["grade"] == "全对":
             result["grade"] = "已批全对"

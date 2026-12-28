@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 from dotenv import load_dotenv
 
+from . import written_equations as written
 from .canonical import matches_with_pinyin, resolve_unit_spec
 from .collector_feedback import display_questions
 from .drawing_review import add_drawing_reviews, replay_drawing_reviews
@@ -44,7 +45,7 @@ from .service import GRADING_RUN_SCHEMA, _sha256_json
 from .time_utils import beijing_now_iso
 from .vlm import GLM_CHAT_ENDPOINT, VLMClient
 
-POLICY_VERSION = "objective-consensus-v6"
+POLICY_VERSION = "objective-consensus-v7"
 
 
 @dataclass(frozen=True)
@@ -100,7 +101,7 @@ def _read(
         "model": reader.model,
         "view": view.kind,
         "field_ids": ids,
-        "prompt_version": SUM_VERSION if view.kind == "sum" else OBJECTIVE_VERSION,
+        "prompt_version": {"sum": SUM_VERSION, written.KIND: written.VERSION}.get(view.kind, OBJECTIVE_VERSION),
         "image_sha256": hashlib.sha256(view.image).hexdigest(),
         "prompt_sha256": _sha256_json([OBJECTIVE_SYSTEM, view.prompt]),
     }
@@ -138,6 +139,15 @@ def _read(
         "readings": readings,
         "output": resp.parsed_json,
     }
+
+
+def read_written_equations(reader: VLMClient, photo: bytes, key: dict) -> dict:
+    """One answer-free pass over the original photo for all supported equation rows."""
+    prompt, ids = written.written_prompt(key)
+    if not ids:
+        raise ValueError("没有可转写的列式")
+    call = _read(reader, Evidence(written.KIND, photo, prompt, {}), ids)
+    return written.expand_call(call, written.equation_rules(key))
 
 
 def _winner(values: list[str | None]) -> str | None:
@@ -289,7 +299,10 @@ def _confirms_option(text: str, number: str) -> bool:
 def _grade_fields(
     key: dict, calls: list[dict], views: list[Evidence], *, final: bool = True
 ) -> dict:
-    records = {}
+    records = written.grade_rows(key, calls) if final else {}
+    # Reconciliation of single-slot responses must not mix in evidence for
+    # whole equations or mistake the first box for an entire linked rule.
+    key = _ordinary_key(key)
     metadata = {f["field_id"]: (q, f) for q in key["questions"] for f in q["fields"]}
     evidence = observations(key, calls, final=final)
     # Collect all requested evidence before reconsidering an unresolved reading.
@@ -446,6 +459,95 @@ def _grade_fields(
     return records
 
 
+def _ordinary_key(key: dict) -> dict:
+    return {**key, "rules": [{**r, "kind": "skip"} if r["kind"] == written.KIND else r
+                             for r in key["rules"]]}
+
+
+def _validate_written_calls(key: dict, calls: list[dict], frozen: dict) -> None:
+    rules = written.equation_rules(key)
+    reads = [c for c in calls if c["view"] == written.KIND]
+    if not rules and not reads:
+        return
+    fields = [fid for r in rules for fid in r["field_ids"]]
+    prompt, row_ids = written.written_prompt(key)
+    digest = _sha256_json([OBJECTIVE_SYSTEM, prompt])
+    if (not fields or len(reads) != 3 or [c["model"] for c in reads] != frozen.get("model")
+            or any(set(fields).intersection(c["field_ids"]) for c in calls if c["view"] != written.KIND)):
+        raise ValueError("列式读数缺失或来源不符")
+    for call in reads:
+        if (call.get("prompt_version") != written.VERSION or call.get("prompt_sha256") != digest
+                or call.get("image_sha256") != frozen["photo_sha256"] or call["field_ids"] != fields
+                or call.get("superseded")):
+            raise ValueError("列式题位、提示词或图片不符")
+        raw = {} if "error" in call else read_fields(call["output"], row_ids)
+        rebuilt = written.expand_call({"readings": raw}, rules)
+        if raw != call.get("row_readings") or rebuilt["readings"] != call.get("readings"):
+            raise ValueError("列式证据与原响应不一致")
+
+
+def supplement_written_equations(run: dict, answer_key: dict, calls: list[dict]) -> dict:
+    """Append only omitted equations to a frozen run, without changing earlier decisions."""
+    frozen = run["frozen_inputs"]
+    key = objective_key(answer_key)
+    fields = [fid for r in written.equation_rules(key) for fid in r["field_ids"]]
+    expected = {f["field_id"] for q in answer_key["questions"] for f in q["fields"]}
+    omitted = run.get("excluded_fields") or []
+    if (run.get("scope") != "objective" or frozen.get("answer_key_sha256") != _sha256_json(answer_key)
+            or not frozen.get("photo_sha256") or not fields
+            or not set(fields).issubset(omitted) or len(set(omitted)) != len(omitted)
+            or set(omitted).intersection(run["records"])
+            or (set(omitted) | set(run["records"])) != expected or len(calls) != 3
+            or any(c.get("view") != written.KIND for c in calls)):
+        raise ValueError("只能补入同一已审答案表中尚未批改的列式")
+    previous = run["calls"]["objective"]
+    combined = [*previous, *calls]
+    _validate_written_calls(key, combined, frozen)
+    additions = written.grade_rows(key, combined)
+    if set(additions) != set(fields):
+        raise ValueError("列式补批范围不完整")
+    totals = run["totals"].copy()
+    for name in ("estimated_cost_cny", "latency_ms"):
+        totals[name] = round(totals[name] + sum(c.get("usage", {}).get(name, 0) for c in calls), 8)
+    totals["failed_calls"] += sum("error" in c for c in calls)
+    supplement = {
+        "created_at": beijing_now_iso(), "policy_version": POLICY_VERSION,
+        "prompt_version": written.VERSION, "field_ids": fields,
+        "call_indices": list(range(len(previous), len(combined))), "previous_digest": _sha256_json(run),
+    }
+    updated = {
+        **run, "records": {**run["records"], **additions},
+        "excluded_fields": [fid for fid in run["excluded_fields"] if fid not in additions],
+        "calls": {**run["calls"], "objective": combined}, "totals": totals,
+        "supplements": [*run.get("supplements", []), supplement],
+    }
+    replay_objective_records(updated, answer_key)
+    return updated
+
+
+_AUDIT_REASONS = {"photo_blank", "photo_symbol", "photo_unit", "photo_digits", "photo_equation"}
+
+
+def request_photo_review(run: dict, reasons: dict[str, str]) -> dict:
+    """Preserve the original machine records. An audit can defer a grade, never decide it."""
+    audit = dict(run.get("photo_review") or {})
+    for fid, reason in reasons.items():
+        if fid in audit or fid not in run["records"] or reason not in _AUDIT_REASONS:
+            raise ValueError("原图复核请求无效")
+        audit[fid] = {"original": run["records"][fid], "reason": reason}
+    return {**run, "photo_review": audit, "records": _defer_for_review(run["records"], audit)}
+
+
+def _defer_for_review(records: dict, audit: dict) -> dict:
+    records = records.copy()
+    for fid, item in audit.items():
+        if fid not in records or item.get("reason") not in _AUDIT_REASONS:
+            raise ValueError("原图复核题位或原因无效")
+        records[fid] = {**records[fid], "verdict": "uncertain", "reason": item["reason"],
+                        "review_required": True}
+    return records
+
+
 def replay_objective_records(run: dict, answer_key: dict) -> dict:
     """Reconcile a saved objective run in memory, without images, model calls or overrides."""
     frozen = run.get("frozen_inputs", {})
@@ -457,8 +559,9 @@ def replay_objective_records(run: dict, answer_key: dict) -> dict:
         raise ValueError("需要同一份客观题试批记录和当次答案表")
     key = objective_key(answer_key)
     # Old captures have no readings for newly supported solution areas.
+    excluded = set(run.get("excluded_fields") or [])
     for rule in key["rules"]:
-        if rule.get("length_terms") and rule["field_ids"][0] in run.get("excluded_fields", []):
+        if (rule.get("length_terms") or rule["kind"] == written.KIND) and set(rule["field_ids"]) <= excluded:
             rule["kind"] = "skip"
     ids = set(objective_ids(key))
     calls = run["calls"]["objective"]
@@ -466,18 +569,19 @@ def replay_objective_records(run: dict, answer_key: dict) -> dict:
     if ids.intersection(drawing) or set(run["records"]) != ids | set(drawing) or any(
         not ids.issuperset(c["field_ids"])
         or (
-            c["view"] in ("page", "equation", "sum", "check", "layout")
+            c["view"] in ("page", "equation", "sum", "check", "layout", written.KIND)
             and c["image_sha256"] != frozen["photo_sha256"]
         )
         for c in calls
     ):
         raise ValueError("试批记录中的作答位或原图摘要不匹配")
+    _validate_written_calls(key, calls, frozen)
     records = _grade_fields(key, calls, [])
     for fid, rec in records.items():
         for attr in ("evidence_kind", "evidence_box"):
             if attr in run["records"][fid]:
                 rec[attr] = run["records"][fid][attr]
-    return {**records, **drawing}
+    return _defer_for_review({**records, **drawing}, run.get("photo_review") or {})
 
 
 def grade_objective_submission(
@@ -489,10 +593,12 @@ def grade_objective_submission(
     blank_photo: bytes | None = None,
 ) -> dict[str, Any]:
     key = objective_key(answer_key)
+    ordinary = _ordinary_key(key)
+    written_rules = written.equation_rules(key)
     equation_text, equations = equation_prompt(key)
     sum_text, sums = sum_prompt(key)
     all_ids = objective_ids(key)
-    ids = [fid for fid in all_ids if fid not in equations and fid not in sums]
+    ids = [fid for fid in objective_ids(ordinary) if fid not in equations and fid not in sums]
     photo = image_path.read_bytes()
     excluded = [
         f["field_id"]
@@ -504,7 +610,7 @@ def grade_objective_submission(
     views = []
     if all_ids:
         page = Evidence("page", photo, page_prompt(key), {})
-        views = evidence_views(photo, key)
+        views = evidence_views(photo, ordinary) if ids else []
         with ThreadPoolExecutor(max_workers=3) as pool:
 
             def collect(clients: tuple, view: Evidence) -> None:
@@ -528,6 +634,9 @@ def grade_objective_submission(
                         prior["superseded"] = True
                         calls.append(_read(readers.third, view, fields, thinking=True))
 
+            if written_rules:
+                futures = [pool.submit(read_written_equations, reader, photo, key) for reader in readers.clients]
+                calls.extend(future.result() for future in futures)
             if sums:
                 collect(readers.clients, Evidence("sum", photo, sum_text, {fid: [] for fid in sums}))
             if equations:
@@ -617,7 +726,8 @@ def grade_objective_submission(
             "photo_sha256": hashlib.sha256(photo).hexdigest(),
             "answer_key_sha256": _sha256_json(answer_key),
             "model": [r.model for r in readers.clients],
-            "prompt_versions": {"objective": OBJECTIVE_VERSION, **({"sum": SUM_VERSION} if sums else {})},
+            "prompt_versions": {"objective": OBJECTIVE_VERSION, **({"sum": SUM_VERSION} if sums else {}),
+                                **({written.KIND: written.VERSION} if written_rules else {})},
             **(
                 {"digit_ocr": [readers.digit_ocr.model, OCR_VERSION]}
                 if readers.digit_ocr

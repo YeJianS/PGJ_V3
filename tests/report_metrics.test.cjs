@@ -68,10 +68,21 @@ test("an approved uncollected page does not alter overall coverage",()=>{
   assert.equal(data.fields.length,2);
 });
 
-test("partial scans never count as clean and an error survives pending fields",()=>{
+test("a correct objective page counts as clean only with confirmed full coverage",()=>{
   const stats=M.totals([field("z","correct")]);
+  assert.equal(M.status({stats,objective_only:true,excluded:0}),"clean");
+  assert.equal(M.status({stats,objective_only:true,excluded:16}),"partial");
   assert.equal(M.status({stats,excluded:1}),"partial");
+  // Older objective responses may not have supplied a coverage count.
   assert.equal(M.status({stats,objective_only:true}),"partial");
   assert.equal(M.status({stats}),"clean");
+});
+
+test("incomplete or unassessed pages retain errors, review and ungraded states",()=>{
+  const base={objective_only:true,excluded:3};
+  assert.equal(M.status({...base,stats:M.totals([field("a","incorrect")])}),"wrong");
+  assert.equal(M.status({...base,stats:M.totals([field("b","uncertain")])}),"review");
+  assert.equal(M.status({...base,stats:M.totals([]),state:"ungraded"}),"ungraded");
+  assert.equal(M.status({...base,excluded:0,stats:M.totals([field("z","correct")]),state:"review"}),"review");
   assert.equal(M.status({stats:{wrong:2,pending:1}}),"wrong");
 });

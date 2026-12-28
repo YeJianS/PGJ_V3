@@ -2,7 +2,7 @@
 window.LearningReport = (() => {
   const M = ReportMetrics;
   const tabs = {page:"当页全班", book:"整册趋势", topic:"知识点与素养", student:"学生与错题本", paper:"题库组卷"};
-  const states = {clean:"全对", partial:"已批部分对", wrong:"有错", review:"待核", missing:"未采集",
+  const states = {clean:"全对", partial:"已批全对", wrong:"有错", review:"待核", missing:"未采集",
     archived:"已归档", grading:"批改中", error:"异常", ungraded:"未评", graded:"已批"};
   const dimensions = {knowledge:"知识点",competencies:"核心素养"};
   const root = () => document.getElementById("report");
@@ -143,7 +143,7 @@ window.LearningReport = (() => {
     if (state.tab==="paper") paper.render(body);
     else {
       const view = {page:pageView, book:bookView, topic:topicView, student:studentView}[state.tab];
-      body.innerHTML = view() + `<p class="rp-muted rp-note">整册只统计有采集记录的页，按在籍名单、每人每页首份有效记录及教师复核结果计算。正确率 = 对格 ÷ 已判对错格，待核率 = 待核格 ÷（已判对错格 + 待核格）。未批项、归档和未采集不计分。“—”表示没有可计算的样本。仅批客观题时，结果不代表整页。</p>`;
+      body.innerHTML = view() + `<p class="rp-muted rp-note">整册只统计有采集记录的页，按在籍名单、每人每页首份有效记录及教师复核结果计算。正确率 = 对格 ÷ 已判对错格，待核率 = 待核格 ÷（已判对错格 + 待核格）。未批项、归档和未采集不计分。“—”表示没有可计算的样本。“已批全对”只表示已批的作答全部正确。</p>`;
     }
     if (state.resetMessage) {notify(state.resetMessage);delete state.resetMessage;}
   }
@@ -236,6 +236,7 @@ window.LearningReport = (() => {
     if (!a.length) a.push(states[M.status(r)] || "未评");
     return a.join(" · ");
   }
+  const omitted = r => r.excluded ? "未批"+r.excluded+"处" : "";
   function resultTools(r) {
     return row(photo(r.photo_url)+(r.archive_url && r.archive_url!==r.photo_url ? photo(r.archive_url,"归档图"):"")+
       (r.submission_id ? btn("改页码","correct",r.submission_id)+btn("改学号","reassign",r.student_id):""));
@@ -254,7 +255,8 @@ window.LearningReport = (() => {
     const seats=filtered.map(r=>`<button data-rp="student" data-v="${esc(r.student_id)}"
         class="rp-seat is-${M.status(r)}" title="${esc(label(r.student))} · 点击查看个人学情">
         <b>${esc(label(r.student))}</b>
-        <span>${esc(statusText(r))}${r.submissions.length>1?" ×"+r.submissions.length:""}</span></button>`).join("");
+        <span>${esc(statusText(r))}${r.submissions.length>1?" ×"+r.submissions.length:""}</span>
+        ${r.excluded?muted(omitted(r)):""}</button>`).join("");
     const list=()=>table(["学生","状态","已判正确率","对 / 错 / 待核","错题与范围","原图与更正"],filtered.map(r=>[
       studentLink(r.student_id),esc(statusText(r))+(r.submissions.length>1?btn("重复 ×"+r.submissions.length,"reassign",r.student_id):""),
       ratio(r.stats),[r.stats.right,r.stats.wrong,r.stats.pending].join(" / "),
@@ -266,7 +268,7 @@ window.LearningReport = (() => {
       btn(state.mode==="grid"?"明细与更正":"返回完成图","mode"));
   }
   function scope(r) {
-    return [r.objective_only?"仅客观题":"",r.excluded?"未批 "+r.excluded+" 项":""].filter(Boolean).join(" · ");
+    return [r.objective_only?"客观题模式":"",omitted(r)].filter(Boolean).join(" · ");
   }
   const captured = p => p.results.filter(r=>r.state!=="missing").length;
   function pageView() {
@@ -519,7 +521,8 @@ window.LearningReport = (() => {
           (lead?row(btn(state.notebook?"查看所选维度错题":"查看这类错题","focusWrong",state.notebook||aspect("knowledge",lead.name),"primary")):""))}</div>`+
       `<div class="rp-page-detail">${details}</div>`+notebook()+`<div class="rp-halves">${personal}</div>`+
       panel("逐页记录",table(["页码","全页状态","所选维度正确率","同位班级","待核率","查看"],rows.reverse().map(x=>[
-        btn("第 "+x.page+" 页","detail",x.page,"rp-link"),esc(statusText(x.r)),ratio(x.left),ratio(x.right),pending(x.left),photo(x.r.photo_url)])));
+        btn("第 "+x.page+" 页","detail",x.page,"rp-link"),esc([statusText(x.r),omitted(x.r)].filter(Boolean).join(" · ")),
+        ratio(x.left),ratio(x.right),pending(x.left),photo(x.r.photo_url)])));
   }
 
   function moveTo(selector="#report") {
