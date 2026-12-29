@@ -7,6 +7,7 @@ from decimal import Decimal
 from typing import Any
 
 from .answer_key import default_ordered_factors
+from .answer_scope import disputed_estimate, estimate_number, estimate_unit
 from .canonical import (
     matches_choice_symbol,
     matches_unit_choice,
@@ -58,6 +59,8 @@ def grade_deterministic(
     """Grade integer and choice rules deterministically; return pending open_question rules."""
     judgments: dict[str, FieldJudgment] = {}
     pending_open: list[dict[str, Any]] = []
+    questions = answer_key.get("questions", []) if answer_key.get("status") == "teacher_approved" else []
+    fields = {f["field_id"]: f for q in questions for f in q["fields"]}
 
     for rule in answer_key["rules"]:
         rule_id = rule["rule_id"]
@@ -144,7 +147,10 @@ def grade_deterministic(
                     )
                 continue
 
-            parsed = parse_integer_answer(tr.get("status", "unclear"), str(tr.get("literal", "")))
+            original = str(tr.get("literal", ""))
+            unit = estimate_unit(rule, fields[fid]) if fid in fields else None
+            literal = estimate_number(original, unit) if unit else original
+            parsed = parse_integer_answer(tr.get("status", "unclear"), literal)
             if parsed.state in ("blank", "unclear"):
                 judgments[fid] = FieldJudgment(
                     field_id=fid,
@@ -174,11 +180,14 @@ def grade_deterministic(
                     expected = int(rule["expected"])
                     ok = parsed.value == expected
                     reason = "exact_integer_match" if ok else f"expected_{expected}_got_{parsed.value}"
+                verdict = "correct" if ok else "incorrect"
+                if not ok and literal != original and disputed_estimate(rule, fields[fid], literal):
+                    verdict, reason = "uncertain", "measurement_policy"
                 judgments[fid] = FieldJudgment(
                     field_id=fid,
                     rule_id=rule_id,
                     kind=kind,
-                    verdict="correct" if ok else "incorrect",
+                    verdict=verdict,
                     reason=reason,
                     source="deterministic",
                     canonical_value=parsed.normalized_text,

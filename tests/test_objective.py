@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 from PIL import Image, ImageDraw
 
 from pgj.collector_feedback import grade_summary, omitted_labels
+from pgj.grader import grade_deterministic
 from pgj.length_sum import grade_length, length_rule, normalize_sum, sum_prompt
 from pgj.objective import (
     equation_prompt,
@@ -298,6 +299,63 @@ class ConsensusTests(unittest.TestCase):
             )
         return calls
 
+    def test_optional_length_units_keep_the_range_and_original_readings(self):
+        key = make_key(
+            {"kind": "integer", "label": "彩带的估计长度", "expected_min": 11,
+             "expected_max": 13, "basis": "估计值合理范围为11～13厘米。"},
+            {"kind": "integer", "label": "彩带的测量长度", "expected": 12, "unit": "厘米"},
+        )
+        before = copy.deepcopy(key)
+        for text, verdict in [
+            ("12", "correct"), ("11cm", "correct"), ("13（厘米）", "correct"),
+            ("12（cm）", "correct"), ("１２ ＣＭ", "correct"), ("12厘米", "correct"),
+            ("12lí mǐ", "correct"), ("10厘米", "incorrect"), ("14(cm)", "incorrect"),
+            ("12米", "uncertain"), ("12厘", "uncertain"), ("12cm²", "uncertain"),
+            ("12(cm", "uncertain"), ("12cm)", "uncertain"), ("12cm3mm", "uncertain"),
+            ("12厘×米", "uncertain"), ("12厘米÷", "uncertain"), ("⑫cm", "uncertain"),
+            ("12厘米？", "uncertain"), ("12cm+1", "uncertain"), ("", "uncertain"),
+        ]:
+            with self.subTest(text=text):
+                calls = self.calls("page", "abc", *([[text, "12"]] * 3))
+                result = _grade_fields(key, calls, [])
+                direct = grade_deterministic(key, calls[0]["readings"])[0]
+                self.assertEqual(direct["a1"].verdict, verdict)
+                self.assertEqual(result["a1"]["verdict"], verdict)
+                self.assertEqual(result["a1"]["readings"][0]["literal"], text)
+                self.assertEqual(result["a2"]["reason"], "measurement_policy")
+        self.assertEqual(key, before)
+
+    def test_estimate_units_require_unambiguous_approved_evidence(self):
+        rule = {"kind": "integer", "label": "估计长度", "expected_min": 11, "expected_max": 13,
+                "basis": "约11～13分米。"}
+        calls = self.calls("page", "abc", *([["12（dm）"]] * 3))
+        for change in ({"basis": "通常填12分米。"}, {"basis": "约10～13分米。"},
+                       {"basis": "约11～13分米/秒。"}, {"basis": "约11～13dm^2。"},
+                       {"basis": "11～13分米或11～13厘米。"}, {"label": "实测长度"},
+                       {"label": "估计长度（ ）米"}, {"label": "数量"}, {"unit": "米"}):
+            with self.subTest(change=change):
+                key = make_key({**rule, **change})
+                self.assertNotEqual(_grade_fields(key, calls, [])["a1"]["verdict"], "correct")
+        key = make_key(rule.copy())
+        key["status"] = "draft"
+        self.assertEqual(_grade_fields(key, calls, [])["a1"]["verdict"], "uncertain")
+
+    def test_optional_unit_does_not_bypass_disputed_estimate(self):
+        key = make_key({"kind": "integer", "label": "估计（ ）米", "expected_min": 11,
+                        "expected_max": 13, "basis": "无唯一固定数值。填写11～14米等合理估计均可。"})
+        for text, expected in [("12（m）", "correct"), ("14（米）", "uncertain"), ("15m", "incorrect")]:
+            calls = self.calls("page", "abc", *([[text]] * 3))
+            self.assertEqual(_grade_fields(key, calls, [])["a1"]["verdict"], expected)
+            self.assertEqual(grade_deterministic(key, calls[0]["readings"])[0]["a1"].verdict, expected)
+
+    def test_conflicting_estimate_units_and_digits_defer(self):
+        key = make_key({"kind": "integer", "label": "估计长度", "expected_min": 11,
+                        "expected_max": 13, "basis": "约11～13分米。"})
+        for other in ("12m", "12分", "13dm", "120", "12dm²"):
+            with self.subTest(other=other):
+                calls = self.calls("page", "abc", ["12dm"], ["12dm"], [other])
+                self.assertTrue(_grade_fields(key, calls, [])["a1"]["review_required"])
+
     def test_cross_view_recovery_requires_an_independent_masked_reader(self):
         key = make_key({"kind": "integer", "expected": 24})
         for page, grid, detail, models, literal in (
@@ -494,6 +552,19 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(run["records"]["a1"]["verdict"], "correct")
         self.assertEqual(run["records"]["a2"]["reason"], "measurement_policy")
         self.assertEqual(run["records"]["a2"]["verdict"], "uncertain")
+
+    def test_estimate_consensus_and_frozen_policy(self):
+        key = make_key({"kind": "integer", "label": "估计长度", "expected_min": 11,
+                        "expected_max": 13, "basis": "约11～13分米。"})
+        run = self.run_with(key, {"a1": "12（dm）"}, {"a1": "12分米"}, {"a1": "12"})
+        self.assertEqual(run["records"]["a1"]["verdict"], "correct")
+        self.assertEqual(run["records"]["a1"]["canonical_value"], "12")
+        self.assertEqual(len(run["calls"]["objective"]), 3)
+        self.assertEqual(replay_objective_records(run, key), run["records"])
+        same = self.run_with(key, *([{"a1": "12dm"}] * 3))
+        self.assertEqual(same["records"]["a1"]["literal"], "12dm")
+        same["frozen_inputs"]["policy_version"] = "objective-consensus-v8"
+        self.assertEqual(replay_objective_records(same, key)["a1"]["verdict"], "uncertain")
 
     def test_disagreeing_marks_and_lost_digit_are_not_majority_decisions(self):
         key = make_key(

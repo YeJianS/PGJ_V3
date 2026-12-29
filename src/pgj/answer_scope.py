@@ -4,11 +4,47 @@ from __future__ import annotations
 
 import re
 
-from .canonical import normalize_text
+from .canonical import UnitSpec, normalize_text, resolve_unit_spec
 
 
 def _text(s: str) -> str:
     return normalize_text((s or "").strip(), math=False)
+
+
+def estimate_unit(rule: dict, field: dict) -> UnitSpec | None:
+    """Only infer an optional unit from a length estimate with a reviewed integer range."""
+    low, high = rule.get("expected_min"), rule.get("expected_max")
+    if (rule.get("kind") != "integer" or rule.get("unit")
+            or type(low) is not int or type(high) is not int or not 0 <= low <= high):
+        return None
+    label = _text(field.get("prompt_label"))
+    if "估计" not in label or re.search(r"测量|实测|实际量", label):
+        return None
+    # A unit after the slot is explicit. For an unlabelled slot, require the
+    # same endpoints as the approved rule, never just a nearby example.
+    unit = r"\s*(毫米|厘米|分米|千米|米|[cmdk]?m)(?=$|[。,;、等或])"
+    printed = [u for text in (label, _text(field.get("display_template")))
+               for u in re.findall(r"\((?:\{\{slot\}\})?\)" + unit, text, re.I)]
+    basis = _text(rule.get("basis"))
+    ranges = re.findall(r"(?<![0-9.])([0-9]+)[~至到—-]([0-9]+)" + unit, basis, re.I)
+    if not printed and (len(ranges) != 1 or ranges[0][:2] != (str(low), str(high))):
+        return None
+    specs = {resolve_unit_spec(u, allow_pinyin=False) for u in printed + [r[2] for r in ranges]}
+    return specs.pop() if len(specs) == 1 else None
+
+
+def estimate_number(text: str, unit: UnitSpec) -> str:
+    """Keep the digits only for a complete, matching unit, optionally in one pair of brackets."""
+    normalized = _text(text)
+    if re.fullmatch(r"[0-9]{1,18}", normalized):
+        return normalized
+    match = re.fullmatch(r"([0-9]{1,18})\s*(?:\(([^()]+)\)|([^()]+))", normalized)
+    if match:
+        suffix = match[2] or match[3]
+        if (re.fullmatch(r"[a-zāáǎàēéěèīíǐìōóǒòūúǔùüǖǘǚǜ\u4e00-\u9fff ]+", suffix.lower())
+                and resolve_unit_spec(suffix, dimension="length") == unit):
+            return match[1]
+    return text
 
 
 def disputed_estimate(rule: dict, field: dict, value: str) -> bool:

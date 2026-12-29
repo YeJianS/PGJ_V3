@@ -18,8 +18,14 @@ from dotenv import load_dotenv
 from . import independent_review as review
 from . import structured_answers as structured
 from . import written_equations as written
-from .answer_scope import annotate_scope, disputed_estimate, uses_written_view
-from .canonical import matches_with_pinyin, resolve_unit_spec
+from .answer_scope import (
+    annotate_scope,
+    disputed_estimate,
+    estimate_number,
+    estimate_unit,
+    uses_written_view,
+)
+from .canonical import UnitSpec, matches_with_pinyin, resolve_unit_spec
 from .collector_feedback import display_questions
 from .drawing_review import add_drawing_reviews, replay_drawing_reviews
 from .grader import grade_deterministic
@@ -34,7 +40,7 @@ from .objective import (
     read_fields,
 )
 from .objective_conflicts import guard_conflicts
-from .objective_consensus import observations, recover_readings
+from .objective_consensus import Observation, observations, recover_readings
 from .objective_ocr import LAYOUT_VERSION, OCR_VERSION, GLMDigitOCR
 from .objective_views import (
     Evidence,
@@ -48,7 +54,7 @@ from .service import GRADING_RUN_SCHEMA, _sha256_json
 from .time_utils import beijing_now_iso
 from .vlm import GLM_CHAT_ENDPOINT, VLMClient
 
-POLICY_VERSION = "objective-consensus-v8"
+POLICY_VERSION = "objective-consensus-v9"
 
 
 @dataclass(frozen=True)
@@ -264,6 +270,23 @@ def _strip_redundant_slot_unit(votes: dict[str, list], rule: dict, field: dict) 
                 readings[i] = qm.group(1)
 
 
+def _merge_estimate_spellings(votes: dict[str, list], rows: list[Observation], unit: UnitSpec) -> bool:
+    """Merge equivalent votes without inventing a spelling or erasing competing units."""
+    written = [r for r in rows if r.view in votes and r.value and r.raw]
+    if all(r.value.isdecimal() for r in written):
+        return True
+    # Check raw handwriting too. NFKC alone would turn e.g. ⑤cm into 5cm.
+    numbers = {estimate_number(r.raw["literal"], unit) for r in written}
+    if len(numbers) != 1:
+        return False
+    representative = Counter(r.value for r in written).most_common(1)[0][0]
+    if estimate_number(representative, unit) not in numbers:
+        return False
+    for view, group in votes.items():
+        votes[view] = [representative if v else v for v in group]
+    return True
+
+
 def _equivalent_spellings(votes: dict[str, list], rule: dict) -> None:
     """Use the existing pinyin convention only when another reader actually saw those characters."""
     if rule["kind"] != "choice":
@@ -308,7 +331,7 @@ def _confirms_option(text: str, number: str) -> bool:
 
 def _grade_fields(
     key: dict, calls: list[dict], views: list[Evidence], *, final: bool = True,
-    check_estimates: bool = True,
+    check_estimates: bool = True, optional_estimate_units: bool = True,
 ) -> dict:
     records = {}
     original = key
@@ -333,7 +356,11 @@ def _grade_fields(
             if row.view in votes:
                 votes[row.view].append(row.value)
         _equivalent_spellings(votes, rule)
-        _strip_redundant_slot_unit(votes, rule, field)
+        unit = (estimate_unit(rule, field)
+                if optional_estimate_units and key.get("status") == "teacher_approved" else None)
+        estimate_conflict = unit and not _merge_estimate_spellings(votes, rows, unit)
+        if not unit:
+            _strip_redundant_slot_unit(votes, rule, field)
         if rule.get("length_terms"):
             sum_votes = [r.value for r in rows if r.view == "sum"]
             value = _winner(sum_votes)
@@ -383,6 +410,8 @@ def _grade_fields(
             value is None or recovered[fid][1] == "grouped_identifier"
         ):
             value, method = recovered[fid]
+        if estimate_conflict and method != "correction":
+            value, method = None, "estimate_conflict"
         if len({(r.model, r.view) for r in rows}) != len(rows):
             value, method = None, "duplicate_reader"
         if (rule["kind"] == "integer"
@@ -405,8 +434,10 @@ def _grade_fields(
             selected = rows[0].call
         basis = calls[selected] if selected is not None else {}
         # Apply exactly the approved integer/range/choice rule, after visual reconciliation.
+        number = estimate_number(value, unit) if unit and value else value
+        scoring = {**reading, "literal": number} if number != value else reading
         judgment = (grade_length(rule, value) if rule.get("length_terms")
-                    else grade_deterministic({"rules": [rule]}, {fid: reading})[0][fid])
+                    else grade_deterministic({"rules": [rule]}, {fid: scoring})[0][fid])
         verdict = judgment.verdict
         reason = judgment.reason
         if value is None:
@@ -416,7 +447,7 @@ def _grade_fields(
         elif verdict == "incorrect":
             label = field.get("prompt_label") or ""
             measured = re.search(r"实测|测量|实际量", label) or (
-                check_estimates and disputed_estimate(rule, field, value)
+                check_estimates and disputed_estimate(rule, field, number)
             )
             if rule.get("length_terms") and sum_votes.count(value) != 3:
                 verdict, reason = "uncertain", "equation_conflict"
@@ -607,10 +638,11 @@ def replay_objective_records(run: dict, answer_key: dict) -> dict:
     typed = frozen.get("prompt_versions", {}).get(written.KIND) == structured.VERSION
     if (evidence_digest or typed) and evidence_digest != _sha256_json(run["calls"]):
         raise ValueError("结构化转写或独立复核记录与冻结证据不符")
-    # Historical scores must be reproducible with the policy used on that
-    # scan. The estimate/range conflict guard is new in version 8.
-    legacy = re.fullmatch(r"objective-consensus-v[1-7]", frozen.get("policy_version") or "")
-    records = _grade_fields(key, calls, [], check_estimates=not legacy)
+    # v8 added the estimate/range conflict guard. Optional estimate units start at v9.
+    policy = re.fullmatch(r"objective-consensus-v([0-9]+)", frozen.get("policy_version") or "")
+    version_number = int(policy[1]) if policy else 8
+    records = _grade_fields(key, calls, [], check_estimates=version_number >= 8,
+                            optional_estimate_units=version_number >= 9)
     version = frozen.get("prompt_versions", {}).get("text_review")
     if version is not None or "text_review" in run["calls"]:
         if version != review.VERSION or not isinstance(run["calls"].get("text_review"), list):
