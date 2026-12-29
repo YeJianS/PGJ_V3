@@ -163,22 +163,57 @@ def _table(image: Image.Image, ink: np.ndarray, fields: list[dict]) -> Evidence 
     return Evidence("table", _encode(tile), prompt, {f["field_id"]: bounds for f in fields})
 
 
-def _table_fields(q: dict, ids: set[str]) -> list[dict]:
-    fields = [f for f in q["fields"] if f["field_id"] in ids and f.get("prompt_label")]
-    if q.get("layout_kind") == "table" or re.search(r"表格|填表|量一量|测量|统计表", q.get("title", "")):
-        return fields
-    return []
+_TABLE = re.compile(r"表格|填表|统计表")
+_PRINTED_UNIT = re.compile(r"[)）]\s*([厘毫千分]?米|[cmdk]?m)\s*$", re.I)
+
+
+def _measurement_grid(q: dict, fields: list[dict]) -> bool:
+    """Older measurement tables have repeated rows of printed unit columns."""
+    cols = q.get("layout_cols")
+    if type(cols) is not int or cols < 2 or len(fields) < 2 * cols or len(fields) % cols:
+        return False
+    units = []
+    for field in fields:
+        match = _PRINTED_UNIT.search(field["prompt_label"])
+        if not match:
+            return False
+        units.append(match[1].lower())
+    return len(set(units[:cols])) > 1 and units[cols:] == units[:-cols]
+
+
+def table_fields(key: dict) -> list[dict]:
+    """A page-wide grid detector can serve only one unambiguous table task."""
+    ids = set(objective_ids(key))
+    groups = []
+    for q in key["questions"]:
+        fields = [f for f in q["fields"] if f["field_id"] in ids and f.get("prompt_label")]
+        title = q.get("title") or ""
+        if q.get("layout_kind") == "table" or _TABLE.search(title):
+            groups.append(fields)
+        elif fields and re.search(r"量一量|测量", title):
+            # A possible second grid must still veto using the largest one
+            # for a different question, even when its columns are unknown.
+            if not _measurement_grid(q, fields):
+                return []
+            groups.append(fields)
+        elif _TABLE.search(q.get("stem") or "") or any(
+            _TABLE.search(f.get(attr) or "")
+            for f in q["fields"] for attr in ("question_text", "prompt_label", "display_template")
+        ):
+            # A table in a subquestion (even an ungraded one) can be the
+            # largest grid on the sheet. Never assign it to another task.
+            return []
+    return groups[0] if len(groups) == 1 else []
 
 
 def evidence_views(image_bytes: bytes, key: dict[str, Any]) -> list[Evidence]:
-    ids = set(objective_ids(key))
-    groups = [fields for q in key["questions"] if (fields := _table_fields(q, ids))]
+    fields = table_fields(key)
     views = []
     with Image.open(io.BytesIO(image_bytes)) as source:
         image = ImageOps.exif_transpose(source).convert("RGB")
     ink = _ink(image)
-    if len(groups) == 1:
-        table = _table(image, ink, groups[0])
+    if fields:
+        table = _table(image, ink, fields)
         if table:
             views.append(table)
     positions = _results(key, ink)

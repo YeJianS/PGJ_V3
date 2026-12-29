@@ -49,12 +49,13 @@ from .objective_views import (
     figure_crop,
     figure_targets,
     inspect_digit,
+    table_fields,
 )
 from .service import GRADING_RUN_SCHEMA, _sha256_json
 from .time_utils import beijing_now_iso
 from .vlm import GLM_CHAT_ENDPOINT, VLMClient
 
-POLICY_VERSION = "objective-consensus-v9"
+POLICY_VERSION = "objective-consensus-v10"
 
 
 @dataclass(frozen=True)
@@ -641,6 +642,17 @@ def replay_objective_records(run: dict, answer_key: dict) -> dict:
     # v8 added the estimate/range conflict guard. Optional estimate units start at v9.
     policy = re.fullmatch(r"objective-consensus-v([0-9]+)", frozen.get("policy_version") or "")
     version_number = int(policy[1]) if policy else 8
+    # When explicitly replaying old evidence under v10, enforce the same
+    # ownership check as acquisition. Keep the raw calls, hashes and indices
+    # intact, including references to later independent checks.
+    ignore_table = False
+    if version_number >= 10 and any(c["view"] == "table" for c in calls):
+        fields = {f["field_id"] for f in table_fields(_ordinary_key(key))}
+        if not fields:
+            ignore_table = True
+            calls = [{**c, "superseded": True} if c["view"] == "table" else c for c in calls]
+        elif any(set(c["field_ids"]) != fields for c in calls if c["view"] == "table"):
+            raise ValueError("表格复读的作答位与题目不符")
     records = _grade_fields(key, calls, [], check_estimates=version_number >= 8,
                             optional_estimate_units=version_number >= 9)
     version = frozen.get("prompt_versions", {}).get("text_review")
@@ -650,6 +662,8 @@ def replay_objective_records(run: dict, answer_key: dict) -> dict:
         records = review.reconcile(review.pending(key, records), records,
                                    run["calls"]["text_review"], frozen["model"][:2])
     for fid, rec in records.items():
+        if ignore_table and run["records"][fid].get("evidence_kind") == "table":
+            continue
         for attr in ("evidence_kind", "evidence_box"):
             if attr in run["records"][fid]:
                 rec[attr] = run["records"][fid][attr]

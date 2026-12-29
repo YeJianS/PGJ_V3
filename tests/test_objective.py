@@ -73,6 +73,13 @@ def jpeg(draw=None):
     return file.getvalue()
 
 
+def draw_table(draw):
+    for x in (200, 400, 800):
+        draw.line((x, 800, x, 1200), fill="black", width=3)
+    for y in (800, 1000, 1200):
+        draw.line((200, y, 800, y), fill="black", width=3)
+
+
 class Reader:
     def __init__(self, model, payload):
         self.model = model
@@ -884,20 +891,85 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(run["records"]["a3"]["evidence_kind"], "digits")
 
     def test_table_is_not_a_single_bracket(self):
-        def table(draw):
-            for x in (200, 400, 800):
-                draw.line((x, 800, x, 1200), fill="black", width=3)
-            for y in (800, 1000, 1200):
-                draw.line((200, y, 800, y), fill="black", width=3)
-
         key = make_key(
             {"kind": "integer", "expected": 6}, {"kind": "integer", "expected": 60}
         )
         key["questions"][0].update(title="完成表格")
-        (view,) = evidence_views(jpeg(table), key)
+        (view,) = evidence_views(jpeg(draw_table), key)
         self.assertEqual(view.kind, "table")
         self.assertEqual(view.boxes["a1"], view.boxes["a2"])
         self.assertEqual(evidence_views(jpeg(), key), [])
+
+    def test_measurement_does_not_take_an_unrelated_grid(self):
+        key = make_key(
+            {"kind": "integer", "label": "彩带估计长度", "expected_min": 11,
+             "expected_max": 13, "basis": "估计范围11～13厘米。"},
+            {"kind": "integer", "label": "彩带测量长度", "unit": "厘米", "expected": 12},
+            {"kind": "integer", "label": "书本数量", "expected": 3},
+        )
+        question = key["questions"][0]
+        question.update(title="先估一估，再量一量。", layout_cols=2)
+        other = question["fields"].pop()
+        key["questions"].append({"question_id": "books", "title": "给图书分类", "fields": [other]})
+        self.image.write_bytes(jpeg(draw_table))
+        page = {"a1": "13cm", "a2": "12厘米", "a3": "3"}
+        for text in ("", "把结果整理在表格中。"):
+            other["question_text"] = text
+            run = self.run_with(key, page, page, page)
+            self.assertEqual([c["view"] for c in run["calls"]["objective"]], ["page"] * 3)
+            self.assertTrue(all(r["verdict"] == "correct" for r in run["records"].values()))
+            self.assertEqual(replay_objective_records(run, key), run["records"])
+        # Simulate the old detector attaching a different question's grid.
+        wrong = Evidence("table", jpeg(draw_table), "table", {f: [.1, .5, .6, .7] for f in ("a1", "a2")})
+        with patch("pgj.objective_service.evidence_views", return_value=[wrong]):
+            legacy = self.run_with(key, [page, {}], [page, {}], [page, {"a1": "2"}])
+        legacy["frozen_inputs"]["policy_version"] = "objective-consensus-v9"
+        self.assertEqual(legacy["records"]["a1"]["reason"], "estimate_conflict")
+        self.assertEqual(legacy["records"]["a2"]["reason"], "table_conflict")
+        self.assertEqual(replay_objective_records(legacy, key), legacy["records"])
+        legacy["frozen_inputs"]["policy_version"] = run["frozen_inputs"]["policy_version"]
+        before = copy.deepcopy(legacy)
+        self.assertEqual(replay_objective_records(legacy, key), run["records"])
+        self.assertEqual(legacy, before)
+
+    def test_repeated_unit_columns_still_require_their_table(self):
+        key = make_key(*(
+            {"kind": "integer", "label": f"{name}测量（ ）{unit}", "expected": 3}
+            for name in ("跳绳", "彩带") for unit in ("米", "厘米")
+        ))
+        q = key["questions"][0]
+        q.update(title="测量下列物品", layout_cols=2)
+        self.image.write_bytes(jpeg(draw_table))
+        page = {f"a{i}": "3" for i in range(1, 5)}
+        for local in (page, {}, {**page, "a1": "4"}):
+            run = self.run_with(key, *([[page, local]] * 3))
+            rec = run["records"]["a1"]
+            self.assertEqual(rec["method"], "page_and_table" if local == page else "table_conflict")
+            self.assertEqual(rec["evidence_kind"], "table")
+            self.assertEqual(replay_objective_records(run, key), run["records"])
+        run["calls"]["objective"][-1]["field_ids"].reverse()
+        self.assertEqual(replay_objective_records(run, key), run["records"])
+        run["calls"]["objective"][-1]["field_ids"].pop()
+        with self.assertRaisesRegex(ValueError, "表格复读"):
+            replay_objective_records(run, key)
+        # A second grid, even in an ungraded subquestion, makes the crop ambiguous.
+        key["questions"].append({"question_id": "drawing", "title": "画图", "fields": [
+            {"field_id": "extra", "question_text": "在表格里画出图案。"}
+        ]})
+        self.assertEqual(evidence_views(self.image.read_bytes(), key), [])
+
+    def test_measurement_needs_more_than_multiple_slots(self):
+        key = make_key(*({"kind": "integer", "expected": 4, "label": label}
+                         for label in ("线段甲", "线段乙", "线段丙", "线段丁")))
+        q = key["questions"][0]
+        q.update(title="量一量", layout_cols=2)
+        image = jpeg(draw_table)
+        self.assertEqual(evidence_views(image, key), [])
+        q.update(layout_kind="table")
+        self.assertEqual([v.kind for v in evidence_views(image, key)], ["table"])
+        second = q["fields"].pop()
+        key["questions"].append({"question_id": "other", "title": "测量长度", "fields": [second]})
+        self.assertEqual(evidence_views(image, key), [])
 
     def test_worker_uses_approved_key_and_never_saves_overrides(self):
         store = Mock()
