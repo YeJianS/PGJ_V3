@@ -176,6 +176,136 @@ class ManualPagesTests(unittest.TestCase):
         self.assertEqual((cp["status"], cp["student_id"]), ("graded", "s205-05"))
         self.assertEqual(self.vlm.calls, 4)
 
+    def test_failed_precheck_keeps_only_the_confirmed_page_for_manual_review(self):
+        for target in (1, 2):
+            event_id = f"precheck-{target}"
+            with (
+                self.subTest(target=target),
+                self.assertLogs("pgj.worker", level="WARNING") as logs,
+                patch("pgj.worker.inspect_page_header", side_effect=TimeoutError("private")) as read,
+            ):
+                cp = self._fixed_page_with_stamp(event_id, target=target)
+                read.assert_called_once()
+                self.assertEqual(cp["status"], "unknown_student")
+                self.assertEqual((cp["class_id"], cp["workbook_id"], cp["page"]),
+                                 ("c205", "WB-G2A-2025", 39 + target))
+                self.assertIsNone(cp["student_id"])
+                self.assertIsNone(cp["submission_id"])
+                self.assertFalse(cp["force_unmarked"])
+                self.assertEqual(cp["error_message"], "PrecheckFailed")
+                self.assertNotIn("private", cp["error_message"])
+                event = self.store.get_capture_event(event_id, class_id="c205")
+                self.assertEqual((event["status"], event["state"]), ("unknown_student", "identity_review"))
+                self.assertEqual(event["page_shas"][target - 1], cp["photo_sha256"])
+                self.assertTrue(all(self.store.photo_path(d).is_file() for d in event["page_shas"]))
+                self.assertNotIn("private", str(logs.output))
+        self.assertEqual(self.vlm.calls, 0)
+        self.assertFalse(self.worker.process_one())
+        self.assertEqual(self.store.list_submissions_for_teacher("admin1"), [])
+        items = self.client.get("/api/capture-pages").json()["items"]
+        self.assertEqual(len(items), 2)
+        self.assertEqual([item["position"] for item in items if item.get("left_header_url")], [2])
+        for item in items:
+            self.assertTrue(item["needs_unmarked_confirmation"])
+            self.assertIn("已批改", item["error_message"])
+            path = f"/api/capture-pages/{item['id']}/resolve"
+            for body in ({}, {"student_id": "s205-05"}, {"force_unmarked": True},
+                         {"student_id": "s205-05", "force_unmarked": False},
+                         {"student_id": "other", "force_unmarked": True}):
+                self.assertEqual(self.client.post(path, json=body).status_code, 422)
+                self.assertFalse(self.worker.process_one())
+        self.assertEqual(items, self.client.get("/api/capture-pages").json()["items"])
+
+    def test_replaced_sibling_cannot_prove_that_only_one_page_was_assigned(self):
+        blank, _ = self.store.store_photo_bytes(_make_printed_page_bytes(41))
+        self.store.save_answer_key(_approved_ak("WB-G2A-2025", 41, blank), approved_by="admin")
+        photos = [_make_printed_page_bytes(i, add_handwriting=True) for i in (40, 41)]
+        event = self.store.record_capture_event(
+            event_id="replaced", teacher_id="admin1", class_id="c205", device_id="n150-mp",
+            captured_at="2026-12-21T09:00:00+08:00", roster_sha256="r",
+            original_bytes=photos[0], page_bytes_list=photos, manual_pages=[41], manual_class_id="c205",
+        )
+        self.store.photo_path(event["page_shas"][0]).write_bytes(_make_printed_page_bytes(42))
+        with self.assertLogs("pgj.worker", level="WARNING"):
+            self.assertTrue(self.worker.process_one())
+        self.assertEqual(self.vlm.calls, 0)
+        self.assertEqual(self.store.get_capture_event("replaced", class_id="c205")["state"], "failed")
+        self.assertFalse(self.worker.process_one())
+
+    def test_missing_precheck_client_also_preserves_verified_manual_page(self):
+        with (
+            self.assertLogs("pgj.worker", level="WARNING"),
+            patch.object(self.worker, "vlm_factory", side_effect=ValueError("private")) as factory,
+        ):
+            cp = self._fixed_page_with_stamp("no-client")
+        factory.assert_called_once()
+        self.assertEqual((cp["status"], cp["error_message"]), ("unknown_student", "PrecheckFailed"))
+        self.assertFalse(self.worker.process_one())
+
+    def test_failed_precheck_does_not_guess_a_target_or_class(self):
+        for name, manual, pages, layout in (
+            ("unlocked", False, [41], [False, True]),
+            ("unverified", True, [41], [None, True]),
+            ("double-hit", True, [41], [True, True]),
+            ("neither", True, [41], [False, False]),
+            ("two-pages", True, [40, 41], [True, False, False, True]),
+        ):
+            with self.subTest(name=name):
+                photos = [_make_printed_page_bytes(i) for i in (40, 41)]
+                for p in pages:
+                    digest, _ = self.store.store_photo_bytes(photos[p - 40])
+                    self.store.save_answer_key(_approved_ak("WB-G2A-2025", p, digest), approved_by="admin")
+                self.store.record_capture_event(
+                    event_id=name, teacher_id="admin1", class_id="c205", device_id="n150-mp",
+                    captured_at="2026-12-21T09:00:00+08:00", roster_sha256="r",
+                    original_bytes=photos[0], page_bytes_list=photos, manual_pages=pages,
+                    manual_class_id="c205" if manual else None,
+                )
+                with (
+                    self.assertLogs("pgj.worker", level="WARNING"),
+                    patch("pgj.worker.matches_blank_layout", side_effect=layout),
+                    patch("pgj.worker.inspect_page_header", side_effect=TimeoutError) as read,
+                ):
+                    self.assertTrue(self.worker.process_one())
+                    read.assert_called_once()
+                event = self.store.get_capture_event(name, class_id="c205")
+                self.assertEqual((event["status"], event["state"], event["pages"]), ("failed", "failed", []))
+                self.assertFalse(self.worker.process_one())
+
+    def test_recovered_fixed_page_only_settles_after_explicit_success_and_layout_proof(self):
+        for case, layout, expected in (
+            ("confirmed", [False, True], "graded"),
+            ("both", [True, True], "failed"),
+            ("unknown", [None, True], "failed"),
+            ("wrong", [True, False], "failed"),
+            ("unreadable", OSError("private"), "failed"),
+        ):
+            with self.subTest(case=case):
+                with self.assertLogs("pgj.worker", level="WARNING"), patch(
+                    "pgj.worker.inspect_page_header", side_effect=TimeoutError
+                ):
+                    cp = self._fixed_page_with_stamp(case)
+                path = f"/api/capture-pages/{cp['id']}/resolve"
+
+                def requeue():
+                    body = {"student_id": "s205-05", "force_unmarked": True}
+                    self.assertEqual(self.client.post(path, json=body).status_code, 200)
+                    self.assertTrue(self.worker.process_one())
+                    self.assertFalse(self.worker.process_one())
+
+                with patch("pgj.worker.grade_submission", side_effect=TimeoutError):
+                    requeue()
+                self.assertEqual(self.store.get_capture_event(case, class_id="c205")["state"], "failed")
+                self.vlm._responses = [{"fields": {"q1_f1": {"status": "written", "literal": "41"}}}]
+                with patch("pgj.blank_routing.matches_blank_layout", side_effect=layout):
+                    requeue()
+                event = self.store.get_capture_event(case, class_id="c205")
+                self.assertEqual(event["status"], expected)
+                self.assertEqual(event["state"], "complete" if expected == "graded" else "failed")
+                self.assertEqual(event["pages"][0]["state"], "graded")
+                self.assertEqual(event["number"], "05")
+                self.assertEqual(self.store.get_submission(cp["id"], teacher_id="admin1")["page"], 41)
+
     def test_pending_front_preview_is_cropped_scoped_and_retired_on_resolution(self):
         cp = self._fixed_page_with_stamp("preview", vote=None)
         self.assertEqual(cp["status"], "unknown_student")

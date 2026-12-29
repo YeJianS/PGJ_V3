@@ -20,7 +20,7 @@ from .blank_routing import (
 )
 from .service import grade_submission
 from .stamp_routing import for_device
-from .storage import PGJStore
+from .storage import PRECHECK_FAILED, PGJStore, sha256_bytes
 from .vlm import VLMClient
 
 logger = logging.getLogger(__name__)
@@ -448,7 +448,7 @@ class GradingWorker:
     def _process_requeued_page(self, cp: dict[str, Any]) -> bool:
         try:
             client = self.vlm_factory()
-            self._grade_single_page(
+            status = self._grade_single_page(
                 client,
                 page_id=cp["id"],
                 replacement_id=cp.get("replacement_id"),
@@ -483,8 +483,15 @@ class GradingWorker:
                 detected_prefix=cp.get("detected_prefix"),
                 has_blue_star=bool(cp.get("has_blue_star")),
                 force_unmarked=bool(cp.get("force_unmarked")),
-                error_message=f"{type(exc).__name__}: {exc}",
+                error_message=type(exc).__name__,
             )
+        else:
+            if status == "graded":
+                try:
+                    self.store.settle_fixed_page_retry(cp["id"])
+                except Exception as exc:
+                    # The submission is already committed. Never turn a receipt error into a retry.
+                    logger.warning("Fixed-page receipt check failed (%s)", type(exc).__name__)
         return True
 
     def process_one(self) -> bool:
@@ -532,7 +539,6 @@ class GradingWorker:
                     known_prefixes.append(tag)
 
         try:
-            client = self.vlm_factory()
             # Pass 0 (optional): when manual_pages is specified, verify each page against approved blank layouts first
             layout_hits: dict[int, list[int]] = {}
             layout_checked: dict[int, bool] = {}
@@ -563,6 +569,8 @@ class GradingWorker:
                             photo_bytes = img_path.read_bytes()
                         except OSError:
                             continue
+                        if sha256_bytes(photo_bytes) != sha:
+                            raise ValueError("分页图片摘要不符")
                         hits: list[int] = []
                         checked = False
                         for target_p, blank_b in target_blanks.items():
@@ -582,6 +590,7 @@ class GradingWorker:
 
             # Pass 1: Precheck all pages in the same spread so sibling pages can share handwritten class, student no & workbook prefix
             headers: list[tuple[int, str, dict[str, Any] | None]] = []
+            client = None
             for idx, sha in enumerate(shas, start=1):
                 if idx in pre_skipped_idxs:
                     headers.append((idx, sha, None))
@@ -590,18 +599,33 @@ class GradingWorker:
                 if not img_path.is_file():
                     headers.append((idx, sha, None))
                 else:
-                    headers.append(
-                        (
-                            idx,
-                            sha,
-                            inspect_page_header(
-                                client,
-                                img_path,
-                                require_routing_fields=has_unlabeled_default,
-                                known_prefixes=known_prefixes or None,
-                            ),
+                    try:
+                        if client is None:
+                            client = self.vlm_factory()
+                        header = inspect_page_header(
+                            client, img_path, require_routing_fields=has_unlabeled_default,
+                            known_prefixes=known_prefixes or None,
                         )
-                    )
+                    except Exception as exc:
+                        # A failed precheck provides no evidence of identity, work or red marks.
+                        # Only the approved layout can identify the sole in-scope page here.
+                        if not (
+                            manual_class and manual_pages and len(manual_pages) == 1
+                            and len(shas) == 2 and pre_skipped_idxs == {3 - idx}
+                            and layout_hits.get(idx) == manual_pages
+                        ):
+                            raise
+                        logger.warning("Fixed-page precheck failed (%s)", type(exc).__name__)
+                        self.store.upsert_capture_page(
+                            page_id=f"{event_id}-p{idx}", event_id=event_id, position=idx,
+                            teacher_id=manual_class["teacher_id"], class_id=manual_id,
+                            workbook_id=candidate_wbs[0], page=manual_pages[0],
+                            student_id=None, photo_sha256=sha, status="unknown_student",
+                            error_message=PRECHECK_FAILED,
+                        )
+                        self.store.update_capture_event_status(event_id, "unknown_student")
+                        return True
+                    headers.append((idx, sha, header))
 
             # If a single manual page (e.g. right page P41) has no student number on itself,
             # read only the header band of the skipped sibling page (e.g. left page P40) for identity sharing.
@@ -871,6 +895,7 @@ class GradingWorker:
             self.store.update_capture_event_status(event_id, final_status)
             for blank_sha in blank_shas_to_drop:
                 self.store.delete_photo_if_unreferenced(blank_sha)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Capture processing failed (%s)", type(exc).__name__)
             self.store.update_capture_event_status(event_id, "failed")
         return True

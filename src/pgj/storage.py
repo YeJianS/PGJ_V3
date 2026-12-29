@@ -45,6 +45,7 @@ DEFAULT_WORKBOOKS = [
     ("WB-G2A-2025", "二年级上册数学课堂作业本", 2, "curriculum-g2a.json", ""),
 ]
 UNASSIGNED_WORKBOOK_ID = "__UNASSIGNED__"
+PRECHECK_FAILED = "PrecheckFailed"
 
 # Collector and teacher reports share the same eligible scans. A scan can
 # arrive late, be reassigned, or be withdrawn after a submission was saved.
@@ -1982,6 +1983,49 @@ class PGJStore:
         if resolved not in ("processing", "requeued", event["status"]):
             conn.execute("UPDATE capture_events SET status=? WHERE event_id=?", (resolved, event_id))
 
+    def settle_fixed_page_retry(self, page_id: str) -> None:
+        """Prove the missing sibling was outside the assignment before clearing a failed receipt."""
+        from .blank_routing import approved_source, matches_blank_layout
+
+        def snapshot(conn: sqlite3.Connection) -> sqlite3.Row | None:
+            return conn.execute(
+                """SELECT e.event_id, e.manual_pages_json, e.page_shas_json, p.position,
+                          p.photo_sha256, p.page, p.class_id, p.workbook_id, p.submission_id, k.data_json
+                   FROM capture_pages p JOIN capture_events e ON e.event_id=p.event_id
+                   JOIN submissions s ON s.id=p.submission_id AND s.status='graded'
+                        AND s.photo_sha256=p.photo_sha256 AND s.student_id=p.student_id
+                        AND s.class_id=p.class_id AND s.workbook_id=p.workbook_id AND s.page=p.page
+                   JOIN answer_keys k ON k.workbook_id=p.workbook_id AND k.page=p.page
+                   WHERE p.id=? AND p.status='graded' AND e.status='failed'
+                        AND e.manual_class_id=p.class_id AND k.status='teacher_approved'
+                        AND NOT EXISTS (SELECT 1 FROM capture_pages other
+                                        WHERE other.event_id=p.event_id AND other.id<>p.id)""", (page_id,)
+            ).fetchone()
+
+        with self._conn() as conn:
+            row = snapshot(conn)
+        if not row or json.loads(row["manual_pages_json"] or "null") != [row["page"]]:
+            return
+        photos = json.loads(row["page_shas_json"])
+        pos = row["position"] - 1
+        if (not isinstance(photos, list) or len(photos) != 2 or pos not in (0, 1)
+                or photos[pos] != row["photo_sha256"] or photos[0] == photos[1]):
+            return
+        # Registration is local and can be slow. Do not hold a SQLite write lock here.
+        blank = approved_source(decode_answer_key(row["data_json"]), self.photo_path)
+        if not blank:
+            return
+        for index, digest in enumerate(photos):
+            if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+                return
+            data = self.photo_path(digest).read_bytes()
+            if sha256_bytes(data) != digest or matches_blank_layout(blank, data) is not (index == pos):
+                return
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if snapshot(conn) == row:
+                conn.execute("UPDATE capture_events SET status='graded' WHERE event_id=?", (row["event_id"],))
+
     def upsert_capture_page(
         self,
         *,
@@ -2323,6 +2367,9 @@ class PGJStore:
         new_wb = workbook_id if workbook_id is not None else cur["workbook_id"]
         new_pg = page if page is not None else cur["page"]
         new_force = force_unmarked if force_unmarked is not None else cur["force_unmarked"]
+        if cur["error_message"] == PRECHECK_FAILED:
+            if not (new_cls and new_stu and new_wb and new_pg and force_unmarked is True):
+                raise ValueError("预检失败，请核对归属并确认有作答且未经教师批改")
         if cur["status"] == "blank_candidate":
             # The teacher has explicitly requested grading, even if the page looks empty.
             new_force = True
@@ -2341,9 +2388,9 @@ class PGJStore:
                 "UPDATE capture_pages SET teacher_id=?, class_id=?, student_id=?, workbook_id=?, page=?, "
                 "force_unmarked=?, status='requeued', error_message='', updated_at=? "
                 "WHERE id=? AND submission_id IS NULL AND status NOT IN ('graded','processing','requeued') "
-                "AND status=? AND teacher_id=? AND class_id IS ? AND student_id IS ?",
+                "AND status=? AND teacher_id=? AND class_id IS ? AND student_id IS ? AND error_message=?",
                 (target_teacher_id, new_cls, new_stu, new_wb, new_pg, 1 if new_force else 0, now, page_id,
-                 cur["status"], cur["teacher_id"], cur["class_id"], cur["student_id"]),
+                 cur["status"], cur["teacher_id"], cur["class_id"], cur["student_id"], cur["error_message"]),
             )
             if not updated.rowcount:
                 return None

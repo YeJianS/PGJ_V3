@@ -2436,6 +2436,9 @@
         const stLbl = INBOX_STATUS_LABELS[it.status] || it.status;
         const busy = ["processing", "requeued"].includes(it.status);
         const canResolve = !busy && !it.submission_id && it.status !== "graded";
+        const checkUnmarked = it.needs_unmarked_confirmation === true;
+        const marked = it.status === "archived_marked";
+        const resolveLabel = checkUnmarked ? "核对后补批" : marked ? "非已批，强制重批" : "保存并重批";
         const selCls = it.class_id || (classes[0]?.id || "");
         const stuList = stuByCls[selCls] || [];
         const clsOpts = [`<option value="">-- 选班级 --</option>`, ...classes.map(cl =>
@@ -2477,7 +2480,7 @@
               <input class="cp-page" type="number" placeholder="页码" value="${it.page ?? ""}" />
             </div>` : ""}
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              ${canResolve ? `<button class="btn primary" style="flex:1;" onclick="resolveInboxPage('${esc(it.id)}', ${it.status === "archived_marked" ? "true" : "false"})">${it.status === "archived_marked" ? "非已批，强制重批" : "保存并重批"}</button>` : ""}
+              ${canResolve ? `<button class="btn primary" style="flex:1;" onclick="resolveInboxPage('${esc(it.id)}', ${marked}, ${checkUnmarked})">${resolveLabel}</button>` : ""}
               ${it.status === "awaiting_answer_key" && it.page ? `<button class="btn" onclick="requeuePageBacklog('${esc(it.workbook_id || "WB-G2A-2025")}', ${it.page})">重批本页积压</button>` : ""}
               ${!busy && it.status !== "discarded" ? `<button class="btn" style="color:var(--red);" onclick="discardInboxPage('${esc(it.id)}')">丢弃</button>` : ""}
             </div>
@@ -2496,7 +2499,7 @@
       )].join("");
     };
 
-    window.resolveInboxPage = async (pageId, forceUnmarked) => {
+    window.resolveInboxPage = async (pageId, forceUnmarked, checkUnmarked = false) => {
       const card = document.querySelector(`.inbox-card[data-cp-id="${pageId}"]`);
       if (!card) return;
       const class_id = card.querySelector(".cp-cls").value || null;
@@ -2507,6 +2510,10 @@
       const rawPg = card.querySelector(".cp-page").value.trim();
       const page = rawPg ? Number(rawPg) : null;
       if (!Number.isInteger(page) || page < 1) return alert("请填写正确的页码");
+      if (checkUnmarked) {
+        if (!confirm("本页预检失败。已核对学生、作业本和页码，确认原图有作答且未经教师批改？确认后将送批并产生模型费用。")) return;
+        forceUnmarked = true;
+      }
       await api(`/api/capture-pages/${encodeURIComponent(pageId)}/resolve`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

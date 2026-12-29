@@ -41,7 +41,7 @@ from .drafter import (
 )
 from .report_data import REPORT_SCAN_STATES, class_report_data, visible_scan_run
 from .service import _sha256_json, build_exception_list, needs_teacher, visible_field
-from .storage import UNASSIGNED_WORKBOOK_ID, PGJStore
+from .storage import PRECHECK_FAILED, UNASSIGNED_WORKBOOK_ID, PGJStore
 from .visual_audit import (
     ReviewImageCache,
     ScanBoxCache,
@@ -2185,6 +2185,9 @@ def create_app(
         )
         for it in data["items"]:
             it["photo_url"] = f"/api/capture-pages/{it['id']}/photo"
+            if it["error_message"] == PRECHECK_FAILED:
+                it["needs_unmarked_confirmation"] = True
+                it["error_message"] = "预检失败，请核对学号、册别和作答。已批改的作业请勿重批。"
             if it["id"] in left_headers:
                 it["left_header_url"] = f"/api/capture-pages/{it['id']}/left-header"
         return {
