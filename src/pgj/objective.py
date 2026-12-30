@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from typing import Any
 
 from .answer_key import build_transcription_checklist, is_grade_two
@@ -13,6 +14,7 @@ from .answer_scope import (
     printed_example,
     uses_written_view,
 )
+from .arithmetic_rows import project_row
 from .canonical import is_standard_unit_choice, normalize_text, normalize_unit_reading
 from .compound_rows import project_compound
 from .equation_rules import project_equation
@@ -120,6 +122,7 @@ def objective_key(answer_key: dict[str, Any]) -> dict[str, Any]:
         grade is None and not curriculum and bool(re.match(r"^2[SX]-SX-", book))
     )
     pairs = {}
+    owners = Counter(fid for rule in answer_key["rules"] for fid in rule["field_ids"])
     count_rules = {r["field_ids"][0]: r for r in answer_key["rules"]
                    if r["kind"] == "integer" and len(r["field_ids"]) == 1}
     if approved:
@@ -144,7 +147,7 @@ def objective_key(answer_key: dict[str, Any]) -> dict[str, Any]:
         projected = _objective_rule(r, field, approved=approved)
         if approved and projected["kind"] == "skip" and r["kind"] == "open_question":
             projected = (pairs.get(r.get("rule_id")) or drawing_count(r, question, field)
-                         or project_equation(r, question)
+                         or project_equation(r, question) or project_row(r, question, owners)
                          or project_extra(r, question) or project_relation(r, question)
                          or project_formula(r, question) or project_compound(r, question) or projected)
             if second_grade and projected.get("require_answer"):

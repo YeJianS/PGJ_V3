@@ -143,6 +143,8 @@ def has_omissions(run: dict) -> bool:
 
 def uses_written_view(rule: dict) -> bool:
     """These rules share one independent, answer-free view per reader and photo."""
-    return rule["kind"] in ("written_equation", "number_relation", "formula_pair", "worked_solution", "fact_family") or bool(
+    return rule["kind"] in (
+        "written_equation", "number_relation", "formula_pair", "worked_solution", "fact_family", "arithmetic_row",
+    ) or bool(
         rule["kind"] != "skip" and (rule.get("extra_choice") or rule.get("independent_number"))
     )

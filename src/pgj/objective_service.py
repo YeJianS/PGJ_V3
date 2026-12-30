@@ -55,7 +55,7 @@ from .service import GRADING_RUN_SCHEMA, _sha256_json
 from .time_utils import beijing_now_iso
 from .vlm import GLM_CHAT_ENDPOINT, VLMClient
 
-POLICY_VERSION = "objective-consensus-v10"
+POLICY_VERSION = "objective-consensus-v11"
 
 
 @dataclass(frozen=True)
@@ -159,7 +159,7 @@ def read_written_equations(reader: VLMClient, photo: bytes, key: dict) -> dict:
     if not ids:
         raise ValueError("没有可转写的列式")
     call = _read(reader, Evidence(written.KIND, photo, prompt, {}), ids)
-    if structured.version(key) == structured.VERSION and "error" not in call:
+    if structured.version(key) in structured.VERSIONS and "error" not in call:
         expected = hashlib.sha256((reader.model + OBJECTIVE_SYSTEM + prompt).encode())
         expected.update(photo)
         if call["input_sha256"] != expected.hexdigest() or call["returned_model"] != reader.model:
@@ -518,13 +518,20 @@ def _validate_written_calls(key: dict, calls: list[dict], frozen: dict) -> None:
     if not rules and not reads:
         return
     fields = [fid for r in rules for fid in r["field_ids"]]
-    prompt, row_ids = structured.prompt(key)
-    digest = _sha256_json([OBJECTIVE_SYSTEM, prompt])
     if (not fields or len(reads) != 3 or [c["model"] for c in reads] != frozen.get("model")
             or any(set(fields).intersection(c["field_ids"]) for c in calls if c["view"] != written.KIND)):
         raise ValueError("列式读数缺失或来源不符")
+    # A complete earlier batch can be replayed, never mixed with newer hints.
+    version = structured.version(key)
+    legacy = version == structured.ROW_VERSION and reads[0].get("prompt_version") == structured.VERSION
+    if legacy:
+        version = structured.VERSION
+    if frozen.get("prompt_versions", {}).get(written.KIND, version) != version:
+        raise ValueError("列式提示词版本与原始记录不符")
+    prompt, row_ids = structured.prompt(key, legacy=legacy)
+    digest = _sha256_json([OBJECTIVE_SYSTEM, prompt])
     for call in reads:
-        if (call.get("prompt_version") != structured.version(key) or call.get("prompt_sha256") != digest
+        if (call.get("prompt_version") != version or call.get("prompt_sha256") != digest
                 or call.get("image_sha256") != frozen["photo_sha256"] or call["field_ids"] != fields
                 or call.get("superseded")):
             raise ValueError("列式题位、提示词或图片不符")
@@ -560,7 +567,7 @@ def supplement_written_equations(run: dict, answer_key: dict, calls: list[dict])
     totals["failed_calls"] += sum("error" in c for c in calls)
     supplement = {
         "created_at": beijing_now_iso(), "policy_version": POLICY_VERSION,
-        "prompt_version": structured.version(key), "field_ids": fields,
+        "prompt_version": calls[0]["prompt_version"], "field_ids": fields,
         "call_indices": list(range(len(previous), len(combined))), "previous_digest": _sha256_json(run),
     }
     updated = {
@@ -570,7 +577,7 @@ def supplement_written_equations(run: dict, answer_key: dict, calls: list[dict])
         "supplements": [*run.get("supplements", []), supplement],
     }
     updated = annotate_scope(updated, key)
-    if structured.version(key) == structured.VERSION:
+    if structured.version(key) in structured.VERSIONS:
         updated["frozen_inputs"] = {**frozen, "structured_evidence_sha256": _sha256_json(updated["calls"])}
     if unpriced := sum(not c.get("usage", {}).get("total_tokens") for c in calls):
         totals["unpriced_calls"] = totals.get("unpriced_calls", 0) + unpriced
@@ -636,7 +643,18 @@ def replay_objective_records(run: dict, answer_key: dict) -> dict:
         raise ValueError("试批记录中的作答位或原图摘要不匹配")
     _validate_written_calls(key, calls, frozen)
     evidence_digest = frozen.get("structured_evidence_sha256")
-    typed = frozen.get("prompt_versions", {}).get(written.KIND) == structured.VERSION
+    indices = [i for i, c in enumerate(calls) if c["view"] == written.KIND]
+    prompt_version = calls[indices[0]]["prompt_version"] if indices else None
+    typed = (frozen.get("prompt_versions", {}).get(written.KIND) in structured.VERSIONS
+             or prompt_version in structured.VERSIONS)
+    for batch in run.get("supplements", []):
+        # A previous batch can cover a different view (e.g. measured lengths).
+        if batch.get("prompt_version") in structured.VERSIONS or (
+            typed and set(indices).intersection(batch.get("call_indices", []))
+        ):
+            if (batch.get("call_indices") != indices or batch.get("field_ids") != structured.field_ids(key)
+                    or not indices or prompt_version != batch.get("prompt_version")):
+                raise ValueError("补批题位、调用或提示词版本不符")
     if (evidence_digest or typed) and evidence_digest != _sha256_json(run["calls"]):
         raise ValueError("结构化转写或独立复核记录与冻结证据不符")
     # v8 added the estimate/range conflict guard. Optional estimate units start at v9.
@@ -839,7 +857,7 @@ def grade_objective_submission(
         "records": records,
     }
     run = annotate_scope(run, key)
-    if written_rules and structured.version(key) == structured.VERSION:
+    if written_rules and structured.version(key) in structured.VERSIONS:
         run["frozen_inputs"]["structured_evidence_sha256"] = _sha256_json(run["calls"])
     if unpriced := sum(not c.get("usage", {}).get("total_tokens") for c in all_calls):
         run["totals"]["unpriced_calls"] = unpriced

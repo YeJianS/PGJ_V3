@@ -6,6 +6,7 @@ import re
 from collections import Counter
 
 from . import (
+    arithmetic_rows,
     fact_family,
     formula_pairs,
     multi_answers,
@@ -21,6 +22,8 @@ from .extra_equations import normalize_extra_reading
 from .linked_readings import verified_links
 
 VERSION = "structured-responses-v1"
+ROW_VERSION = "structured-responses-v2"
+VERSIONS = (VERSION, ROW_VERSION)
 
 
 def rules(key: dict) -> list[dict]:
@@ -32,11 +35,13 @@ def field_ids(key: dict) -> list[str]:
 
 
 def version(key: dict) -> str:
+    if any(r["kind"] == arithmetic_rows.KIND and r.get("row_context") for r in rules(key)):
+        return ROW_VERSION
     return (VERSION if any(r["kind"] != equations.KIND or r.get("position_hint") for r in rules(key))
             else equations.VERSION)
 
 
-def prompt(key: dict) -> tuple[str, list[str]]:
+def prompt(key: dict, *, legacy: bool = False) -> tuple[str, list[str]]:
     """No examples, scoring basis or previous readings, including for multi-field rules."""
     text, ids = equations.written_prompt(key)
     extra = [r for r in rules(key) if r["kind"] != equations.KIND]
@@ -50,8 +55,10 @@ def prompt(key: dict) -> tuple[str, list[str]]:
         fids = r["field_ids"]
         if r["kind"] == formula_pairs.KIND:
             hints = formula_pairs.formula_hints(r)
-        elif r["kind"] == fact_family.KIND:
+        elif r["kind"] in (fact_family.KIND, arithmetic_rows.KIND):
             hints = r["position_hints"]
+            if r["kind"] == arithmetic_rows.KIND and not legacy:
+                hints = [r["row_context"] + hint for hint in hints]
         elif r["kind"] == worked_math.KIND:
             hints = r.get("position_hints") or [r["position_hint"]]
             hints = [hint if hint.endswith("。") else hint + "。抄全部手写内容，保留算式、单位、文字结论，分行用换行符。"
@@ -198,7 +205,11 @@ def grade(key: dict, calls: list[dict], records: dict | None = None) -> dict:
     for rule, rows, values, source, status in groups:
         required = rule.get("required_numbers")
         linked = rule.get("family_ids") or ([*required, *rule["field_ids"]] if required else [])
-        if values and rule["kind"] == fact_family.KIND:
+        if rule["kind"] == arithmetic_rows.KIND:
+            linked = rule["field_ids"]
+            judgments = (arithmetic_rows.judge(rule, list(values.values())) if values
+                         else [("uncertain", status)] * len(linked))
+        elif values and rule["kind"] == fact_family.KIND:
             product = rule["family_ids"][2]
             anchor = (records or {}).get(product, {})
             literal = fact_family.verified_product(rule, calls, anchor)
