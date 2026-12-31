@@ -19,6 +19,17 @@ const demo = (sha="sha", status="matched") => M.prepare({
   }))}],
 });
 
+test("an equation and its standalone first field do not share a comparison cell",()=>{
+  const rows = ["a","b"].map((student_id,i)=>({student_id,answer_key_sha256:"sha",key_status:"matched",
+    fields:[{field_id:"x",cell_id:i?"unit:xyz":undefined,number:"1",position:2,verdict:"incorrect"}]}));
+  const bank = [{page:1,answer_key_sha256:"sha",field_ids:["x","y"]}];
+  const data = M.prepare({students:[{id:"a"},{id:"b"}],pages:[{page:1,results:rows}],bank});
+  const [part, unit] = data.fields;
+  assert.notEqual(part.cell,unit.cell);
+  assert.equal(unit.q,bank[0]);
+  assert.equal(unit.cell,M.key(1,"sha","unit:xyz"));
+});
+
 test("only judged fields enter the denominator, including zero correct",()=>{
   const s=M.totals([field("a","uncertain"),field("b","incorrect")]);
   assert.equal(s.accuracy,"0%");

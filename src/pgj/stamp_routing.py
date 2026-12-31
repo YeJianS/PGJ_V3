@@ -107,6 +107,10 @@ def _pair_vote(band, templates, contrast):
     return _match_digits(letters, templates)
 
 
+def _strong_vote(error, gap):
+    return error <= .12 and gap >= .070
+
+
 def _strong_pair(band, templates, *, back=False):
     # As with separated digits, a disagreement at any usable contrast vetoes
     # the match. Faint ink at the two lowest contrasts alone can be bleed-through.
@@ -120,29 +124,94 @@ def _strong_pair(band, templates, *, back=False):
     votes.extend(v for threshold in low if (v := _pair_vote(band, templates, threshold)))
     if len({v[0] for v in votes}) != 1:
         return None
-    if sum(error <= .12 and gap >= .070 for _, error, gap in votes) < 2:
+    if sum(_strong_vote(error, gap) for _, error, gap in votes) < 2:
         return None
     return votes[0][0]
 
 
-def resolve(bands, readings, templates, classes, *, manual_label=None, fixed_side=False):
+def _confirm_tilted_stamp(band, templates, number: str) -> bool | None:
+    """Confirm the existing reading on two levelled glyphs. None means a conflict."""
+    import math
+
+    import cv2
+
+    # A split can lack the two votes needed to supply a number while still
+    # containing a strong counterexample. Do not lose it when levelling.
+    for contrast in (10, 13, 16, 23, 32, 44):
+        split = _pair_vote(band, templates, contrast)
+        if split and split[0] != number and _strong_vote(*split[1:]):
+            return None
+    # Weak color levels may veto a conflict, but must never confirm a stamp.
+    for contrast in (10, 13):
+        vote = candidate(band, templates, contrast, require_complete=True)
+        if vote and vote[0] != number:
+            return None
+    angles = []
+    for contrast in (16, 23, 32, 44):
+        mask, boxes = components(band, contrast, max_width=95)
+        if len(boxes) != 2 or any(_touches_edge(mask, b) for b in boxes):
+            continue
+        (x1, y1, w1, h1), (x2, y2, w2, h2) = boxes
+        if (x1 + w1 >= x2 or not 14 <= x2 - x1 <= 65 or abs(y2 - y1) > 15 or max(w1, w2) >= 47
+                or min(h1, h2) < 32 or max(h1, h2) > 60 or abs(h1 - h2) > 10):
+            continue
+        # Measure the tilt from the two centers, independently of the templates.
+        dx = x2 + w2 / 2 - (x1 + w1 / 2)
+        dy = y2 + h2 / 2 - (y1 + h1 / 2)
+        angle = math.degrees(math.atan2(dy, dx))
+        if not 3 <= abs(angle) <= 15:
+            continue
+        raw = _match_digits((glyph(mask, box) for box in boxes), templates)
+        if not raw:
+            continue
+        if raw[0] != number:
+            return None
+        letters = []
+        for left, top, width, height in boxes:
+            tile = mask[top:top + height, left:left + width]
+            matrix = cv2.getRotationMatrix2D((width / 2, height / 2), angle, 1)
+            matrix[:, 2] += 10
+            upright = cv2.warpAffine(tile, matrix, (width + 20, height + 20), flags=cv2.INTER_NEAREST)
+            letters.append(glyph(upright, cv2.boundingRect(upright)))
+        match = _match_digits(letters, templates)
+        if match:
+            value, error, gap = match
+            if value != number:
+                return None
+            if _strong_vote(error, gap):
+                angles.append(angle)
+    return len(angles) >= 2 and max(angles) - min(angles) <= 3
+
+
+def _reject(diagnostics, reason, label="?"):
+    if diagnostics is not None:
+        diagnostics["reason"] = reason
+    return label, None
+
+
+def resolve(bands, readings, templates, classes, *, manual_label=None, fixed_side=False,
+            diagnostics: dict[str, str] | None = None):
     """Return one (label, seat) pair. '?' blocks fallback to an unlabeled class."""
     import re
 
+    if diagnostics is not None:
+        diagnostics.pop("reason", None)
+        diagnostics.pop("candidates", None)
     left = readings[0][1]
     # Without a corroborating front reading, require the full stamp and
     # at least one match above the two bleed-through contrasts.
     stamp_only = fixed_side and not re.fullmatch(r"[0-9]{1,2}", left or "")
     votes = [v for threshold in (16, 23, 32, 44)
              if (v := candidate(bands[0], templates, threshold, require_complete=stamp_only))]
-    normal_match = bool(votes)
+    normal_count = len(votes)
     if len(votes) < 2:
         votes.extend(v for threshold in (10, 13)
                      if (v := candidate(bands[0], templates, threshold, require_complete=stamp_only)))
-    reliable = len({v[0] for v in votes}) == 1
+    candidates = {v[0] for v in votes}
+    reliable = len(candidates) == 1
     number = votes[0][0] if reliable else None
     has_text = not votes or any(v[1] for v in votes)
-    strong = reliable and (normal_match or not stamp_only) and sum(v[2] >= .070 for v in votes) >= 2
+    strong = reliable and (normal_count > 0 or not stamp_only) and sum(v[2] >= .070 for v in votes) >= 2
     labels = {label.strip().removesuffix("班") for label, _ in readings if label}
     label = next(iter(labels)) if len(labels) == 1 else None
     if strong and has_text and left in classes and len(left) == 3 and (
@@ -152,35 +221,51 @@ def resolve(bands, readings, templates, classes, *, manual_label=None, fixed_sid
     if manual_label is not None:
         # Only the class is fixed. Still require the front stamp and reject a second stamp.
         if manual_label not in classes:
-            return "?", None
+            return _reject(diagnostics, "stamp_class")
         label = manual_label
         if fixed_side and not strong and (not votes or reliable):
             pair = _strong_pair(bands[0], templates)
             if pair and number and number != pair:
-                return label, None
+                return _reject(diagnostics, "stamp_ambiguous", label)
             if pair:
                 number, strong = pair, True
+            elif left in (None, "?") and len(bands) == 2 and normal_count >= 2:
+                strong = _confirm_tilted_stamp(bands[0], templates, number)
+                if strong is None:
+                    return _reject(diagnostics, "stamp_ambiguous", label)
     elif label not in classes and (labels or has_text):
-        return "?", None
+        return _reject(diagnostics, "stamp_class")
     if left in (None, "?") and strong:
         left = number
-    if not number or not left or not re.fullmatch(r"[0-9]{1,2}", left) or left.zfill(2) != number:
-        return label, None
+    if not number:
+        # Show a bounded disagreement only to the teacher. Never rank or preselect these guesses.
+        if (diagnostics is not None and fixed_side and manual_label and len(candidates) == 2
+                and all(re.fullmatch(r"[0-9]{2}", c) for c in candidates)):
+            diagnostics["candidates"] = "、".join(sorted(candidates))
+        return _reject(diagnostics, "stamp_ambiguous" if votes else "stamp_missing", label)
+    if left in (None, "?"):
+        return _reject(diagnostics, "stamp_weak", label)
+    if not re.fullmatch(r"[0-9]{1,2}", left) or left.zfill(2) != number:
+        return _reject(diagnostics, "stamp_conflict", label)
     if len(bands) > 1:
         # A second strong blue header may be a different book. Faint reverse
         # ink alone cannot supply a student or override the verified left.
         for corner in (bands[1], bands[1][:, ::-1]):
             if len(components(corner)[1]) >= 2 or (fixed_side and _strong_pair(corner, templates, back=True)):
-                return label, None
+                return _reject(diagnostics, "stamp_second", label)
     return label, number
 
 
 def for_device(
     store, device_id, headers, allowed_classes, *, manual_label=None, skipped_positions=frozenset(),
+    diagnostics: dict[str, str] | None = None,
 ):
     """A configured scanner must never fall back to unverified page-level routing."""
     import logging
 
+    if diagnostics is not None:
+        diagnostics.pop("reason", None)
+        diagnostics.pop("candidates", None)
     digest = hashlib.sha256(device_id.encode()).hexdigest()
     path = store.data_dir / "stamp-routing" / f"{digest}.json"
     if not path.is_file():
@@ -193,8 +278,10 @@ def for_device(
         if templates.shape != (10, 30, 20) or not np.isfinite(templates).all():
             raise ValueError("Invalid stamp templates")
         classes = set(config["classes"]) & {c["name"] for c in allowed_classes}
-        if not classes or len(headers) not in (1, 2):
-            return "?", None
+        if not classes:
+            return _reject(diagnostics, "stamp_class")
+        if len(headers) not in (1, 2):
+            return _reject(diagnostics, "stamp_incomplete")
         fixed_side = (manual_label is not None and [p for p, _, _ in headers] == [1, 2]
                       and skipped_positions in ({1}, {2}))
         readings = []
@@ -207,23 +294,24 @@ def for_device(
                 # An unread front must pass the strong-stamp check in resolve().
                 readings.append((None, None))
             else:
-                return "?", None
+                return _reject(diagnostics, "stamp_incomplete")
         # Always inspect both images, including the skipped side for a second stamp.
         bands = [read_band(store.photo_path(sha)) for _, sha, _ in headers]
         label, seat = resolve(
             bands, readings, templates, classes, manual_label=manual_label, fixed_side=fixed_side,
+            diagnostics=diagnostics,
         )
         if label is None:
             defaults = [c["name"] for c in allowed_classes if c.get("unlabeled_default")]
             if len(defaults) != 1 or defaults[0] not in classes:
-                return "?", None
+                return _reject(diagnostics, "stamp_class")
             label = defaults[0]
         required = config.get("require_prefix", {}).get(label)
         if required:
             prefixes = {h["workbook_prefix"] for _, _, h in headers if h and h["workbook_prefix"]}
             if prefixes != {required}:
-                return "?", None
+                return _reject(diagnostics, "stamp_prefix")
         return label, seat
     except Exception as exc:
         logging.error("Stamp verification unavailable (%s)", type(exc).__name__)
-        return "?", None
+        return _reject(diagnostics, "stamp_unavailable")

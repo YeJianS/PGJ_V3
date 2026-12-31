@@ -11,6 +11,7 @@ from typing import Any
 from .answer_key import build_transcription_checklist
 from .answer_scope import has_omissions
 from .collector_feedback import display_questions
+from .response_units import freeze_units, project_units
 from .grader import GRADE_TWO_CONVENTIONS, FieldJudgment, grade_deterministic
 from .time_utils import beijing_now_iso
 from .vlm import VLMClient, crop_question_region
@@ -385,7 +386,7 @@ def grade_submission(
         total_cost += rc["usage"]["estimated_cost_cny"]
         total_latency_ms += rc["usage"]["latency_ms"]
 
-    return {
+    return freeze_units({
         "schema": GRADING_RUN_SCHEMA,
         "display_questions": display_questions(answer_key),
         "submission_id": submission_id,
@@ -414,7 +415,7 @@ def grade_submission(
             "latency_ms": total_latency_ms,
         },
         "records": records,
-    }
+    }, answer_key)
 
 
 def visible_field(record: dict[str, Any]) -> bool:
@@ -450,6 +451,7 @@ def build_exception_list(
     total_latency_ms = 0
 
     for run in runs:
+        run, _ = project_units(run, {})
         sub_id = run["submission_id"]
         records = run["records"]
         objective_count += int(run.get("scope") == "objective")

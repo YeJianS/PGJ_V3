@@ -103,6 +103,25 @@ def _sample_answer_key() -> dict[str, Any]:
 
 
 class Phase1ServiceTests(unittest.TestCase):
+    def test_precheck_failures_are_distinguishable_without_logging_response_text(self) -> None:
+        from unittest.mock import patch
+
+        from pgj.vlm import VLMClient, VLMInvalidJSON, VLMOutputTruncated, VLMServiceError
+
+        with patch("pgj.vlm.load_dotenv"), patch("pgj.vlm.httpx.Client") as http:
+            client = VLMClient(endpoint="https://example.invalid", api_key="fixture", model="test")
+            post = http.return_value.__enter__.return_value.post
+            for payload, expected in (
+                ({"base_resp": {"status_code": 1}}, VLMServiceError),
+                ({"choices": [{"finish_reason": "length", "message": {"content": "..."}}]}, VLMOutputTruncated),
+                ({"choices": [{"finish_reason": "length", "message": {"content": "{"}}]}, VLMOutputTruncated),
+                ({"choices": [{"finish_reason": "stop", "message": {"content": "?"}}]}, VLMInvalidJSON),
+            ):
+                post.return_value.json.return_value = payload
+                with self.assertRaises(expected):
+                    client.call_json(system_prompt="test", user_text="test")
+            self.assertEqual(post.call_count, 4)
+
     def test_extract_json_object_handles_fences_and_trailing_text(self) -> None:
         self.assertEqual(extract_json_object('```json\n{"a": 1}\n```\nextra'), {"a": 1})
         self.assertEqual(extract_json_object('prefix {"x": {"y": 2}} trailing {"z": 3}'), {"x": {"y": 2}})

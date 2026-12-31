@@ -98,7 +98,7 @@ window.LearningReport = (() => {
     try {
       const result=await api(url(id)+"?comparison=true&workbook_id="+encodeURIComponent(data.workbook_id));
       if (seq!==comparisonId) return;
-      state.peerCells=new Map(result.cells.map(c=>[M.key(c.page,c.sha,c.field_id),c]));
+      state.peerCells=new Map(result.cells.map(c=>[M.key(c.page,c.sha,c.cell_id||c.field_id),c]));
       render();
     } catch {
       if (seq!==comparisonId) return;
@@ -152,7 +152,7 @@ window.LearningReport = (() => {
     if (state.tab==="paper") paper.render(body);
     else {
       const view = {page:pageView, book:bookView, topic:topicView, student:studentView}[state.tab];
-      body.innerHTML = view() + `<p class="rp-muted rp-note">整册只统计有采集记录的页，按在籍名单、每人每页首份有效记录及教师复核结果计算。正确率 = 对格 ÷ 已判对错格，待核率 = 待核格 ÷（已判对错格 + 待核格）。未批项、归档和未采集不计分。“—”表示没有可计算的样本。“已批全对”只表示已批的作答全部正确。</p>`;
+      body.innerHTML = view() + `<p class="rp-muted rp-note">整册只统计有采集记录的页，按在籍名单、每人每页首份有效记录及教师复核结果计算。每格代表一个解答位，同一算式的多个空合并后只计一格。正确率 = 对格 ÷ 已判对错格，待核率 = 待核格 ÷（已判对错格 + 待核格）。未批项、归档和未采集不计分。“—”表示没有可计算的样本。“已批全对”只表示已批的作答全部正确。</p>`;
     }
     const roster=body.querySelector(".rp-roster");
     if (roster) mountRoster(roster);
@@ -191,7 +191,7 @@ window.LearningReport = (() => {
   const photo = (url,title="查看原图") => url ? btn(title,"photo",url,"rp-link") : "";
   const tagButtons = f => Object.entries(dimensions).map(([d,name])=>
     f[d].map(t=>btn(name+" · "+t,d,t,"rp-tag")).join("")).join("");
-  const wrongLiteral = f => f.literal.trim() || "未记录作答";
+  const wrongLiteral = f => (f.assembled ? "分空合成 " : "") + (f.literal.trim() || "未记录作答");
   function common(g) {
     const counts=new Map();
     for (const f of g.wrong) counts.set(wrongLiteral(f),(counts.get(wrongLiteral(f))||0)+1);
@@ -526,7 +526,7 @@ window.LearningReport = (() => {
       (wrong.length?btn("打印错题本","print")+btn("匹配同类练习","practice","","primary"):"");
     const list=wrong.map((f,i)=>`<article class="rp-mistake">
         <div class="rp-row"><b>${i+1}. ${esc(source(f))}</b>${muted(f.q?.type||f.kind)}
-          ${muted(f.reviewed?"教师已复核":"系统判错")}${photo(f.photo)}
+          ${muted(f.reviewed?"教师已复核":f.partly_reviewed?"含逐空审核":"系统判错")}${photo(f.photo)}
           ${f.q?.printable?btn("原题加入试卷","add",f.q.id):""}</div>
         <p>${esc(promptFor(f))}</p>
         <div class="rp-answer"><span>作答　<strong>${esc(wrongLiteral(f))}</strong></span>
@@ -566,7 +566,7 @@ window.LearningReport = (() => {
     const details=selected ? panel("第 "+state.page+" 页 · "+statusText(selected),
       muted(scope(selected))+table(["题号","题面","作答","判定","参考答案","知识点 / 素养"],
         scoped(selected.fields).map(f=>[esc(f.number||f.field_id),esc(promptFor(f)),esc(wrongLiteral(f)),
-          ({correct:"对",incorrect:"错",uncertain:"待核"})[f.verdict]+(f.reviewed?" · 已复核":""),
+          ({correct:"对",incorrect:"错",uncertain:"待核"})[f.verdict]+(f.reviewed?" · 已复核":f.partly_reviewed?" · 含逐空审核":""),
           esc(answerFor(f)),row(tagButtons(f))])),resultTools(selected)) : "";
     const personal=Object.entries(dimensions).map(([d,t])=>{
       const groups=M.group(all,d);

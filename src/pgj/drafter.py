@@ -1,4 +1,4 @@
-"""AI answer key drafter (v4): 3-step decoupled pipeline for blank workbook pages.
+"""AI answer key drafter: 3-step decoupled pipeline for blank workbook pages.
 
 Step 1: Whole-page structure & template extraction (low reasoning, no curriculum catalog, no deep solving).
 Step 2: Concurrent per-question solving for open/word problems (cropped local figure, max reasoning)
@@ -22,6 +22,7 @@ from typing import Any
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+from .answer_groups import draft_answer_groups
 from .answer_key import (
     SCHEMA_VERSION,
     CurriculumCatalog,
@@ -31,7 +32,7 @@ from .answer_key import (
 )
 from .vlm import CallUsage, VLMClient
 
-DRAFTER_PROMPT_VERSION = "drafter-v4-decoupled"
+DRAFTER_PROMPT_VERSION = "drafter-v5-equation-groups"
 
 STRUCTURE_SYSTEM_PROMPT = (
     "你是小学数学作业本【版式与录题助手】，只负责把一张【空白作业本页面】准确录入为结构化题目骨架（JSON）。\n"
@@ -49,18 +50,27 @@ STRUCTURE_SYSTEM_PROMPT = (
     "     * display_template：原版式填空模板，用 {{slot}} 标记填空框位置（如“9×4={{slot}}”、“({{slot}})×9=54”）；"
     "【硬性要求】每个单空 field 的 display_template 只能包含 1 个 {{slot}}！若一句话里有两个空（如“铅笔长( )厘米，橡皮长( )厘米”），必须拆分为两个独立的短模板（如“（1）铅笔长({{slot}})厘米”与“橡皮长({{slot}})厘米”），严禁把整句含两个空重复填进两个 field！\n"
     "     * question_text：若是应用题/解答题或带独立小问文字，填写该小问的完整原题文字。\n"
-    "3. 判法 kind 仅允许三种：\n"
+    "   - 同一条算式的多个作答空合为一个解答位，仍逐空编号，在顶层 answer_groups 中按从左到右的顺序列出该组空号，如 [[\"q1_f1\",\"q1_f2\",\"q1_f3\",\"q1_f4\"]]。"
+    "每条算式单独一组，上下两行即使相同也要分开。layout_cols 按每行算式个数填写。"
+    "每个空的 display_template 保留这同一条完整算式，只有当前空用 {{slot}}，其余空保留 □、○ 或 ___。"
+    "例如 □○□=□ 的四个模板依次为 {{slot}}○□=□、□{{slot}}□=□、□○{{slot}}=□、□○□={{slot}}。"
+    "括号算式各空的 question_text 保留同一条原算式，prompt_label 只保留当前空的空括号，其余空用 ___。"
+    "题干中的答数、另写的口诀、勾选项、独立填空、单空算式均不得并入。无须归并时 answer_groups 为空数组。\n"
+    "3. 判法 kind：\n"
     "   - integer：单格填写确定整数（口算、括号填数、看图数数、尺子读数），给出整数 expected（若为确定整数区间也可给 expected_min 与 expected_max）和简短 basis；若题面括号后【没有印刷单位】且学生必须连同单位一起填写（例如“长约（ ）”需填 120厘米），必须额外给出字符串 unit（如 \"厘米\"）。\n"
     "   - choice：单格填写固定文字/符号/乘法口诀/选项，给出 accepted 数组和简短 basis。\n"
     "   - open_question：需要列式解答的应用题、看图解答题，或无唯一固定数值的实测/开放文字填空（如“用步测教室的长和宽”“填出不同的算式”），先给出简短占位 basis 和布尔值 requires_solution："
     "需要写算式或解答步骤的应用题设 requires_solution=true；只需直接填数/文字的开放填空必须设 requires_solution=false。\n"
     "   - skip：作图题、在图中画符号/标位置（如“用⊙标出位置”“画一条5厘米线段”“连一连”等），当前阶段暂不纳入批改，设 kind=\"skip\"，basis 写简短说明（如“作图题暂不批改”）。\n"
     "   - 【硬性要求】每一条 integer 或 choice 规则的 field_ids 必须严格只有 1 个空号！严禁把多个空合并进同一条 integer 或 choice 规则（例如 4 个勾选括号必须拆成 4 条独立 choice 规则，应画√的 accepted 写 [\"√\",\"✓\"]，不应画√应留空的 accepted 写 []；图形的 3 条边长必须拆成 3 条独立 integer 规则）。\n"
+    "   - 归并不改变各空确定的答案。若同一算式有多组成立的答案，只能按整式条件判断，就给该行一条 open_question 规则，field_ids 与这一组相同，"
+    "印好算式只填数设 requires_solution=false。不要把示例当作唯一标准答案。分行保留独立规则。\n"
     "4. 仅输出合法 JSON，顶层结构严格为：\n"
     "{\n"
     "  \"questions\": [{\"question_id\": \"q1\", \"title\": \"...\", \"stem\": \"...\", \"layout_cols\": 3, "
     "\"figure_box\": [xmin, ymin, xmax, ymax], "
     "\"fields\": [{\"field_id\": \"q1_f1\", \"prompt_label\": \"...\", \"display_template\": \"...\", \"question_text\": \"\", \"slot_kind\": \"integer|choice|open_question\"}]}],\n"
+    "  \"answer_groups\": [],\n"
     "  \"rules\": [{\"rule_id\": \"r1\", \"field_ids\": [\"q1_f1\"], \"kind\": \"integer|choice|open_question\", "
     "\"expected\": 18, \"accepted\": [...], \"basis\": \"...\", \"requires_solution\": false}]\n"
     "}"
@@ -76,7 +86,11 @@ SOLVE_QUESTION_SYSTEM_PROMPT = (
     "   - 若本题是【无唯一固定数值的实测/开放填空或画图题】（例如“步测教室长大约( )步长”“画一条长5厘米的线段”），只需填空或画图、无需列式计算，必须将 requires_solution 设为 false、ordered_factors 设为 false，basis 简明写清合理数值范围或实测/作图核对要点即可。\n"
     "   - 对于看图计数/方阵/组合图形题，必须注明“允许其他合理分块、按行或按列计数、平移重排等等价列式”，严禁对行列对称图形写“严禁写 6×7”。\n"
     "   - 例如：“共30盆。允许解法：7×2+4×4=30、7×2+8×2=30、6×4+3×2=30、7×6-3×4=30 等，其他合理分块或平移等价列式且结果30正确即可。”\n"
-    "4. 仅输出合法 JSON：{\"solutions\": {\"<rule_id>\": {\"basis\": \"...\", \"requires_solution\": true, \"ordered_factors\": true}}}。"
+    "4. 已印好算式的多空填数题设 requires_solution=false、ordered_factors=false，按题意写整行成立的条件，保留限制，不得随意加上可换序或不可重复。"
+    "如题面确为三个连续自然数之和等于中间数的三倍，basis 可写“前三个空为连续的三个自然数，第四个数是前三个数的中间数。”；"
+    "如题面确为表内乘法的两个乘积之和，basis 可写“各因数取表内乘法口诀范围内的一位数，且两个乘积之和为目标数。”，把目标数改成实际印刷数字。"
+    "不符合这些条件的题目不要套用示例。\n"
+    "5. 仅输出合法 JSON：{\"solutions\": {\"<rule_id>\": {\"basis\": \"...\", \"requires_solution\": true, \"ordered_factors\": true}}}。"
 )
 
 TAGGING_SYSTEM_PROMPT = (
@@ -325,7 +339,7 @@ def _solve_single_open_question(
             {
                 "rule_id": r["rule_id"],
                 "field_ids": r["field_ids"],
-                "sub_question": " / ".join(t for t in sub_texts if t),
+                "sub_question": " / ".join(dict.fromkeys(t for t in sub_texts if t)),
                 "initial_requires_solution": bool(r.get("requires_solution", True)),
             }
         )
@@ -531,7 +545,7 @@ def draft_answer_key_from_blank_page(
                         {
                             "rule_id": r["rule_id"],
                             "question_title": q.get("title", ""),
-                            "item_text": " / ".join(x for x in sub_lbls if x),
+                            "item_text": " / ".join(dict.fromkeys(x for x in sub_lbls if x)),
                             "basis": r.get("basis", "")[:120],
                         }
                     )
@@ -583,5 +597,6 @@ def draft_answer_key_from_blank_page(
         },
     }
     disambiguate_single_slot_labels(answer_key)
+    answer_key["answer_groups"] = draft_answer_groups(answer_key, parsed1.get("answer_groups"))
     errors = validate_answer_key(answer_key, catalog=cat)
     return answer_key, errors

@@ -29,12 +29,13 @@ const ReportMetrics = (() => {
         for (const f of r.fields) {
           f.slot = f.number && f.position ? f.number+"·"+f.position : f.field_id;
           f.unversioned = !r.answer_key_sha256;
-          f.cell = f.unversioned ? key(p.page,null,f.field_id,r.student_id)
-            : key(p.page,r.answer_key_sha256,f.field_id);
+          const identity = f.cell_id || f.field_id;
+          f.cell = f.unversioned ? key(p.page,null,identity,r.student_id)
+            : key(p.page,r.answer_key_sha256,identity);
           f.page = p.page;
           f.sid = r.student_id;
           f.photo = r.photo_url;
-          f.q = r.key_status === "matched" ? bank.get(f.cell) : undefined;
+          f.q = r.key_status === "matched" ? bank.get(key(p.page,r.answer_key_sha256,f.field_id)) : undefined;
           f.knowledge = f.knowledge?.length ? f.knowledge : f.q?.knowledge || [];
           f.competencies = f.competencies?.length ? f.competencies : f.q?.competencies || [];
         }

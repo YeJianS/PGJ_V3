@@ -275,6 +275,66 @@ def _legacy_rows(fields: list[dict], signs: list[tuple[int, int]], height: int) 
     return out if len(out) >= 4 else {}
 
 
+_RESULT_TEMPLATE = re.compile(r"[\d×÷+\-−＋－*/\s]+[=＝]\s*\{\{slot\}\}")
+_LEFT_BLANK = re.compile(r"(?:\{\{slot\}\}|[□☐_＿]|[(（]\s*[)）])[^=＝\n]*[=＝]")
+_FIELD_TEXT = ("display_template", "question_text", "prompt_label")
+
+
+def _equal_count(fields: list[dict]) -> int:
+    """Count printed equalities, not the number of fields in a multi-blank equation."""
+    total = 0
+    previous = ""
+    seen = set()
+    for field in fields:
+        texts = ((field.get(k) or "").replace("＝", "=") for k in _FIELD_TEXT)
+        text = next((s for s in texts if "=" in s), "")
+        shape = text.replace("{{slot}}", "□")
+        if shape != previous or text in seen or "{{slot}}" not in text:
+            total += text.count("=")
+            seen.clear()
+        previous = shape
+        seen.add(text)
+    return total
+
+
+def _ambiguous_grid(questions: list[dict], q: dict, ids: set[str]) -> bool:
+    """Consider the whole printed layout, even fields excluded from grading."""
+    fields = q["fields"]
+    if any(_LEFT_BLANK.search(f.get(k) or "") for f in fields for k in _FIELD_TEXT):
+        return True
+    cols = q.get("layout_cols")
+    if type(cols) is not int or cols < 2:
+        return False
+    # Even one other complete row could replace a missed row of results.
+    if _equal_count([f for f in fields if f["field_id"] not in ids]) >= cols:
+        return True
+    for sibling in questions:
+        width = sibling.get("layout_cols")
+        if sibling is q or (type(width) is int and 0 < width < cols):
+            continue
+        if _equal_count(sibling["fields"]) >= cols:
+            return True
+    return False
+
+
+def unsafe_digit_fields(questions: list[dict], records: dict) -> set[str]:
+    """Identify stored page-wide '=' grids with ambiguous rows or answer sides.
+
+    Old display snapshots may have only prompt labels, which can still reveal
+    blanks on the left when the original answer key is no longer available.
+    Legacy rel_box grids are anchored per field rather than matched page-wide.
+    """
+    digit_ids = {fid for fid, rec in records.items() if rec.get("evidence_kind") == "digits"}
+    if not digit_ids:
+        return set()
+    for q in questions:
+        fields = q["fields"]
+        targets = [f for f in fields if f["field_id"] in digit_ids]
+        if targets and not all(f.get("rel_box") for f in targets) and _ambiguous_grid(questions, q, digit_ids):
+            return digit_ids
+    return set()
+
+
 def _printed_rows(fields: list[dict], cols: int, signs: list[tuple[int, int]]) -> dict[str, tuple[int, int]]:
     """Align a complete grid of printed equations. No guessed or padded cells."""
     from itertools import combinations
@@ -316,6 +376,17 @@ def _printed_rows(fields: list[dict], cols: int, signs: list[tuple[int, int]]) -
     match = matches[0]
     if any(np.max(np.abs(np.subtract(other, match))) > 12 for other in matches[1:]):
         return {}
+    # One missed sign can leave a single *wrong* grid. A nearly complete
+    # continuation above or below it is still evidence for an alternative.
+    grid = np.asarray(match).reshape(rows, cols, 2)
+    for edge, neighbor in ((grid[0], grid[1]), (grid[-1], grid[-2])):
+        continuation = sum(
+            any(abs(u - x) < 26 and 48 <= abs(v - y) <= 96 and abs((v - y) - (y - y2)) < 12
+                for u, v in signs)
+            for (x, y), (_, y2) in zip(edge, neighbor)
+        )
+        if continuation >= cols - 1:
+            return {}
     return {f["field_id"]: pt for f, pt in zip(fields, match)}
 
 
@@ -334,16 +405,17 @@ def _results(key: dict, ink: np.ndarray) -> dict[str, tuple[int, int]]:
         run = []
         for f in q["fields"]:
             template = f.get("display_template") or ""
-            if f["field_id"] not in ids or not re.fullmatch(
-                r"[\d×÷+\-−＋－*/\s]+[=＝]\s*\{\{slot\}\}", template
-            ):
+            if f["field_id"] not in ids or not _RESULT_TEMPLATE.fullmatch(template):
                 break
             run.append(f)
-        cols = q.get("layout_cols") or 1
-        if cols >= 2 and len(run) >= 2 * cols:
-            grids.append((run, cols))
+        cols = q.get("layout_cols")
+        if type(cols) is int and cols >= 2 and len(run) >= 2 * cols:
+            grids.append((q, run, cols))
     if len(grids) == 1 and not legacy:
-        return _printed_rows(*grids[0], signs)
+        q, run, cols = grids[0]
+        if _ambiguous_grid(key["questions"], q, {f["field_id"] for f in run}):
+            return {}
+        return _printed_rows(run, cols, signs)
     return legacy
 
 

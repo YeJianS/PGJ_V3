@@ -50,12 +50,13 @@ from .objective_views import (
     figure_targets,
     inspect_digit,
     table_fields,
+    unsafe_digit_fields,
 )
 from .service import GRADING_RUN_SCHEMA, _sha256_json
 from .time_utils import beijing_now_iso
 from .vlm import GLM_CHAT_ENDPOINT, VLMClient
 
-POLICY_VERSION = "objective-consensus-v11"
+POLICY_VERSION = "objective-consensus-v12"
 
 
 @dataclass(frozen=True)
@@ -584,7 +585,9 @@ def supplement_written_equations(run: dict, answer_key: dict, calls: list[dict])
     replayed = replay_objective_records(updated, answer_key)
     if any(replayed[f] != updated["records"][f] for f in additions):
         raise ValueError("新增判定与冻结证据回放不符")
-    return updated
+    from .response_units import freeze_units
+
+    return freeze_units(updated, answer_key)
 
 
 _AUDIT_REASONS = {"photo_blank", "photo_symbol", "photo_unit", "photo_digits", "photo_equation"}
@@ -612,6 +615,28 @@ def _defer_for_review(records: dict, audit: dict) -> dict:
             records[fid] = {**record, "verdict": "uncertain", "reason": "relation_incomplete",
                             "review_required": True}
     return records
+
+
+def _replay_digit_calls(key: dict, calls: list[dict], records: dict) -> tuple[list[dict], set[str]]:
+    """A detail or context enlargement inherits the original grid's location."""
+    grids = [c for c in calls if c["view"] == "digits"]
+    stored = {fid for fid, rec in records.items() if rec.get("evidence_kind") == "digits"}
+    # The grid readers share one image; its tile order is the question's field
+    # order, not the (potentially re-sorted) order of the records dictionary.
+    ordered = [f["field_id"] for q in key["questions"] for f in q["fields"] if f["field_id"] in stored]
+    if (bool(grids) != bool(stored) or len(ordered) != len(stored)
+            or any(c["field_ids"] != ordered or c.get("image_sha256") != grids[0].get("image_sha256") for c in grids)
+            or any(len(c["field_ids"]) != 1 or c["field_ids"][0] not in stored
+                   for c in calls if c["view"] in ("detail", "context"))):
+        raise ValueError("口算复读的作答位与原始拼图不符")
+    if not stored or not unsafe_digit_fields(key["questions"], records):
+        return calls, set()
+    # Leave the frozen responses and billing intact. Keep their indices stable
+    # for unrelated evidence; none of the views derived from this grid can vote.
+    return [
+        {**c, "superseded": True} if c["view"] in ("digits", "detail", "context") else c
+        for c in calls
+    ], stored
 
 
 def replay_objective_records(run: dict, answer_key: dict) -> dict:
@@ -671,6 +696,9 @@ def replay_objective_records(run: dict, answer_key: dict) -> dict:
             calls = [{**c, "superseded": True} if c["view"] == "table" else c for c in calls]
         elif any(set(c["field_ids"]) != fields for c in calls if c["view"] == "table"):
             raise ValueError("表格复读的作答位与题目不符")
+    ignored_digits = set()
+    if version_number >= 12:
+        calls, ignored_digits = _replay_digit_calls(key, calls, run["records"])
     records = _grade_fields(key, calls, [], check_estimates=version_number >= 8,
                             optional_estimate_units=version_number >= 9)
     version = frozen.get("prompt_versions", {}).get("text_review")
@@ -680,7 +708,7 @@ def replay_objective_records(run: dict, answer_key: dict) -> dict:
         records = review.reconcile(review.pending(key, records), records,
                                    run["calls"]["text_review"], frozen["model"][:2])
     for fid, rec in records.items():
-        if ignore_table and run["records"][fid].get("evidence_kind") == "table":
+        if fid in ignored_digits or (ignore_table and run["records"][fid].get("evidence_kind") == "table"):
             continue
         for attr in ("evidence_kind", "evidence_box"):
             if attr in run["records"][fid]:
@@ -862,4 +890,6 @@ def grade_objective_submission(
     if unpriced := sum(not c.get("usage", {}).get("total_tokens") for c in all_calls):
         run["totals"]["unpriced_calls"] = unpriced
     add_drawing_reviews(run, photo, answer_key, blank_photo=blank_photo)
-    return run
+    from .response_units import freeze_units
+
+    return freeze_units(run, answer_key)

@@ -159,6 +159,7 @@ class ManualPagesTests(unittest.TestCase):
         self.vlm._responses.append({"fields": {"q1_f1": {"status": "written", "literal": str(page)}}})
         with (
             patch("pgj.worker.matches_blank_layout", side_effect=lambda b, p: p == photos[target - 1]),
+            patch("pgj.stamp_routing.candidate", side_effect=vote) if callable(vote) else
             patch("pgj.stamp_routing.candidate", return_value=vote),
             patch("pgj.stamp_routing.components", return_value=(None, [1, 2] if second_stamp else [])),
         ):
@@ -193,6 +194,7 @@ class ManualPagesTests(unittest.TestCase):
                 self.assertIsNone(cp["submission_id"])
                 self.assertFalse(cp["force_unmarked"])
                 self.assertEqual(cp["error_message"], "PrecheckFailed")
+                self.assertEqual(cp["detected_student_no"], "05")
                 self.assertNotIn("private", cp["error_message"])
                 event = self.store.get_capture_event(event_id, class_id="c205")
                 self.assertEqual((event["status"], event["state"]), ("unknown_student", "identity_review"))
@@ -207,6 +209,9 @@ class ManualPagesTests(unittest.TestCase):
         self.assertEqual([item["position"] for item in items if item.get("left_header_url")], [2])
         for item in items:
             self.assertTrue(item["needs_unmarked_confirmation"])
+            self.assertIn("整页预检失败", item["error_message"])
+            self.assertEqual(item["suggested_student_id"], "s205-05")
+            self.assertIsNone(item["student_id"])
             self.assertIn("已批改", item["error_message"])
             path = f"/api/capture-pages/{item['id']}/resolve"
             for body in ({}, {"student_id": "s205-05"}, {"force_unmarked": True},
@@ -215,6 +220,22 @@ class ManualPagesTests(unittest.TestCase):
                 self.assertEqual(self.client.post(path, json=body).status_code, 422)
                 self.assertFalse(self.worker.process_one())
         self.assertEqual(items, self.client.get("/api/capture-pages").json()["items"])
+
+    def test_failed_precheck_only_suggests_a_verified_unique_student(self):
+        cases = (("ambiguous", dict(second_stamp=True)), ("unknown", dict(vote=("06", False, .10))),
+                 ("prefix", dict(prefix_required=True)), ("weak", dict(vote=("05", False, .03))))
+        with patch("pgj.worker.inspect_page_header", side_effect=ValueError), self.assertLogs("pgj.worker"):
+            for name, options in cases:
+                cp = self._fixed_page_with_stamp("failed-" + name, **options)
+                self.assertEqual(cp["error_message"], "PrecheckFailed")
+                self.assertIsNone(cp["student_id"])
+                self.assertIsNone(cp["detected_student_no"])
+            self.store.add_student(student_id="duplicate", class_id="c205", seat_no="005", name="重复号")
+            cp = self._fixed_page_with_stamp("failed-duplicate")
+            self.assertIsNone(cp["detected_student_no"])
+        self.assertFalse(any(it.get("suggested_student_id") for it in self.client.get("/api/capture-pages").json()["items"]))
+        self.assertFalse(self.worker.process_one())
+        self.assertEqual(self.vlm.calls, 0)
 
     def test_replaced_sibling_cannot_prove_that_only_one_page_was_assigned(self):
         blank, _ = self.store.store_photo_bytes(_make_printed_page_bytes(41))
@@ -399,6 +420,16 @@ class ManualPagesTests(unittest.TestCase):
         self.assertEqual((cp["status"], cp["student_id"]), ("unknown_student", None))
         self.assertEqual(self.vlm.calls, 3)
 
+    def test_two_stamp_candidates_are_only_a_teacher_hint(self):
+        def conflict(band, templates, threshold, **kwargs):
+            return ("05" if threshold < 23 else "06", False, .10)
+
+        cp = self._fixed_page_with_stamp("two-readings", vote=conflict)
+        self.assertEqual(cp["status"], "unknown_student")
+        self.assertIn("05、06", cp["error_message"])
+        for field in ("detected_student_no", "student_id", "submission_id"):
+            self.assertIsNone(cp[field])
+
     def test_skipped_sibling_cannot_bypass_identity_checks(self):
         for event_id, options in (
             ("unread", dict(vote=None, number="05")),
@@ -414,6 +445,10 @@ class ManualPagesTests(unittest.TestCase):
                 self.assertIn(cp["status"], ("unknown_student", "unknown_class"))
                 self.assertIsNone(cp["student_id"])
                 self.assertIsNone(cp["submission_id"])
+                reason = {"unread": "未提取", "weak": "把握不足", "two-stamps": "另一页",
+                          "prefix": "前缀", "not-on-roster": "在用名单", "left-conflict": "不一致"}.get(event_id)
+                if reason:
+                    self.assertIn(reason, cp["error_message"])
 
     def test_matches_blank_layout_distinguishes_same_vs_different_pages(self) -> None:
         blank_40 = _make_printed_page_bytes(40)

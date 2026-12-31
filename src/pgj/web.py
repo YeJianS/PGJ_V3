@@ -20,6 +20,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, Response, Uploa
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
+from .answer_groups import answer_group_templates, answer_groups
 from .answer_key import (
     CurriculumCatalog,
     disambiguate_single_slot_labels,
@@ -39,9 +40,11 @@ from .drafter import (
     materialize_question_figures,
     normalize_blank_image_bytes,
 )
+from .report_bank import rule_answer
 from .report_data import REPORT_SCAN_STATES, class_report_data, visible_scan_run
+from .response_units import UnitPlan, group_reference, override_key, project_units, unit_plan
 from .service import _sha256_json, build_exception_list, needs_teacher, visible_field
-from .storage import PRECHECK_FAILED, UNASSIGNED_WORKBOOK_ID, PGJStore
+from .storage import PRECHECK_FAILED, UNASSIGNED_WORKBOOK_ID, PGJStore, ReviewConflict
 from .visual_audit import (
     ReviewImageCache,
     ScanBoxCache,
@@ -93,11 +96,13 @@ class SourceSpreadBody(BaseModel):
 
 
 class OverrideBody(BaseModel):
+    member_ids: list[str] | None = None
     verdict: Literal["correct", "incorrect", "uncertain"]
     note: str = Field(default="", max_length=500)
 
 
 class BatchOverrideItem(BaseModel):
+    member_ids: list[str] | None = None
     submission_id: str
     field_id: str
 
@@ -553,11 +558,49 @@ def create_app(
         response.headers["Cache-Control"] = "no-store"
         return store.build_device_feedback(board_class(grant, class_id))
 
+    def project_submission(sub: dict, plan: UnitPlan | None = None) -> dict:
+        """Resolve counts and geometry from the same immutable grading record."""
+        run = sub["run"]
+        if "answer_units" not in run and plan is None and run.get("frozen_inputs", {}).get("answer_key_sha256"):
+            key = store.get_answer_key(sub["workbook_id"], sub["page"])
+            plan = unit_plan(key if key and key.get("status") == "teacher_approved" else None)
+            if "display_questions" not in run and plan.digest == run["frozen_inputs"]["answer_key_sha256"]:
+                run = {**run, "display_questions": plan.questions}
+        records = run["records"]
+        if any(r.get("evidence_kind") == "digits" for r in records.values()):
+            try:
+                from .objective_views import unsafe_digit_fields
+
+                unsafe = unsafe_digit_fields(run.get("display_questions", []), records)
+            except ImportError:
+                unsafe = {f for f, rec in records.items() if rec.get("evidence_kind") == "digits"}
+            if unsafe:
+                # A prior page-wide grid and its cached crops can be wrong together.
+                # Discard geometry for presentation only. Keep grades and raw evidence.
+                run = {**run, "records": {f: ({**r, "unsafe_digits": True} if f in unsafe else r)
+                                            for f, r in records.items()}}
+        run, overrides = project_units(run, sub["overrides"], plan)
+        return {**sub, "run": run, "overrides": overrides}
+
+    def project_submissions(subs: list[dict]) -> tuple[list[dict], dict]:
+        keys = {(wb, page): store.get_answer_key(wb, page)
+                for wb, page in {(s["workbook_id"], int(s["page"])) for s in subs}}
+        plans = {key: unit_plan(ak) for key, ak in keys.items()}
+        versions = {}
+        for (wb, page), key in keys.items():
+            if key:
+                # The oldest scans have no digest. Keep their question labels but
+                # don't infer a joint response or attach a new reference answer.
+                versions[wb, page, ""] = {"questions": key.get("questions", [])}
+                versions[wb, page, plans[wb, page].digest] = key
+        return [project_submission(s, plans[s["workbook_id"], int(s["page"])]) for s in subs], versions
+
     def scan_questions(sub: dict[str, Any]) -> list[dict[str, Any]]:
         if "display_questions" in sub["run"]:
             return sub["run"]["display_questions"]
         key = store.get_answer_key(sub["workbook_id"], sub["page"])
-        return key["questions"] if key else []
+        frozen = sub["run"].get("frozen_inputs", {}).get("answer_key_sha256")
+        return key["questions"] if key and (not frozen or frozen == _sha256_json(key)) else []
 
     def question_targets(question: dict[str, Any], records: dict[str, Any],
                          verdicts: dict[str, str]) -> list[dict[str, str]]:
@@ -586,6 +629,24 @@ def create_app(
 
     def field_geometry(records: dict, fid: str, slots: dict, cached: dict) -> dict:
         """Choose the same answer location for a teacher crop and a student's full page."""
+        rec = records.get(fid, {})
+        if rec.get("member_ids"):
+            if not slots:
+                return {}
+            from .review_context import group_region
+
+            region = group_region(rec["member_ids"], slots)
+            if not region:
+                return {}
+            scope, box = region
+            return {"focus_boxes": {fid: box}, "exif_transposed": True, "nearby": scope == "nearby"}
+        if rec.get("unsafe_digits") or slots.get(fid, (None,))[0] == "result":
+            # An old digit grid is not a fallback, even if the cached crop exists.
+            scope, box = slots.get(fid, (None, None))
+            if box and scope in ("field", "nearby", "result"):
+                return {"focus_boxes": {fid: box}, "exif_transposed": True, "nearby": scope != "field",
+                        "result_context": True}
+            return {}
         evidence = evidence_boxes(records, [fid])
         if fid in evidence.get("focus_boxes", {}):
             return evidence
@@ -602,7 +663,21 @@ def create_app(
 
     def focus_geometry(sub: dict, photo: Path, question: dict, targets: list, fid: str,
                        *, slots: dict, cache_only: bool = False, whole: bool = False) -> dict:
-        if sub["run"]["records"].get(fid, {}).get("source") == "drawing":
+        record = sub["run"]["records"].get(fid, {})
+        if record.get("member_ids") or record.get("unsafe_digits") or slots.get(fid, (None,))[0] == "result":
+            boxes = field_geometry(sub["run"]["records"], fid, slots, {})
+            if boxes and not whole:
+                return boxes
+            region = review_neighborhood(sub, photo, fid, question_only=whole or bool(record.get("member_ids")))
+            if region:
+                focus = boxes.get("focus_boxes", {}).get(fid)
+                if not focus:
+                    return {"question_box": region, "exif_transposed": True, "context_only": True}
+                if (region[0] <= focus[0] and region[1] <= focus[1]
+                        and region[2] >= focus[2] and region[3] >= focus[3]):
+                    return {**boxes, "question_box": region}
+            return boxes
+        if record.get("source") == "drawing":
             # A printed bracket or generated locator cannot measure a freehand line.
             return evidence_boxes(sub["run"]["records"], [fid])
         args = (photo, sub["id"], question["question_id"], question.get("title", ""), targets)
@@ -642,6 +717,8 @@ def create_app(
             review_images.expire_old_images()
             if sub is None:
                 sub = store.get_submission(submission_id, teacher_id=teacher_id)
+                if sub:
+                    sub = project_submission(sub)
             if not sub:
                 return
             photo = store.photo_path(sub["photo_sha256"])
@@ -674,7 +751,7 @@ def create_app(
         photo = store.photo_path(rec["photo_sha256"])
         if not photo.is_file():
             raise HTTPException(status_code=404, detail="扫描原图缺失")
-        return rec, photo
+        return (project_submission(rec) if rec["kind"] == "submission" else rec), photo
 
     def scan_detail(rec: dict[str, Any], photo: Path, *, cache_only: bool) -> dict[str, Any]:
         """Project current verdicts onto a page already authorized by the caller."""
@@ -690,10 +767,17 @@ def create_app(
         questions = scan_questions(rec)
         verdicts = student_verdicts(rec["run"], rec["overrides"])
         numbers = question_numbers(questions, verdicts)
+        labels = {f: f"第{n}题" if n else "题号待核" for f, n in numbers.items()}
+        for question in questions:
+            for index, field in enumerate(question["fields"], 1):
+                fid = field["field_id"]
+                if field.get("member_ids") and fid in labels:
+                    labels[fid] += f"第{index}个解答位"
         summary = device_summary(rec["run"], questions, verdicts)
         detail.update({key: summary[key] for key in ("summary", "incorrect_questions", "review_questions", "omission")
                        if key in summary})
-        detail["source"] = "teacher_review" if rec["overrides"] else "machine"
+        reviewed = rec["overrides"] or any(r.get("prior_reviews") for r in rec["run"]["records"].values())
+        detail["source"] = "teacher_review" if reviewed else "machine"
         missing = {fid for fid, verdict in verdicts.items() if verdict != "correct"}
         slots = aligned_slots(rec, photo) if missing else {}
         raw_axes_match = None
@@ -718,7 +802,10 @@ def create_app(
                 if not raw_axes_match:
                     cached = {}
             for fid in fields:
-                if rec["run"]["records"][fid].get("source") == "drawing":
+                record = rec["run"]["records"][fid]
+                if record.get("member_ids") or record.get("unsafe_digits"):
+                    boxes = focus_geometry(rec, photo, question, targets, fid, slots=slots, cache_only=True)
+                elif record.get("source") == "drawing":
                     boxes = evidence_boxes(rec["run"]["records"], [fid])
                 else:
                     boxes = field_geometry(rec["run"]["records"], fid, slots, cached) or cached
@@ -735,15 +822,15 @@ def create_app(
                                    or box[0] >= box[2] or box[1] >= box[3]):
                     continue
                 mark = {"region": scan_region(box, scope), "verdict": verdicts[fid],
-                        "label": f"第{numbers[fid]}题"}
+                        "label": labels[fid]}
                 if scope == "nearby":
-                    mark.update(related=True, label=f"第{numbers[fid]}题：请核对框附近的作答")
+                    mark.update(related=True, label=labels[fid] + "：请核对框附近的作答")
                 if mark not in detail["marks"]:
                     detail["marks"].append(mark)
                 missing.remove(fid)
         for fid in verdicts:
             if fid in missing:
-                item = {"verdict": verdicts[fid], "label": f"第{numbers[fid]}题" if numbers[fid] else "题号待核"}
+                item = {"verdict": verdicts[fid], "label": labels[fid]}
                 if item not in detail["unlocated"]:
                     detail["unlocated"].append(item)
         return detail
@@ -946,6 +1033,7 @@ def create_app(
         available_pages = sorted({int(s["page"]) for s in all_subs})
         latest_page = int(all_subs[0]["page"]) if all_subs else None
         subs = [s for s in all_subs if int(s["page"]) == page] if page is not None else all_subs
+        subs, ak_cache = project_submissions(subs)
         exc = build_exception_list(_effective_runs_with_overrides(subs))
         wbs_by_id = {w["id"]: w for w in store.list_workbooks()}
         cur_files: list[str] = []
@@ -973,43 +1061,51 @@ def create_app(
         students_map = store.get_students_map(teacher["id"], is_admin=is_admin)
         page_stats: dict[int, dict[str, Any]] = {}
         student_agg: dict[str, dict[str, Any]] = {}
-        field_totals: Counter[tuple[int, str]] = Counter()
-        field_errors: Counter[tuple[int, str]] = Counter()
-        field_uncertain: Counter[tuple[int, str]] = Counter()
-        field_wrong_literals: dict[tuple[int, str], Counter[str]] = defaultdict(Counter)
-        field_meta: dict[tuple[int, str], dict[str, Any]] = {}
-        sample_error_sub: dict[tuple[int, str], str] = {}
+        StatKey = tuple[int, str, str, str, str]
+
+        def stat_key(sub: dict, fid: str) -> StatKey:
+            frozen = sub["run"].get("frozen_inputs", {}).get("answer_key_sha256") or ""
+            rec = sub["run"]["records"].get(fid, {})
+            return int(sub["page"]), fid, sub["workbook_id"], frozen, override_key(rec, fid)
+
+        field_totals: Counter[StatKey] = Counter()
+        field_errors: Counter[StatKey] = Counter()
+        field_uncertain: Counter[StatKey] = Counter()
+        field_wrong_literals: dict[StatKey, Counter[str]] = defaultdict(Counter)
+        field_meta: dict[StatKey, dict[str, Any]] = {}
+        sample_error_sub: dict[StatKey, str] = {}
         kp_errors: Counter[str] = Counter()
         comp_errors: Counter[str] = Counter()
 
-        ak_cache: dict[tuple[str, int], dict[str, Any] | None] = {}
         for sub in subs:
             pg = int(sub["page"])
             wb = sub["workbook_id"]
-            if (wb, pg) not in ak_cache:
-                ak_cache[(wb, pg)] = store.get_answer_key(wb, pg)
-            ak = ak_cache[(wb, pg)]
-            if ak:
-                rule_by_fid = {fid: r for r in ak.get("rules", []) for fid in r["field_ids"]}
-                for q_idx, q in enumerate(ak.get("questions", []), start=1):
+            digest = sub["run"].get("frozen_inputs", {}).get("answer_key_sha256") or ""
+            ak = ak_cache.get((wb, pg, digest))
+            questions = sub["run"].get("display_questions", (ak or {}).get("questions", []))
+            if questions:
+                rule_by_fid = {fid: r for r in (ak or {}).get("rules", []) for fid in r["field_ids"]}
+                for q_idx, q in enumerate(questions, start=1):
                     q_display = q.get("title") or f"第{q_idx}题"
                     for f in q.get("fields", []):
                         fid = f["field_id"]
                         r = rule_by_fid.get(fid, {})
                         plabel = f.get("prompt_label") or str(r.get("basis", ""))[:50]
                         qtext = f"第{pg}页 {q_display}：{plabel}" if plabel else f"第{pg}页 {q_display}"
+                        rec = sub["run"]["records"].get(fid, {})
+                        expected = (group_reference(f["member_ids"], f.get("answer_template"),
+                                                    rule_by_fid, rule_answer) if f.get("member_ids")
+                                    else rule_answer(r) if r.get("kind") in ("integer", "choice") else "")
                         field_meta.setdefault(
-                            (pg, fid),
+                            stat_key(sub, fid),
                             {
                                 "question_id": q["question_id"],
                                 "question_title": q_display,
                                 "prompt_label": plabel,
                                 "question_text": qtext,
-                                "expected": format_integer_expected(r) if r.get("kind") == "integer" else (
-                                    "/".join(str(x) for x in r.get("accepted", [])) if r.get("kind") == "choice" else ""
-                                ),
-                                "knowledge_ids": list(r.get("knowledge_ids", [])),
-                                "competency_ids": list(r.get("competency_ids", [])),
+                                "expected": expected,
+                                "knowledge_ids": list(rec.get("knowledge_ids") or r.get("knowledge_ids", [])),
+                                "competency_ids": list(rec.get("competency_ids") or r.get("competency_ids", [])),
                             },
                         )
 
@@ -1045,9 +1141,10 @@ def create_app(
                     continue
                 ps["total_fields"] += 1
                 sa["total_fields"] += 1
-                field_totals[(pg, fid)] += 1
+                cell = stat_key(sub, fid)
+                field_totals[cell] += 1
                 eff_verdict = ovs[fid]["teacher_verdict"] if fid in ovs else rec["verdict"]
-                meta = field_meta.get((pg, fid), {})
+                meta = field_meta.get(cell, {})
                 rec_kps = rec.get("knowledge_ids") or meta.get("knowledge_ids", [])
                 rec_comps = rec.get("competency_ids") or meta.get("competency_ids", [])
                 if eff_verdict == "incorrect":
@@ -1055,10 +1152,10 @@ def create_app(
                     ps["incorrect_fields"] += 1
                     sa["incorrect_fields"] += 1
                     sa["wrong_questions"].append(meta.get("question_text", f"第{pg}页"))
-                    field_errors[(pg, fid)] += 1
-                    sample_error_sub.setdefault((pg, fid), sub["id"])
+                    field_errors[cell] += 1
+                    sample_error_sub.setdefault(cell, sub["id"])
                     lit = str(rec.get("literal", "")).strip() or "(空)"
-                    field_wrong_literals[(pg, fid)][lit] += 1
+                    field_wrong_literals[cell][lit] += 1
                     for kp in rec_kps:
                         kp_errors[kp] += 1
                         sa["weak_kps"][cat.knowledge.get(kp, kp)] += 1
@@ -1068,13 +1165,13 @@ def create_app(
                     sub_has_exc = True
                     ps["uncertain_fields"] += 1
                     sa["uncertain_fields"] += 1
-                    field_uncertain[(pg, fid)] += 1
+                    field_uncertain[cell] += 1
             if not sub_has_exc:
                 ps["clean"] += 1
                 sa["clean_pages"] += 1
 
         # Build index of all graded fields by knowledge / competency for related-question lookup
-        fields_by_tag: dict[str, list[tuple[int, str]]] = defaultdict(list)
+        fields_by_tag: dict[str, list[StatKey]] = defaultdict(list)
         for key, meta in field_meta.items():
             if field_totals[key] == 0:
                 continue
@@ -1084,24 +1181,25 @@ def create_app(
                 fields_by_tag[cp].append(key)
 
         top_error_fields = []
-        for (pg, fid), err_cnt in field_errors.most_common(15):
-            den = field_totals[(pg, fid)]
-            meta = field_meta.get((pg, fid), {})
+        for cell, err_cnt in field_errors.most_common(15):
+            pg, fid = cell[:2]
+            den = field_totals[cell]
+            meta = field_meta.get(cell, {})
             kps = meta.get("knowledge_ids", [])
             comps = meta.get("competency_ids", [])
             samples = [
-                f"{lit}（{cnt}人）" for lit, cnt in field_wrong_literals[(pg, fid)].most_common(3)
+                f"{lit}（{cnt}人）" for lit, cnt in field_wrong_literals[cell].most_common(3)
             ]
 
             # Find related questions sharing same knowledge point or competency
-            rel_candidates: dict[tuple[int, str], set[str]] = defaultdict(set)
+            rel_candidates: dict[StatKey, set[str]] = defaultdict(set)
             for kp in kps:
                 for other_key in fields_by_tag.get(kp, []):
-                    if other_key != (pg, fid):
+                    if other_key != cell:
                         rel_candidates[other_key].add(cat.knowledge.get(kp, kp))
             for cp in comps:
                 for other_key in fields_by_tag.get(cp, []):
-                    if other_key != (pg, fid):
+                    if other_key != cell:
                         rel_candidates[other_key].add(cat.competencies.get(cp, cp))
 
             related_questions = []
@@ -1122,7 +1220,7 @@ def create_app(
                 )
             related_questions.sort(key=lambda x: (-x["error_rate"], -x["error_count"], x["page"], x["field_id"]))
 
-            sub_id = sample_error_sub.get((pg, fid))
+            sub_id = sample_error_sub.get(cell)
             qid = meta.get("question_id", "")
             top_error_fields.append(
                 {
@@ -1136,7 +1234,7 @@ def create_app(
                     "count": err_cnt,
                     "denominator": den,
                     "error_rate": round(err_cnt / den, 4) if den else 0.0,
-                    "uncertain_count": field_uncertain[(pg, fid)],
+                    "uncertain_count": field_uncertain[cell],
                     "typical_wrong_answers": samples,
                     "knowledge_tags": [{"id": k, "title": cat.knowledge.get(k, k)} for k in kps],
                     "competency_tags": [{"id": c, "title": cat.competencies.get(c, c)} for c in comps],
@@ -1222,7 +1320,7 @@ def create_app(
                         continue
                     tot_f += 1
                     eff_v = ovs[fid]["teacher_verdict"] if fid in ovs else rec["verdict"]
-                    meta = field_meta.get((pg, fid), {})
+                    meta = field_meta.get(stat_key(sub, fid), {})
                     if eff_v == "incorrect":
                         inc_f += 1
                         w_qs.append(meta.get("question_text", f"第{pg}页·{fid}"))
@@ -1313,6 +1411,8 @@ def create_app(
         has_blank = bool(blank_sha and store.photo_path(str(blank_sha)).is_file())
         return {
             "answer_key": ak,
+            "answer_groups": answer_groups(ak),
+            "answer_group_templates": answer_group_templates(ak),
             "review_markdown": render_teacher_review_markdown(ak, catalog=cat),
             "catalog": {"knowledge": cat.knowledge, "competencies": cat.competencies},
             "blank_image_url": f"/api/answer-keys/{page}/blank-image?workbook_id={workbook_id}" if has_blank else None,
@@ -1386,7 +1486,7 @@ def create_app(
         except (OSError, ValueError, KeyError, TypeError, HTTPException):
             return None
 
-    def review_neighborhood(sub: dict, photo: Path, fid: str) -> list[int] | None:
+    def review_neighborhood(sub: dict, photo: Path, fid: str, *, question_only: bool = False) -> list[int] | None:
         ref = review_reference(sub)
         if not ref:
             return None
@@ -1394,7 +1494,7 @@ def create_app(
         try:
             from .review_context import nearby_crop, question_crop
 
-            if isinstance(anchors.get(fid), list):
+            if not question_only and isinstance(anchors.get(fid), list):
                 crop = nearby_crop(blank, photo, anchors[fid])
                 if crop:
                     return crop
@@ -1420,7 +1520,7 @@ def create_app(
         if not points:
             return {}
         try:
-            from .review_context import guard_diagram_slots, scan_slots
+            from .review_context import guard_diagram_slots, result_slots, scan_slots
 
             questions = scan_questions(sub)
             records = sub["run"]["records"]
@@ -1430,6 +1530,11 @@ def create_app(
             written = tuple(fid for fid, rec in records.items() if rec.get("method") == "written_line")
             slots = (scan_slots(blank, photo, points, lines, written_lines=written) if written
                      else scan_slots(blank, photo, points, lines))
+            results = {f["field_id"] for q in questions for f in q["fields"]
+                       if (r := records.get(f["field_id"])) and (r.get("unsafe_digits") or
+                           (r.get("kind") == "integer" and not r.get("evidence_box") and not r.get("member_ids")))
+                       and (f.get("prompt_label") or "").rstrip().endswith(("=", "＝"))}
+            slots = result_slots(blank, photo, anchors, slots, results)
             return guard_diagram_slots(questions, slots, labeled=labeled)
         except ImportError:
             return {}
@@ -1676,7 +1781,8 @@ def create_app(
             if requeued > 0:
                 worker.wake()
             _schedule_blank_anchor_warmup(eff_wb, page)
-        return {"answer_key": ak, "status": ak["status"], "requeued": requeued}
+        return {"answer_key": ak, "status": ak["status"], "requeued": requeued,
+                "answer_groups": answer_groups(ak), "answer_group_templates": answer_group_templates(ak)}
 
     @app.delete("/api/answer-keys/{page}")
     def delete_answer_key(
@@ -1764,22 +1870,21 @@ def create_app(
         subs = store.list_submissions_for_teacher(
             teacher["id"], class_id=class_id, workbook_id=eff_workbook_id, page=eff_page, is_admin=is_admin
         )
+        subs, ak_cache = project_submissions(subs)
         exc = build_exception_list(_effective_runs_with_overrides(subs))
 
         # Build field ordering and rubric info per (workbook_id, page)
         students_map = store.get_students_map(teacher["id"], is_admin=is_admin)
-        ak_cache: dict[tuple[str, int], dict[str, Any] | None] = {}
         cards: list[dict[str, Any]] = []
-        grouped_by_field: dict[tuple[int, int, str, int, int, str, str], dict[str, Any]] = {}
+        grouped_by_field: dict[tuple, dict[str, Any]] = {}
 
         for sub in subs:
             wb, pg = sub["workbook_id"], int(sub["page"])
             wb_info = wb_meta.get(wb) or {}
             wb_name = str(wb_info.get("name") or wb)
             wb_tag = str(wb_info.get("prefix_tag") or "")
-            if (wb, pg) not in ak_cache:
-                ak_cache[(wb, pg)] = store.get_answer_key(wb, pg)
-            ak = ak_cache[(wb, pg)]
+            digest = sub["run"].get("frozen_inputs", {}).get("answer_key_sha256") or ""
+            ak = ak_cache.get((wb, pg, digest))
             stu_key = sub["student_id"] or sub["id"]
             stu_label = students_map.get(stu_key, {}).get("label") or stu_key
 
@@ -1801,6 +1906,9 @@ def create_app(
                                 else str(r.get("basis", ""))
                             )
                         )
+                        if f.get("member_ids"):
+                            expected_text = group_reference(f["member_ids"], f.get("answer_template"),
+                                                            rule_by_fid, rule_answer)
                         fid_info[fid] = {
                             "q_idx": q_idx,
                             "f_idx": f_idx,
@@ -1814,7 +1922,10 @@ def create_app(
             for fid, rec in sub["run"]["records"].items():
                 if not visible_field(rec):
                     continue
-                if rec["verdict"] in ("uncertain", "incorrect") or (include_correct and rec["verdict"] == "correct"):
+                machine = rec.get("machine_verdict", rec["verdict"])
+                ov = sub["overrides"].get(fid)
+                eff_state = ov["teacher_verdict"] if ov else rec["verdict"]
+                if machine != "correct" or eff_state != "correct" or include_correct:
                     info = fid_info.get(
                         fid,
                         {
@@ -1826,8 +1937,6 @@ def create_app(
                             "expected_text": "",
                         },
                     )
-                    ov = sub["overrides"].get(fid)
-                    eff_state = ov["teacher_verdict"] if ov else rec["verdict"]
                     hl_url = f"/api/submissions/{sub['id']}/highlight/{info['question_id']}?field_id={fid}&state={eff_state}&mode=focus"
                     q_hl_url = f"/api/submissions/{sub['id']}/highlight/{info['question_id']}?field_id={fid}&state={eff_state}&mode=question"
                     item = {
@@ -1841,12 +1950,16 @@ def create_app(
                         "question_id": info["question_id"],
                         "question_title": info["question_title"],
                         "field_id": fid,
+                        **({"member_ids": rec["member_ids"]} if rec.get("member_ids") else {}),
                         "prompt_label": info["prompt_label"],
                         "expected_text": info["expected_text"],
                         "status": rec["status"],
                         "literal": rec["literal"],
-                        "machine_verdict": rec["verdict"],
+                        **({"assembled": True} if rec.get("assembled") else {}),
+                        "machine_verdict": machine,
+                        **({"prior_reviews": rec["prior_reviews"]} if rec.get("prior_reviews") else {}),
                         "review_required": needs_teacher(rec),
+                        "initial_review_required": rec.get("initial_review_required", needs_teacher(rec)),
                         "scope": sub["run"].get("scope", "all"),
                         "alternatives": list(dict.fromkeys(
                             r["literal"] for r in rec.get("readings", []) if r.get("literal")
@@ -1856,7 +1969,7 @@ def create_app(
                         )),
                         "effective_verdict": eff_state,
                         "reason": rec["reason"],
-                        **({"drawing_note": rec["review_note"]} if rec.get("source") == "drawing" else {}),
+                        **({"drawing_note": rec["review_note"]} if rec.get("review_note") else {}),
                         "teacher_verdict": ov["teacher_verdict"] if ov else None,
                         "teacher_note": ov["teacher_note"] if ov else "",
                         "highlight_url": hl_url,
@@ -1864,10 +1977,11 @@ def create_app(
                         "full_photo_url": f"/api/submissions/{sub['id']}/photo",
                     }
                     # Keep the legacy per-student cards exception-only.
-                    if rec["verdict"] != "correct":
+                    if machine != "correct" or eff_state != "correct":
                         grouped_sub[info["question_id"]].append(item)
 
-                    gkey = (wb_order.get(wb, 999), pg, wb, info["q_idx"], info["f_idx"], info["question_id"], fid)
+                    gkey = (wb_order.get(wb, 999), pg, wb, info["q_idx"], info["f_idx"],
+                            info["question_id"], override_key(rec, fid), digest)
                     if gkey not in grouped_by_field:
                         grouped_by_field[gkey] = {
                             "workbook_id": wb,
@@ -1877,6 +1991,7 @@ def create_app(
                             "question_id": info["question_id"],
                             "question_title": info["question_title"],
                             "field_id": fid,
+                            **({"member_ids": rec["member_ids"]} if rec.get("member_ids") else {}),
                             "prompt_label": info["prompt_label"],
                             "expected_text": info["expected_text"],
                             "items": [],
@@ -1932,6 +2047,20 @@ def create_app(
             "cards": cards,
         })
 
+    def save_decision(sub: dict, rec: dict, fid: str, body: OverrideBody | BatchOverrideBody, teacher: dict) -> dict:
+        check = None
+        if rec.get("member_ids"):
+            digest = sub["run"]["frozen_inputs"]["answer_key_sha256"]
+            check = (digest, sub["photo_sha256"], rec["member_ids"])
+        try:
+            return store.save_field_override(
+                submission_id=sub["id"], field_id=override_key(rec, fid),
+                teacher_verdict=body.verdict, teacher_note=body.note,
+                reviewed_by=teacher["username"], unit_review=check,
+            )
+        except ReviewConflict:
+            raise HTTPException(status_code=409, detail="作业或解答位已变化，请刷新后重新核对") from None
+
     @app.post("/api/review/batch-override")
     def batch_override_fields(body: BatchOverrideBody, request: Request) -> dict[str, Any]:
         teacher = require_teacher(request)
@@ -1939,15 +2068,12 @@ def create_app(
         updated = 0
         for item in body.items:
             sub = store.get_submission(item.submission_id, teacher_id=teacher["id"], is_admin=is_admin)
-            if not sub or item.field_id not in sub["run"]["records"]:
+            if not sub:
                 continue
-            store.save_field_override(
-                submission_id=item.submission_id,
-                field_id=item.field_id,
-                teacher_verdict=body.verdict,
-                teacher_note=body.note,
-                reviewed_by=teacher["username"],
-            )
+            rec = project_submission(sub)["run"]["records"].get(item.field_id)
+            if not rec or rec.get("member_ids") != item.member_ids:
+                continue
+            save_decision(sub, rec, item.field_id, body, teacher)
             updated += 1
         return {"updated": updated, "verdict": body.verdict}
 
@@ -1973,6 +2099,7 @@ def create_app(
             identity = ("id", "class_id", "workbook_id", "page", "student_id", "photo_sha256")
             if not rec or rec["kind"] != "submission" or any(rec[k] != row[k] for k in identity):
                 raise missing
+            rec = project_submission(rec)
             rec = {**rec, "run": visible_scan_run(rec["run"])}
         if not store.photo_path(rec["photo_sha256"]).is_file():
             raise missing
@@ -2048,10 +2175,12 @@ def create_app(
         if not photo.is_file():
             raise HTTPException(status_code=404, detail="原图文件缺失")
 
+        sub = project_submission(sub)
         question = next((q for q in scan_questions(sub) if q["question_id"] == question_id), None)
         field_states = review_states(sub)
         if not question or (field_id and not any(f["field_id"] == field_id for f in question["fields"])):
-            return Response(photo.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+            return Response(photo.read_bytes(), media_type="image/jpeg",
+                            headers={"Cache-Control": "no-store", "X-Review-Scope": "page"})
         targets = question_targets(question, sub["run"]["records"], field_states)
         # Keep cropping even after teacher overrides a field to 'correct'
         if field_id and field_id in sub["run"]["records"] and not any(t["field_id"] == field_id for t in targets):
@@ -2072,7 +2201,12 @@ def create_app(
                                    cache_only=machine_correct, whole=mode == "question")
         elif targets:
             fields = [t["field_id"] for t in targets]
-            if all(sub["run"]["records"][fid].get("source") == "drawing" for fid in fields):
+            if any(sub["run"]["records"][fid].get("member_ids")
+                   or sub["run"]["records"][fid].get("unsafe_digits") for fid in fields):
+                region = review_neighborhood(sub, photo, fields[0], question_only=True)
+                if region:
+                    boxes = {"question_box": region, "exif_transposed": True, "context_only": True}
+            elif all(sub["run"]["records"][fid].get("source") == "drawing" for fid in fields):
                 boxes = evidence_boxes(sub["run"]["records"], fields)
             else:
                 boxes = scan_boxes.get(photo, submission_id, question_id, question.get("title", ""), targets, wait=True)
@@ -2099,15 +2233,13 @@ def create_app(
         sub = store.get_submission(submission_id, teacher_id=teacher["id"], is_admin=bool(teacher.get("is_admin")))
         if not sub:
             raise HTTPException(status_code=404, detail="作业记录不存在")
-        if field_id not in sub["run"]["records"]:
-            raise HTTPException(status_code=404, detail="空号不存在")
-        return store.save_field_override(
-            submission_id=submission_id,
-            field_id=field_id,
-            teacher_verdict=body.verdict,
-            teacher_note=body.note,
-            reviewed_by=teacher["username"],
-        )
+        rec = project_submission(sub)["run"]["records"].get(field_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail="解答位不存在")
+        if rec.get("member_ids") != body.member_ids:
+            raise HTTPException(status_code=409, detail="解答位已变化，请刷新后核对完整作答")
+        result = save_decision(sub, rec, field_id, body, teacher)
+        return {**result, "field_id": field_id}
 
     @app.post("/api/submissions/{submission_id}/discard-duplicate")
     def discard_duplicate(submission_id: str, body: DiscardDuplicateBody, request: Request) -> dict[str, bool]:
@@ -2187,7 +2319,12 @@ def create_app(
             it["photo_url"] = f"/api/capture-pages/{it['id']}/photo"
             if it["error_message"] == PRECHECK_FAILED:
                 it["needs_unmarked_confirmation"] = True
-                it["error_message"] = "预检失败，请核对学号、册别和作答。已批改的作业请勿重批。"
+                it["error_message"] = "整页预检失败，请核对学号、册别和作答。已批改的作业请勿重批。"
+                if it["class_id"] in students_by_class and it.get("detected_student_no"):
+                    # Resolve again against the active roster. This is a form suggestion only.
+                    it["suggested_student_id"] = store.find_student_by_seat_no(
+                        it["class_id"], it["detected_student_no"]
+                    )
             if it["id"] in left_headers:
                 it["left_header_url"] = f"/api/capture-pages/{it['id']}/left-header"
         return {

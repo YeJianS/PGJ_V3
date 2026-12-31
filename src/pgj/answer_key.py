@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .answer_groups import answer_groups, group_label, group_template, validate_answer_groups
+
 SCHEMA_VERSION = "pgj-v3-answer-key-v1"
 CURRICULUM_DIR = Path(__file__).parent / "curriculum"
 _EMPTY_BLANK_RE = re.compile(r"[（(]\s*[)）]")
@@ -260,6 +262,7 @@ def validate_answer_key(
         extra = sorted(covered_set - expected_set)
         errors.append(f"field coverage mismatch: missing_in_rules={missing}, extra_in_rules={extra}")
 
+    errors.extend(validate_answer_groups(ak))
     return errors
 
 
@@ -359,6 +362,16 @@ def render_teacher_review_markdown(
         for fid in r["field_ids"]:
             rule_by_fid[fid] = r
 
+    groups = answer_groups(ak)
+    members = {fid: group for group in groups for fid in group}
+
+    def standard(r: dict) -> str:
+        if r.get("kind") == "integer":
+            return f"`{format_integer_expected(r)}`（{r.get('basis', '')}）"
+        if r.get("kind") == "choice":
+            return f"`{' / '.join(str(x) for x in r.get('accepted', []))}`（{r.get('basis', '')}）"
+        return str(r.get("basis", ""))
+
     lines = [
         f"# 第 {ak['page']} 页答案表核对稿（状态：{ak.get('status', 'draft')}）",
         "",
@@ -370,25 +383,26 @@ def render_teacher_review_markdown(
     ]
     for q in ak["questions"]:
         qid = q["question_id"]
+        fields = {f["field_id"]: f for f in q["fields"]}
         for f in q["fields"]:
             fid = f["field_id"]
-            r = rule_by_fid.get(fid, {})
-            kind = r.get("kind", "")
-            if kind == "integer":
-                ans = f"`{format_integer_expected(r)}`（{r.get('basis', '')}）"
-            elif kind == "choice":
-                ans = f"`{' / '.join(str(x) for x in r.get('accepted', []))}`（{r.get('basis', '')}）"
-            else:
-                ans = str(r.get("basis", ""))
+            row = members.get(fid, [fid])
+            if row[0] != fid:
+                continue
+            rules = [rule_by_fid.get(i, {}) for i in row]
+            rules = list({r.get("rule_id"): r for r in rules}.values())
+            kind = " / ".join(dict.fromkeys(r.get("kind", "") for r in rules))
+            ans = "、".join(standard(r) for r in rules)
             kps = ", ".join(
                 f"{k}({catalog.knowledge[k]})" if catalog and k in catalog.knowledge else k
-                for k in r.get("knowledge_ids", [])
+                for k in dict.fromkeys(k for r in rules for k in r.get("knowledge_ids", []))
             )
             comps = ", ".join(
                 f"{c}({catalog.competencies[c]})" if catalog and c in catalog.competencies else c
-                for c in r.get("competency_ids", [])
+                for c in dict.fromkeys(c for r in rules for c in r.get("competency_ids", []))
             )
-            label = f.get("prompt_label", "")
-            lines.append(f"| {qid} | `{fid}` | {label} | `{kind}` | {ans} | {kps} | {comps} |")
+            parts = [fields[i] for i in row]
+            label = group_label(parts, group_template(parts)) if len(row) > 1 else f.get("prompt_label", "")
+            lines.append(f"| {qid} | `{' + '.join(row)}` | {label} | `{kind}` | {ans} | {kps} | {comps} |")
     lines.append("")
     return "\n".join(lines)

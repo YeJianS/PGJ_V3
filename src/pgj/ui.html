@@ -46,13 +46,14 @@
     .review-choices label:has(:focus-visible) { outline: 2px solid var(--accent); }
     .review-actions { display: flex; justify-content: space-between; padding-top: 12px; border-top: 1px solid var(--border); }
     @media (max-width: 1060px) {
-      body:has(#tab-exceptions:not(.hidden)) header { flex-wrap: wrap; padding: 8px 14px; gap: 6px; }
-      body:has(#tab-exceptions:not(.hidden)) nav { overflow-x: auto; white-space: nowrap; max-width: 100%; }
+      header { flex-wrap: wrap; padding: 8px 14px; gap: 6px; }
+      nav { overflow-x: auto; white-space: nowrap; max-width: 100%; }
       #review-filter summary { font-size: 13px; gap: 8px; }
     }
     .group-box { background: #fff; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 14px; overflow: hidden; }
     .group-head { background: #f6f8fa; border-bottom: 1px solid var(--border); padding: 10px 14px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
     .group-title { font-size: 15px; font-weight: 700; }
+    .group-head > div, .stu-card { min-width: 0; overflow-wrap: anywhere; }
     .group-answer { font-size: 12px; color: #0550ae; background: #ddf4ff; padding: 2px 8px; border-radius: 6px; margin-left: 8px; display: inline-block; }
     .group-items { padding: 8px 10px; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
     .stu-card { border: 2px solid var(--border); border-radius: 8px; padding: 7px; background: #fff; display: flex; flex-direction: column; gap: 6px; }
@@ -777,7 +778,8 @@
       }
       $("review-summary").textContent = labels.join(" · ");
       matchesReview = item => {
-        const source = item.review_required !== false ? "required" : item.machine_verdict;
+        const source = item.initial_review_required || item.review_required !== false ||
+          item.machine_verdict === "uncertain" ? "required" : item.machine_verdict;
         return sources.includes(source)
           && (!confirmation || Boolean(item.teacher_verdict) === (confirmation === "done"))
           && (!verdict || item.effective_verdict === verdict);
@@ -1001,6 +1003,7 @@
             <div>
               ${wbLabel ? `<span class="badge wb-tag" title="作业本：${esc(g.workbook_id || "")}">${esc(wbLabel)}</span>` : ""}
               <span class="group-title">${esc(qHead)}</span>
+              ${g.member_ids ? `<span class="badge">合并为 1 个解答位 · ${g.member_ids.length} 空</span>` : ""}
               <span class="muted">（${items.length} 人）</span>
               ${g.expected_text ? `<span class="group-answer">标准：${esc(g.expected_text)}</span>` : ""}
             </div>
@@ -1018,6 +1021,7 @@
       const stateLabel = eff === "correct" ? "对" : (eff === "incorrect" ? "错" : (it.teacher_verdict ? "无法判定" : "待核"));
       const qUrl = it.question_highlight_url || it.highlight_url;
       const litText = (it.literal || "").trim();
+      const unit = it.member_ids ? "整组" : "";
       const readings = it.alternatives || [];
       const evidence = readings.length > 1 ? "读数有分歧 " + readings.join(" / ")
           : (!litText && readings.length ? "候选读数 " + readings[0] : "");
@@ -1055,14 +1059,17 @@
       })[it.reason] || "";
       const correction = it.reason === "correction" && it.corrections?.length
           ? "疑似订正 " + it.corrections.join(" / ") : "";
-      const hint = [note, it.drawing_note, evidence, correction].filter(Boolean).join(" · ");
+      const prior = (it.prior_reviews || []).map(r =>
+        "第" + r.position + "空" + ({correct:"对", incorrect:"错", uncertain:"待定"})[r.verdict] +
+        (r.note ? "（" + r.note + "）" : "")).join("、");
+      const hint = [note, it.drawing_note, evidence, correction, prior && "原逐空审核 " + prior].filter(Boolean).join(" · ");
       return `
         <div id="review-card-${it.cardIndex}" class="stu-card st-${eff}">
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;font-size:13px;gap:4px;">
             <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
               <strong>${esc(it.student_label || it.submission_id)}</strong>
-              <span class="badge ${eff}" style="margin-left:4px;">${stateLabel}${it.teacher_verdict ? "·已核" : it.review_required === false ? "·机判" : ""}</span>
-              ${litText ? `<span class="muted" style="margin-left:4px;font-size:12px;" title="识别内容">写:${esc(litText)}</span>` : ""}
+              <span class="badge ${eff}" style="margin-left:4px;">${stateLabel}${it.teacher_verdict ? "·已核" : prior ? "·含逐空审核" : it.review_required === false ? "·机判" : ""}</span>
+              ${litText ? `<span class="muted" style="margin-left:4px;font-size:12px;" title="识别内容">${it.assembled ? "分空合成 " : "写 "}${esc(litText)}</span>` : ""}
             </div>
             <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
               <button type="button" class="crop-toggle" data-id="${esc(it.submission_id)}" onclick="correctPage(this.dataset.id,${Number(it.page)})">改页码</button>
@@ -1074,8 +1081,8 @@
           ${it.teacher_note ? `<div class="muted">${esc(it.teacher_note)}</div>` : ""}
           <img class="review-img" data-src="${esc(it.highlight_url)}" alt="正在准备审核图片" onclick="openPreviewModal('${esc(it.full_photo_url)}','${esc((it.student_label || it.submission_id) + ' · 整页原图')}')" title="点击弹出整页原图（点空白处关闭）" />
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-            <button class="btn ${eff === "correct" ? "ok" : ""}" style="padding:5px;" onclick="overrideField('${it.submission_id}','${it.field_id}','correct')">✓ 判对</button>
-            <button class="btn ${eff === "incorrect" ? "err" : ""}" style="padding:5px;" onclick="overrideField('${it.submission_id}','${it.field_id}','incorrect')">✕ 判错</button>
+            <button class="btn ${eff === "correct" ? "ok" : ""}" style="padding:5px;" onclick="overrideField('${it.submission_id}','${it.field_id}','correct')">✓ ${unit}判对</button>
+            <button class="btn ${eff === "incorrect" ? "err" : ""}" style="padding:5px;" onclick="overrideField('${it.submission_id}','${it.field_id}','incorrect')">✕ ${unit}判错</button>
           </div>
         </div>
       `;
@@ -1121,7 +1128,7 @@
             <div class="group-items" data-group="${index}" style="height:${Math.ceil(items.length / columns) * 255}px"></div>
           </div>`);
       });
-      $("review-count").textContent = `共 ${visibleReviewCount} 格`;
+      $("review-count").textContent = `共 ${visibleReviewCount} ${allExceptionData.groups.some(g => g.member_ids) ? "个解答位" : "格"}`;
       container.innerHTML = blocks.length ? blocks.join("") : reviewOptions.querySelector("[name=source]:checked")
         ? emptyReview : '<div class="card">请在筛选中至少选择一种初始分类。</div>';
       container.querySelectorAll(".group-items").forEach(el => groupObserver.observe(el));
@@ -1202,7 +1209,7 @@
         }
       });
       if (!$("exception-groups").children.length) $("exception-groups").innerHTML = emptyReview;
-      $("review-count").textContent = `共 ${visibleReviewCount} 格`;
+      $("review-count").textContent = `共 ${visibleReviewCount} ${allExceptionData.groups.some(g => g.member_ids) ? "个解答位" : "格"}`;
       scheduleImages();
     }
 
@@ -1214,15 +1221,15 @@
       $("exception-groups").inert = true;
       try {
         if (single) {
-          const {submission_id, field_id, verdict} = changes[0];
+          const {submission_id, field_id, member_ids, verdict} = changes[0];
           await api(`/api/submissions/${submission_id}/fields/${field_id}/override`, {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ verdict, note }),
+            body: JSON.stringify({ verdict, note, member_ids }),
           });
         } else {
           for (const verdict of ["correct", "incorrect"]) {
             const items = changes.filter(x => x.verdict === verdict)
-              .map(({submission_id, field_id}) => ({submission_id, field_id}));
+              .map(({submission_id, field_id, member_ids}) => ({submission_id, field_id, member_ids}));
             if (!items.length) continue;
             const result = await api("/api/review/batch-override", {
               method: "POST", headers: { "Content-Type": "application/json" },
@@ -1246,16 +1253,19 @@
     }
 
     let reviewSaving = false;
-    window.overrideField = (submission_id, field_id, verdict) =>
-      saveReview([{submission_id, field_id, verdict}], "", true);
+    window.overrideField = (submission_id, field_id, verdict) => {
+      const group = allExceptionData.groups.find(g => g.field_id === field_id &&
+        g.items.some(it => it.submission_id === submission_id));
+      if (group) return saveReview([{submission_id, field_id, member_ids: group.member_ids, verdict}], "", true);
+    };
     window.batchOverride = (index, verdict) =>
-      saveReview(reviewItems(allExceptionData.groups[index]).map(({submission_id, field_id}) =>
-        ({submission_id, field_id, verdict})), "同题批量核定");
+      saveReview(reviewItems(allExceptionData.groups[index]).map(({submission_id, field_id, member_ids}) =>
+        ({submission_id, field_id, member_ids, verdict})), "同题批量核定");
     window.batchConfirmCurrent = index =>
       saveReview(reviewItems(allExceptionData.groups[index])
         .filter(it => ["correct", "incorrect"].includes(it.effective_verdict))
-        .map(({submission_id, field_id, effective_verdict: verdict}) =>
-          ({submission_id, field_id, verdict})), "确认当前判定");
+        .map(({submission_id, field_id, member_ids, effective_verdict: verdict}) =>
+          ({submission_id, field_id, member_ids, verdict})), "确认当前判定");
 
     /* ================= Tab 2: Workbook-style Answer Key Editor ================= */
     let selectedAkWorkbook = "";
@@ -1491,7 +1501,9 @@
       target.scrollIntoView({ behavior: "smooth", block: "center" });
       highlightFieldPair([fid], true);
       setTimeout(() => highlightFieldPair([fid], false), 1400);
-      const inp = target.querySelector("input.wb-inline-input, textarea");
+      const rid = currentAk?.rules.find(r => r.field_ids.includes(fid))?.rule_id;
+      const controls = Array.from(target.querySelectorAll("input.wb-inline-input, textarea"));
+      const inp = controls.find(el => (el.dataset.ruleId || el.dataset.openRuleId) === rid) || controls[0];
       if (inp) inp.focus();
     };
 
@@ -1520,7 +1532,7 @@
     window.openAk = async (page) => {
       const data = await api(`/api/answer-keys/${page}?workbook_id=${encodeURIComponent(selectedAkWorkbook)}`);
       currentAk = data.answer_key;
-      selectedLinkByQ = {};
+      loadAnswerGroups(data);
       currentSlotAnchors = {};
       currentCatalog = data.catalog || { knowledge: {}, competencies: {} };
       currentBlankImageUrl = data.blank_image_url || null;
@@ -1635,7 +1647,28 @@
       return { invalid: true, raw: v };
     }
 
-    let selectedLinkByQ = {};
+    let selectedLinkByQ = Object.create(null);
+    let suggestedGroups = [];
+    let groupTemplates = new Map();
+
+    function loadAnswerGroups(data) {
+      selectedLinkByQ = Object.create(null);
+      suggestedGroups = data.answer_groups || [];
+      groupTemplates = new Map(suggestedGroups.map(ids => [
+        JSON.stringify(ids), data.answer_group_templates?.[ids[0]]
+      ]));
+    }
+
+    function workbookGroups() {
+      // Old keys keep their hash until the teacher changes the grouping.
+      return currentAk.answer_groups ?? suggestedGroups;
+    }
+
+    window.cancelLinkFields = qid => {
+      currentAk = collectWorkbookEdits();
+      delete selectedLinkByQ[qid];
+      renderWorkbookSheet();
+    };
 
     window.toggleLinkField = (qid, fid, checked) => {
       if (!selectedLinkByQ[qid]) selectedLinkByQ[qid] = [];
@@ -1648,56 +1681,49 @@
       renderWorkbookSheet();
     };
 
-    window.mergeSelectedOpenFields = (qid) => {
+    window.mergeSelectedOpenFields = qid => {
       if (!currentAk) return;
-      const chosen = (selectedLinkByQ[qid] || []).slice();
-      if (chosen.length < 2) return;
       currentAk = collectWorkbookEdits();
-      const q = (currentAk.questions || []).find(x => x.question_id === qid);
+      const q = currentAk.questions.find(x => x.question_id === qid);
       if (!q) return;
-      const orderedFids = (q.fields || []).map(f => f.field_id).filter(fid => chosen.includes(fid));
-      if (orderedFids.length < 2) return;
-      const chosenSet = new Set(orderedFids);
-      const matchedRules = (currentAk.rules || []).filter(r => (r.field_ids || []).some(fid => chosenSet.has(fid)));
-      if (!matchedRules.length) return;
-      const baseRule = matchedRules[0];
-      const mergedFids = [];
-      for (const f of (q.fields || [])) {
-        const fid = f.field_id;
-        if (chosenSet.has(fid) || matchedRules.some(r => (r.field_ids || []).includes(fid))) {
-          if (!mergedFids.includes(fid)) mergedFids.push(fid);
-        }
-      }
-      const kps = [];
-      const comps = [];
-      const hints = [];
-      for (const r of matchedRules) {
-        (r.knowledge_ids || []).forEach(k => { if (!kps.includes(k)) kps.push(k); });
-        (r.competency_ids || []).forEach(c => { if (!comps.includes(c)) comps.push(c); });
-        if (r.kind === "integer") hints.push(_formatIntegerRuleVal(r));
-        else if (r.kind === "choice" && (r.accepted || []).length) hints.push(r.accepted[0]);
-      }
-      const hintText = hints.filter(x => x !== "" && x !== null && x !== undefined).join("、");
-      const newRule = {
-        rule_id: baseRule.rule_id,
-        field_ids: mergedFids,
-        kind: "open_question",
-        basis: hintText
-          ? `条件联动空（${mergedFids.join("、")}）：参考值为 ${hintText}，顺序可互换且不可重复。`
-          : `条件联动空（${mergedFids.join("、")}）：按题目条件综合判定。`,
-        knowledge_ids: kps,
-        competency_ids: comps,
-        requires_solution: false,
-        ordered_factors: false,
-      };
-      const removedIds = new Set(matchedRules.slice(1).map(r => r.rule_id));
-      currentAk.rules = (currentAk.rules || [])
-        .filter(r => !removedIds.has(r.rule_id))
-        .map(r => (r.rule_id === baseRule.rule_id ? newRule : r));
-      for (const f of (q.fields || [])) {
-        if (mergedFids.includes(f.field_id)) f.slot_kind = "open_question";
-      }
+      const chosen = new Set(selectedLinkByQ[qid] || []);
+      const ids = q.fields.map(f => f.field_id).filter(id => chosen.has(id));
+      const existing = workbookGroups();
+      if (ids.length < 2 || existing.flat().some(id => chosen.has(id))) return;
+      if (currentAk.rules.some(r => r.kind === "skip" && r.field_ids.some(id => chosen.has(id)))) return;
+      // One answer for grading and feedback. Keep every fixed value, unit and alias.
+      currentAk.answer_groups = [...existing, ids];
       delete selectedLinkByQ[qid];
+      renderWorkbookSheet();
+    };
+
+    window.splitAnswerGroup = fid => {
+      currentAk = collectWorkbookEdits();
+      currentAk.answer_groups = workbookGroups().filter(ids => !ids.includes(fid));
+      renderWorkbookSheet();
+    };
+
+    window.editJointCriterion = fid => {
+      currentAk = collectWorkbookEdits();
+      const ids = workbookGroups().find(g => g[0] === fid);
+      if (!ids) return;
+      const parts = ids.map(id => currentAk.rules.find(r => r.field_ids.includes(id)));
+      if (!parts.every(r => r?.field_ids.length === 1 && ["integer", "choice"].includes(r.kind))) return;
+      const hints = parts.map(r => r.kind === "integer" ? _formatIntegerRuleVal(r) : r.accepted.join("/") || "留空");
+      const basis = prompt("共同判据会替代逐空判分，系统暂不支持的判据需人工批改。请写明整组答案成立的条件。",
+        `条件联动空（${ids.join("、")}）：参考值为 ${hints.join("、")}。`);
+      if (!basis?.trim()) return;
+      const joint = {
+        rule_id: parts[0].rule_id, field_ids: ids, kind: "open_question",
+        basis: basis.trim(), requires_solution: false, ordered_factors: false,
+        knowledge_ids: [...new Set(parts.flatMap(r => r.knowledge_ids || []))],
+        competency_ids: [...new Set(parts.flatMap(r => r.competency_ids || []))],
+        prior_single_rules: parts,
+      };
+      currentAk.rules = currentAk.rules.flatMap(r => r === parts[0] ? [joint] : parts.includes(r) ? [] : [r]);
+      for (const q of currentAk.questions) {
+        for (const f of q.fields) if (ids.includes(f.field_id)) f.slot_kind = "open_question";
+      }
       renderWorkbookSheet();
     };
 
@@ -1709,6 +1735,11 @@
       const r = currentAk.rules[idx];
       const fids = r.field_ids || [];
       if (fids.length < 2) return;
+      const previous = r.prior_single_rules;
+      const restore = Array.isArray(previous) && previous.length === fids.length &&
+        previous.every((part, i) => part?.field_ids?.length === 1 && part.field_ids[0] === fids[i] &&
+          ["integer", "choice"].includes(part.kind));
+      if (!restore && !confirm("改为逐空判分后，每个空都需重新填写标准答案。只想分开反馈可选「拆为独立解答位」。确定更改判据？")) return;
       const usedIds = new Set((currentAk.rules || []).map(x => x.rule_id));
       let seq = 1;
       const nextRuleId = () => {
@@ -1722,7 +1753,13 @@
         for (const f of (q.fields || [])) fMap[f.field_id] = f;
       }
       const splitRules = fids.map((fid, i) => {
-        const rid = i === 0 ? r.rule_id : nextRuleId();
+        const savedId = restore && previous[i].rule_id;
+        const rid = i === 0 ? r.rule_id : (savedId && !usedIds.has(savedId) ? savedId : nextRuleId());
+        usedIds.add(rid);
+        if (restore) {
+          if (fMap[fid]) fMap[fid].slot_kind = previous[i].kind;
+          return { ...previous[i], rule_id: rid };
+        }
         if (fMap[fid]) fMap[fid].slot_kind = "choice";
         return {
           rule_id: rid,
@@ -1758,6 +1795,14 @@
         r.requires_solution = false;
         r.ordered_factors = false;
       } else if (targetKind === "skip") {
+        const skipped = new Set(r.field_ids);
+        const groups = workbookGroups();
+        if (groups.flat().some(id => skipped.has(id))) {
+          currentAk.answer_groups = groups.filter(ids => !ids.some(id => skipped.has(id)));
+        }
+        for (const qid in selectedLinkByQ) {
+          selectedLinkByQ[qid] = selectedLinkByQ[qid].filter(id => !skipped.has(id));
+        }
         r.kind = "skip";
         delete r.expected;
         delete r.expected_min;
@@ -1827,11 +1872,66 @@
       inp.style.width = `${_calcInputPx(inp.value, inp.dataset.kind)}px`;
     };
 
+    function workbookAnswerInput(r, fid) {
+      const val = r.kind === "integer" ? _formatIntegerRuleVal(r) : (r.accepted || []).join(" / ");
+      const ph = r.kind === "integer" ? "如120、15-20或120厘米" : "多项用/分隔";
+      return `<input class="wb-inline-input" aria-label="${esc(fid)} 标准答案" style="width:${_calcInputPx(val, r.kind)}px;" oninput="autoResizeSlotInput(this)" data-rule-id="${esc(r.rule_id)}" data-kind="${esc(r.kind)}" value="${esc(val)}" placeholder="${ph}" />`;
+    }
+
+    function answerGroupActions(ids, fixed = false) {
+      return `<span class="wb-joint-badge" title="按一个解答位批改和反馈">一个解答位 · ${esc(ids.join(" + "))}</span>
+        ${fixed ? `<button type="button" class="wb-mode-btn" data-first="${esc(ids[0])}" onclick="editJointCriterion(this.dataset.first)">改用共同判据</button>` : ""}
+        <button type="button" class="wb-mode-btn" data-first="${esc(ids[0])}" onclick="splitAnswerGroup(this.dataset.first)" title="保留原有判据">拆为独立解答位</button>`;
+    }
+
+    function answerGroupExpression(ids, fields, rules = null) {
+      const templates = ids.map(id => fields[id].display_template || "");
+      const holes = /\{\{slot\}\}|[□○◯]|_+|[（(]\s*[)）]/g;
+      const glyphs = templates[0].match(holes) || [];
+      const contents = ids.map((id, i) => !rules || rules[id].kind === "open_question"
+        ? (/[○◯]/.test(glyphs[i]) ? "○" : "□") : workbookAnswerInput(rules[id], id));
+      // A new teacher selection has no server template until save.
+      const shapes = new Set(templates.map(t => t.replace(holes, "{{slot}}")));
+      const template = groupTemplates.get(JSON.stringify(ids)) || (shapes.size === 1 ? [...shapes][0] : "");
+      const pieces = template.split("{{slot}}");
+      return pieces.length === ids.length + 1
+        ? pieces.map((text, i) => esc(text) + (contents[i] || "")).join("")
+        : ids.map((id, i) => `<span>${esc(fields[id].prompt_label || id)} ${contents[i]}</span>`).join("　");
+    }
+
+    function renderGroupedAnswer(ids, fields, rules) {
+      const parts = [...new Set(ids.map(id => rules[id]))];
+      const open = parts.filter(r => r.kind === "open_question");
+      const expression = answerGroupExpression(ids, fields, rules);
+      const criteria = open.map(r => `
+        <div class="basis-lbl">
+          <span>${r.field_ids.length > 1 ? "共同判据" : "判分要点"}${parts.length > 1 ? " · " + esc(r.field_ids.join(" + ")) : ""}</span>
+          ${r.field_ids.length > 1 ? `<button type="button" class="wb-mode-btn" data-id="${esc(r.rule_id)}" onclick="splitOpenRule(this.dataset.id)">${r.prior_single_rules ? "恢复原逐空判据" : "改为逐空判分"}</button>` : ""}
+        </div>
+        <textarea style="min-height:46px;max-height:220px;field-sizing:content;font-size:12px;" data-open-rule-id="${esc(r.rule_id)}" placeholder="填写解答成立的条件">${esc(r.basis || "")}</textarea>`).join("");
+      return `<div class="wb-open" style="grid-column:1 / -1;padding:8px 10px;" data-slot-fids="${esc(ids.join(","))}"
+          onmouseenter="highlightFieldPair(this.dataset.slotFids.split(','),true)" onmouseleave="highlightFieldPair(this.dataset.slotFids.split(','),false)">
+        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:5px;margin-bottom:5px;">${answerGroupActions(ids, !open.length)}</div>
+        <div class="wb-slot" style="gap:1px;" title="${esc(parts.filter(r => r.kind !== 'open_question').map(r => r.basis).filter(Boolean).join('、'))}">${expression}</div>
+        ${criteria}
+      </div>`;
+    }
+
     function renderWorkbookSheet() {
       const ak = currentAk;
       const ruleByFid = {};
       for (const r of ak.rules) {
         for (const fid of r.field_ids) ruleByFid[fid] = r;
+      }
+      const membership = new Map();
+      const collapsed = new Set();
+      for (const ids of workbookGroups()) {
+        ids.forEach(id => membership.set(id, ids));
+        // Keep a shared criterion spanning several answers visible in its own row.
+        if (!editStemMode && ids.every(id => {
+          const rule = ruleByFid[id];
+          return rule && rule.kind !== "skip" && !rule.requires_solution && rule.field_ids.every(x => ids.includes(x));
+        })) collapsed.add(ids);
       }
       const isGrade2 = /g2|二年级|二上|二下/i.test(`${ak.workbook_id || ""} ${ak.curriculum_version || ""}`);
 
@@ -1841,7 +1941,7 @@
         const qKps = [];
         const qComps = [];
         const orderedItems = [];
-        let shortCount = 0;
+        let linkableCount = 0;
         let maxShortTextLen = 0;
 
         for (const f of q.fields) {
@@ -1849,14 +1949,19 @@
           if (r.rule_id && !qRuleIds.includes(r.rule_id)) qRuleIds.push(r.rule_id);
           (r.knowledge_ids || []).forEach(k => { if (!qKps.includes(k)) qKps.push(k); });
           (r.competency_ids || []).forEach(c => { if (!qComps.includes(c)) qComps.push(c); });
+          const ids = membership.get(f.field_id);
+          if (collapsed.has(ids)) {
+            if (ids[0] === f.field_id) orderedItems.push({ itemType: "group", ids });
+            continue;
+          }
+          if (!ids && r.rule_id && r.kind !== "skip") linkableCount += 1;
           if (r.kind === "integer" || r.kind === "choice") {
-            shortCount += 1;
             const rawTxt = ((f.display_template || f.prompt_label || "").replace(/\{\{slot\}\}/g, "")).trim();
             if (rawTxt.length > maxShortTextLen) maxShortTextLen = rawTxt.length;
             orderedItems.push({ itemType: "short", f, r });
           } else if (!seenRids.has(r.rule_id)) {
             seenRids.add(r.rule_id);
-            const isJoint = !r.requires_solution && (r.field_ids || []).length >= 2;
+            const isJoint = r.kind === "open_question" && !r.requires_solution && (r.field_ids || []).length >= 2;
             orderedItems.push({ itemType: isJoint ? "joint_open" : "essay_open", f, r });
           }
         }
@@ -1883,10 +1988,7 @@
           const normTitle = _normStemCmp(titleText);
           const normTpl = _normStemCmp(tpl);
           if (tpl.includes("{{slot}}") && normTitle && normTpl && (normTitle === normTpl || normTpl.includes(normTitle) || normTitle.includes(normTpl))) {
-            const val = r.kind === "integer" ? _formatIntegerRuleVal(r) : (r.accepted || []).join(" / ");
-            const ph = r.kind === "integer" ? "如120、15-20或120厘米" : "多项用/分隔";
-            const wPx = _calcInputPx(val, r.kind);
-            const inputHtml = `<input class="wb-inline-input" style="width:${wPx}px;" oninput="autoResizeSlotInput(this)" data-rule-id="${esc(r.rule_id)}" data-kind="${esc(r.kind)}" value="${esc(val)}" placeholder="${ph}" />`;
+            const inputHtml = workbookAnswerInput(r, f.field_id);
             const fidBadge = `<span class="wb-fid" title="内部空号（悬停可对照左侧原图）">${esc(f.field_id)}</span>`;
             const altKindBtn = r.kind === "integer"
               ? `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','choice')" title="切换为「文本/多写法」固定判分">转文本</button>`
@@ -1912,12 +2014,12 @@
         }
 
         const qSel = selectedLinkByQ[q.question_id] || [];
-        if (qSel.length >= 2) {
-          body += `<div class="wb-link-bar">
-            <span>已选 <b>${qSel.length}</b> 个空（<code>${esc(qSel.join(", "))}</code>）准备联动</span>
+        if (qSel.length) {
+          body += `<div class="wb-link-bar" style="flex-wrap:wrap;">
+            <span>已选 <b>${qSel.length}</b> 个空，按题面顺序联动，保留原判据。</span>
             <div style="display:flex;gap:6px;">
-              <button type="button" class="btn primary" style="padding:3px 10px;font-size:12px;" onclick="mergeSelectedOpenFields('${esc(q.question_id)}')">合并为条件联动空 (open_question)</button>
-              <button type="button" class="btn" style="padding:3px 8px;font-size:12px;" onclick="selectedLinkByQ['${esc(q.question_id)}']=[];renderWorkbookSheet()">取消</button>
+              <button type="button" class="btn primary" style="padding:3px 10px;font-size:12px;" data-qid="${esc(q.question_id)}" onclick="mergeSelectedOpenFields(this.dataset.qid)" ${qSel.length < 2 ? "disabled" : ""}>合为一个解答位</button>
+              <button type="button" class="btn" style="padding:3px 8px;font-size:12px;" data-qid="${esc(q.question_id)}" onclick="cancelLinkFields(this.dataset.qid)">取消</button>
             </div>
           </div>`;
         }
@@ -1926,15 +2028,17 @@
           const qFieldMap = Object.fromEntries((q.fields || []).map(x => [x.field_id, x]));
           body += `<div class="wb-grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr));">` + orderedItems.map((it, idx) => {
             const { f, r, itemType } = it;
+            if (itemType === "group") return renderGroupedAnswer(it.ids, qFieldMap, ruleByFid);
+            const fids = r.field_ids || [];
+            const linkCb = r.kind === "skip" ? "" : fids.map(id => {
+              const ids = membership.get(id);
+              if (ids) return ids[0] === id ? answerGroupActions(ids) : "";
+              if (linkableCount < 2) return "";
+              return `<label><input type="checkbox" class="wb-link-cb" data-qid="${esc(q.question_id)}" data-fid="${esc(id)}" ${qSel.includes(id) ? "checked" : ""} onchange="toggleLinkField(this.dataset.qid,this.dataset.fid,this.checked)" title="勾选同一大题中的多个空，合为一个解答位" />${fids.length > 1 ? esc(id) : ""}</label>`;
+            }).join(" ");
             if (itemType === "short") {
-              const val = r.kind === "integer" ? _formatIntegerRuleVal(r) : (r.accepted || []).join(" / ");
-              const ph = r.kind === "integer" ? "如120、15-20或120厘米" : "多项用/分隔";
-              const wPx = _calcInputPx(val, r.kind);
-              const inputHtml = `<input class="wb-inline-input" style="width:${wPx}px;" oninput="autoResizeSlotInput(this)" data-rule-id="${esc(r.rule_id)}" data-kind="${esc(r.kind)}" value="${esc(val)}" placeholder="${ph}" />`;
+              const inputHtml = workbookAnswerInput(r, f.field_id);
               const fidBadge = `<span class="wb-fid" title="内部空号（悬停可对照左侧原图）">${esc(f.field_id)}</span>`;
-              const linkCb = shortCount >= 2
-                ? `<input type="checkbox" class="wb-link-cb" ${qSel.includes(f.field_id) ? "checked" : ""} onchange="toggleLinkField('${esc(q.question_id)}','${esc(f.field_id)}',this.checked)" title="勾选同大题的多个空，合并为条件联动空（如顺序可互换）" />`
-                : "";
               const altKindBtn = r.kind === "integer"
                 ? `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','choice')" title="切换为「文本/多写法」固定判分">转文本</button>`
                 : `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','integer')" title="切换为「数字/区间/带单位」精确判分">转数字</button>`;
@@ -1975,23 +2079,29 @@
               return `${rowBreak}<div class="wb-slot" ${spanFull} title="${esc(tip)}" ${hoverAttrs}>${linkCb}${inner}<span class="wb-slot-actions">${fidBadge}${altKindBtn}${toOpenBtn}</span></div>`;
             }
 
-            const fids = r.field_ids || [];
             const hoverJson = fids.map(x => `'${esc(x)}'`).join(",");
             const hoverAttrs = `data-slot-fids="${esc(fids.join(","))}" onmouseenter="highlightFieldPair([${hoverJson}],true)" onmouseleave="highlightFieldPair([${hoverJson}],false)"`;
 
+            // A shared criterion can cover an independent response and an equation.
+            // Keep both visible, with just one copy of the printed equation.
+            const readOnlyGroup = fid => {
+              const ids = membership.get(fid);
+              if (!ids || !ids.every(id => fids.includes(id))) return null;
+              return ids[0] === fid ? `<span class="wb-slot" style="display:inline-flex;gap:1px;">${answerGroupExpression(ids, qFieldMap)}</span>` : "";
+            };
             if (itemType === "joint_open") {
-              const combinedText = fids.map(fid => {
+              const combinedHtml = fids.map(fid => {
                 const ff = qFieldMap[fid] || {};
-                return (ff.display_template || ff.prompt_label || fid).replace(/\{\{slot\}\}/g, "( )");
+                return readOnlyGroup(fid) ?? esc((ff.display_template || ff.prompt_label || fid).replace(/\{\{slot\}\}/g, "( )"));
               }).join("  ");
               const subStem = (f.question_text || "").trim();
               return `
                 <div class="wb-open" style="grid-column:1 / -1;padding:8px 10px;" ${hoverAttrs}>
-                  <div class="basis-lbl" style="margin-bottom:6px;">
-                    <span class="wb-joint-badge">条件联动空：${fids.map(fid => `<code>${esc(fid)}</code>`).join(" + ")}</span>
-                    <button type="button" class="wb-mode-btn" onclick="splitOpenRule('${esc(r.rule_id)}')" title="拆回为各自独立的单空规则">拆回独立空</button>
+                  <div class="basis-lbl" style="margin-bottom:6px;flex-wrap:wrap;">
+                    ${linkCb}<span>共同判据</span>
+                    <button type="button" class="wb-mode-btn" data-id="${esc(r.rule_id)}" onclick="splitOpenRule(this.dataset.id)">${r.prior_single_rules ? "恢复原逐空判据" : "改为逐空判分"}</button>
                   </div>
-                  <div class="wb-subq-stem" style="font-size:14.5px;margin-bottom:4px;">${esc(combinedText || subStem)}</div>
+                  <div class="wb-subq-stem" style="font-size:14.5px;margin-bottom:4px;">${combinedHtml || esc(subStem)}</div>
                   <textarea style="min-height:46px;font-size:12px;" data-open-rule-id="${esc(r.rule_id)}" placeholder="填写多空联动判定依据（将发给模型综合判分）">${esc(r.basis || "")}</textarea>
                 </div>
               `;
@@ -2017,7 +2127,7 @@
             const canToInt = fids.length === 1;
             const toIntBtn = canToInt
               ? `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','integer')" title="切换为固定数字、区间或带单位（如 120厘米）快速精确判分">转数字/单位</button> <button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','choice')" title="切换为固定文本/多写法判分">转文本</button>`
-              : `<button type="button" class="wb-mode-btn" onclick="splitOpenRule('${esc(r.rule_id)}')" title="拆回为各自独立的单空规则">拆回独立空</button>`;
+              : `<button type="button" class="wb-mode-btn" data-id="${esc(r.rule_id)}" onclick="splitOpenRule(this.dataset.id)">改为逐空判分</button>`;
             const toSkipBtn = `<button type="button" class="wb-mode-btn" onclick="toggleRuleKind('${esc(r.rule_id)}','skip')" title="作图题等暂不纳入批改与审核">设为忽略</button>`;
             const fidTag = `<span class="wb-fid">${esc(fids.join(" + "))}</span>`;
             const dupTitleStem = orderedItems.length === 1 && subStem && _normStemCmp(subStem) === _normStemCmp(titleText);
@@ -2026,7 +2136,7 @@
               : (subStem ? `<div class="wb-subq-stem">${esc(subStem)} ${fidTag}</div>` : (fallbackLbl ? `<div class="wb-subq-stem">${esc(fallbackLbl)} ${fidTag}</div>` : ""));
             return `
               <div class="wb-open" style="grid-column:1 / -1;" ${hoverAttrs}>
-                ${subStemHtml}
+                ${linkCb}${subStemHtml}${fids.map(readOnlyGroup).join("")}
                 ${orderedItems.length > 1 ? _renderTagBar([r.rule_id], r.knowledge_ids || [], r.competency_ids || []) : ""}
                 <div class="basis-lbl"><span>参考解答 / 判分要点（将发给模型判定）：${dupTitleStem ? ` ${fidTag}` : ""}</span><span>${toIntBtn} ${toSkipBtn}</span></div>
                 <textarea data-open-rule-id="${esc(r.rule_id)}">${esc(r.basis || "")}</textarea>
@@ -2056,7 +2166,7 @@
           <h2>数学课堂作业本 · 第 ${ak.page} 页</h2>
           <span class="badge ${ak.status === "teacher_approved" ? "correct" : "uncertain"}">${ak.status === "teacher_approved" ? "已审核发布" : "草稿 · 待教师核对"}</span>
         </div>
-        ${qHtml ? `<div class="wb-tip-bar">💡 数字空支持整数、区间或带必写单位（如 <code>120厘米</code>、<code>15-20cm</code>），默认互通中英文单位、拼音及等值换算（如 <code>1米20厘米</code>）；同大题勾选多个空可一键合并为「条件联动空（<code>open_question</code>）」。</div>` : ""}
+        ${qHtml ? `<div class="wb-tip-bar">💡 数字空支持整数、区间或带单位（如 <code>120厘米</code>、<code>15-20cm</code>）。同一算式的多个空按一个解答位批改和反馈。勾选同一大题的多个空可手动联动，保留每空标准答案。需要按整组条件判分时，可另选「改用共同判据」。</div>` : ""}
         ${qHtml || `<div style="padding:20px 10px;text-align:center;">
           <p class="muted" style="margin-bottom:12px;">该作业页已导入空白原页图，尚未生成结构化题目与答案草稿。</p>
           <button class="btn primary" onclick="draftFromExistingBlank()">基于左侧空白原页，一键 AI 起草</button>
@@ -2072,21 +2182,32 @@
       for (const q of (ak.questions || [])) {
         for (const f of (q.fields || [])) fMap[f.field_id] = f;
       }
+      const clearTemplate = id => {
+        const ids = workbookGroups().find(row => row.includes(id));
+        if (ids) groupTemplates.delete(JSON.stringify(ids));
+      };
+      // A single-line input drops newlines that are still present in the stored
+      // prompt. Switching modes must not rewrite an untouched multi-line stem.
+      const textEdited = inp => inp.value !== inp.defaultValue.replace(/[\r\n]/g, "");
       document.querySelectorAll("#wb-sheet input[data-q-title]").forEach(inp => {
         const q = qMap[inp.dataset.qTitle];
-        if (q) q.title = inp.value.trim();
+        if (q && textEdited(inp)) q.title = inp.value.trim();
       });
       document.querySelectorAll("#wb-sheet input[data-q-stem]").forEach(inp => {
         const q = qMap[inp.dataset.qStem];
-        if (q) q.stem = inp.value.trim();
+        if (q && textEdited(inp)) q.stem = inp.value.trim();
       });
       document.querySelectorAll("#wb-sheet input[data-f-lbl]").forEach(inp => {
         const f = fMap[inp.dataset.fLbl];
-        if (f) f.prompt_label = inp.value.trim();
+        if (f && textEdited(inp)) {
+          clearTemplate(f.field_id);
+          f.prompt_label = inp.value.trim();
+        }
       });
       document.querySelectorAll("#wb-sheet input[data-f-tpl]").forEach(inp => {
         const f = fMap[inp.dataset.fTpl];
-        if (f) {
+        if (f && textEdited(inp)) {
+          clearTemplate(f.field_id);
           f.display_template = inp.value.trim();
           if (!f.prompt_label) f.prompt_label = f.display_template.replace(/\{\{slot\}\}/g, "( )");
         }
@@ -2094,7 +2215,7 @@
       const ruleMap = Object.fromEntries(ak.rules.map(r => [r.rule_id, r]));
       document.querySelectorAll("#wb-sheet input[data-rule-id]").forEach(inp => {
         const r = ruleMap[inp.dataset.ruleId];
-        if (!r) return;
+        if (!r || !textEdited(inp)) return;
         const v = inp.value.trim();
         if (r.kind === "integer") {
           const parsed = _parseIntegerRuleInput(v);
@@ -2127,19 +2248,19 @@
       });
       document.querySelectorAll("#wb-sheet input[data-short-basis]").forEach(inp => {
         const r = ruleMap[inp.dataset.shortBasis];
-        if (r) r.basis = inp.value.trim();
+        if (r && textEdited(inp)) r.basis = inp.value.trim();
       });
       document.querySelectorAll("#wb-sheet textarea[data-open-rule-id]").forEach(ta => {
         const r = ruleMap[ta.dataset.openRuleId];
-        if (r) r.basis = ta.value.trim();
+        if (r && ta.value !== ta.defaultValue) r.basis = ta.value.trim();
       });
       document.querySelectorAll("#wb-sheet input[data-req-sol]").forEach(cb => {
         const r = ruleMap[cb.dataset.reqSol];
-        if (r) r.requires_solution = cb.checked;
+        if (r && cb.checked !== cb.defaultChecked) r.requires_solution = cb.checked;
       });
       document.querySelectorAll("#wb-sheet input[data-ord-fac]").forEach(cb => {
         const r = ruleMap[cb.dataset.ordFac];
-        if (r) r.ordered_factors = cb.checked;
+        if (r && cb.checked !== cb.defaultChecked) r.ordered_factors = cb.checked;
       });
       return ak;
     }
@@ -2176,6 +2297,7 @@
         body: JSON.stringify({ answer_key: ak, approve }),
       });
       currentAk = res.answer_key;
+      loadAnswerGroups(res);
       renderWorkbookSheet();
       $("ak-status").textContent = `第 ${currentAk.page} 页已保存（状态：${res.status === "teacher_approved" ? "已审核发布" : "草稿"}）`;
       loadAnswerKeys();
@@ -2372,7 +2494,7 @@
     /* ================= Tab 1b: Capture Exception Inbox ================= */
     const INBOX_STATUS_LABELS = {
       unknown_class: "未识别班级",
-      unknown_student: "未识别学号",
+      unknown_student: "学号待核",
       unknown_page: "未识别页号",
       unknown_workbook: "待确认作业本",
       awaiting_answer_key: "缺少答案表",
@@ -2433,7 +2555,7 @@
       }
 
       $("inbox-list").innerHTML = `<div class="inbox-grid">` + items.map(it => {
-        const stLbl = INBOX_STATUS_LABELS[it.status] || it.status;
+        const stLbl = it.needs_unmarked_confirmation ? "整页预检失败" : INBOX_STATUS_LABELS[it.status] || it.status;
         const busy = ["processing", "requeued"].includes(it.status);
         const canResolve = !busy && !it.submission_id && it.status !== "graded";
         const checkUnmarked = it.needs_unmarked_confirmation === true;
@@ -2441,11 +2563,12 @@
         const resolveLabel = checkUnmarked ? "核对后补批" : marked ? "非已批，强制重批" : "保存并重批";
         const selCls = it.class_id || (classes[0]?.id || "");
         const stuList = stuByCls[selCls] || [];
+        const selection = it.student_id || (checkUnmarked && it.suggested_student_id);
         const clsOpts = [`<option value="">-- 选班级 --</option>`, ...classes.map(cl =>
           `<option value="${esc(cl.id)}" ${cl.id === it.class_id ? "selected" : ""}>${esc(cl.name)}</option>`
         )].join("");
         const stuOpts = [`<option value="">-- 选学生 --</option>`, ...stuList.map(st =>
-          `<option value="${esc(st.id)}" ${st.id === it.student_id ? "selected" : ""}>${esc(st.seat_no)}号 ${esc(st.name)}</option>`
+          `<option value="${esc(st.id)}" ${st.id === selection ? "selected" : ""}>${esc(st.seat_no)}号 ${esc(st.name)}</option>`
         )].join("");
         const wbOpts = (it.status === "unknown_workbook" ? '<option value="" selected>-- 选作业本 --</option>' : '') + wbs.map(wb =>
           `<option value="${esc(wb.id)}" ${wb.id === it.workbook_id ? "selected" : ""}>${esc(wb.name)}${wb.prefix_tag ? "（" + esc(wb.prefix_tag) + "）" : ""}</option>`
@@ -2453,7 +2576,7 @@
         const assigned = it.status === "graded" && stuList.find(st => st.id === it.student_id);
         const detectedHint = assigned ? `${classes.find(c => c.id === it.class_id)?.name || ""} 班 · ${assigned.seat_no} 号` : [
           it.detected_class ? `班:${it.detected_class}` : "",
-          it.detected_student_no ? `号:${it.detected_student_no}` : "",
+          it.detected_student_no ? (checkUnmarked ? `印章候选 ${it.detected_student_no} 号，待确认` : `号:${it.detected_student_no}`) : "",
           it.detected_prefix ? `册:${it.detected_prefix}` : "",
         ].filter(Boolean).join(" · ");
 
@@ -2464,8 +2587,9 @@
                 <span class="badge ${it.status === "graded" ? "correct" : (["archived_marked","skipped_blank","blank_candidate"].includes(it.status) ? "uncertain" : "incorrect")}">${esc(stLbl)}</span>
                 ${it.has_blue_star ? `<span class="star-badge" style="margin-left:4px;">★ 蓝星满分</span>` : ""}
               </div>
-              <span class="muted" style="font-size:11px;">${esc(detectedHint || (it.status === "blank_candidate" ? "" : it.error_message) || "")}</span>
+              <span class="muted" style="font-size:11px;">${esc(detectedHint || (["blank_candidate","unknown_student"].includes(it.status) ? "" : it.error_message) || "")}</span>
             </div>
+            ${it.status === "unknown_student" && it.error_message ? `<div class="muted">${esc(it.error_message)}</div>` : ""}
             ${it.status === "blank_candidate" ? `<div class="muted">${esc(it.error_message || "未见明确作答")}。未计入成绩。如有作答，请核对归属后保存并重批。</div>` : ""}
             <img src="${esc(it.photo_url)}" alt="采集照片" loading="lazy" onclick="openPreviewModal('${esc(it.photo_url)}','待处理照片 · ${esc(stLbl)}')" title="点击放大查看（点空白处关闭）" />
             ${it.left_header_url ? `<button type="button" class="inbox-header-preview"

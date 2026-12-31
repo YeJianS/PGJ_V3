@@ -53,6 +53,85 @@ class StampTests(unittest.TestCase):
             for cropped in (stamp[:, 41:], stamp[:69], stamp[:, :89], stamp[29:]):
                 self.assertEqual(identify(cropped), ("102", None))
 
+    @staticmethod
+    def _tilted_digits(number, angle):
+        import cv2
+        import numpy as np
+
+        paper = np.full((120, 150, 3), 245, dtype="uint8")
+
+        def draw(value):
+            band = paper.copy()
+            for i, digit in enumerate(value):
+                cv2.putText(band, digit, (20 + i * 42, 80), cv2.FONT_HERSHEY_SIMPLEX,
+                            1.5, (36, 93, 166), 5, cv2.LINE_8)
+            return band
+
+        templates = []
+        for digit in "0123456789":
+            mask, (box,) = components(draw(digit))
+            templates.append(glyph(mask, box))
+        tilted = cv2.warpAffine(draw(number), cv2.getRotationMatrix2D((55, 60), angle, 1),
+                               (150, 120), flags=cv2.INTER_NEAREST, borderValue=(245, 245, 245))
+        return paper, tilted, np.array(templates)
+
+    def test_tilt_requires_agreement_before_and_after_leveling(self):
+        for number, angle in (("31", 7), ("67", -7)):
+            with self.subTest(number=number, angle=angle):
+                paper, tilted, templates = self._tilted_digits(number, angle)
+                diag = {}
+
+                def check(*, left=None, back=paper, fixed=True, manual="102"):
+                    return resolve([tilted, back], [("102", left), (None, "90")],
+                                   templates, {"102"}, manual_label=manual, fixed_side=fixed,
+                                   diagnostics=diag)
+
+                with patch("pgj.stamp_routing._confirm_tilted_stamp", return_value=False):
+                    self.assertEqual(check(), ("102", None))
+                    self.assertEqual(diag, {"reason": "stamp_weak"})
+                self.assertEqual(check(), ("102", number))
+                self.assertEqual(diag, {})
+                self.assertEqual(check(left="?"), ("102", number))
+                self.assertEqual(check(fixed=False), ("102", None))
+                self.assertEqual(check(manual=None), ("102", None))
+                self.assertEqual(check(left="90"), ("102", None))
+                self.assertEqual(diag["reason"], "stamp_conflict")
+                self.assertEqual(check(back=tilted[:, ::-1]), ("102", None))
+                self.assertEqual(diag["reason"], "stamp_second")
+                self.assertEqual(resolve([tilted], [(None, None)], templates, {"102"},
+                                         manual_label="102", fixed_side=True), ("102", None))
+
+    def test_tilt_never_resolves_conflicting_digits_or_a_faint_fragment(self):
+        from pgj.stamp_routing import candidate
+
+        paper, tilted, templates = self._tilted_digits("31", 7)
+        diag = {}
+
+        def check(front):
+            return resolve([front, paper], [(None, None)] * 2, templates, {"102"},
+                           manual_label="102", fixed_side=True, diagnostics=diag)
+
+        for conflict_at in (13, 23):
+            def conflict(band, model, threshold, **kwargs):
+                if threshold == conflict_at:
+                    return "37", False, .10
+                return candidate(band, model, threshold, **kwargs)
+            with self.subTest(contrast=conflict_at), patch("pgj.stamp_routing.candidate", side_effect=conflict):
+                self.assertEqual(check(tilted), ("102", None))
+                self.assertEqual(diag["reason"], "stamp_ambiguous")
+                if conflict_at == 23:
+                    self.assertEqual(diag["candidates"], "31、37")
+        with patch("pgj.stamp_routing._pair_vote",
+                   side_effect=lambda band, model, threshold: ("37", .08, .11) if threshold == 32 else None):
+            self.assertEqual(check(tilted), ("102", None))
+            self.assertEqual(diag["reason"], "stamp_ambiguous")
+        faint = tilted.copy()
+        faint[faint[:, :, 0] < 100] = (210, 215, 225)
+        self.assertEqual(check(faint), ("102", None))
+        self.assertEqual(check(tilted[:, 25:]), ("102", None))
+        self.assertEqual(check(paper), ("102", None))
+        self.assertEqual(diag, {"reason": "stamp_missing"})
+
     def test_faint_reverse_ink_cannot_veto_a_clear_front_or_supply_a_joined_stamp(self):
         paper, clean, joined, templates = self._stamp_images()
         for contrast in (15, 20):
@@ -95,18 +174,32 @@ class StampTests(unittest.TestCase):
                 photo.paste(Image.fromarray(band))
                 photo.save(root / name)
 
+            diag = {}
+
             def check(left=None, skip=1, front="left.png", back="right.png"):
                 target = dict(student_number="10", class_label=None, workbook_prefix=None)
                 return for_device(store, "scanner", [(1, front, left), (2, back, target)], [{"name": "102"}],
-                                  manual_label="102", skipped_positions={skip})
+                                  manual_label="102", skipped_positions={skip}, diagnostics=diag)
 
             self.assertEqual(check(), ("102", "01"))
             self.assertEqual(check(left={}), ("?", None))
             self.assertEqual(check(skip=2), ("?", None))
+            self.assertEqual(diag, {"reason": "stamp_incomplete"})
             self.assertEqual(check(front="right.png", back="left.png"), ("102", None))
             with self.assertLogs(level="ERROR"):
                 self.assertEqual(check(front="missing"), ("?", None))
                 self.assertEqual(check(back="missing"), ("?", None))
+            self.assertEqual(diag, {"reason": "stamp_unavailable"})
+            path.write_text(json.dumps(dict(classes=["102"], digits=templates.tolist(),
+                                            require_prefix={"102": "classic"})))
+            self.assertEqual(check(), ("?", None))
+            self.assertEqual(diag, {"reason": "stamp_prefix"})
+            path.write_text(json.dumps(dict(classes=["101"], digits=templates.tolist())))
+            self.assertEqual(check(), ("?", None))
+            self.assertEqual(diag, {"reason": "stamp_class"})
+            path.unlink()
+            self.assertIsNone(check())
+            self.assertEqual(diag, {})
 
     def route(self, readings, vote=("12", True, .1), second=False, manual_label=None):
         with patch("pgj.stamp_routing.candidate", return_value=vote), patch(

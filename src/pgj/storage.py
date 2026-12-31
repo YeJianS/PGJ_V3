@@ -14,7 +14,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from .collector_feedback import device_summary, student_verdicts
+from .collector_feedback import device_summary, display_questions, student_verdicts
+from .response_units import UnitPlan, project_units, unit_plan
 from .time_utils import beijing_now_iso, iso_to_epoch_seconds, to_beijing_iso
 
 # Statuses that appear in the teacher's actionable "待处理照片" inbox badge
@@ -111,6 +112,28 @@ def decode_answer_key(data_json: str) -> dict[str, Any]:
     if isinstance(dm, dict) and dm.get("created_at"):
         dm["created_at"] = _bj_ts(dm.get("created_at"))
     return ak
+
+
+class ReviewConflict(ValueError):
+    """A teacher acted on a stale submission or on an answer no longer visible."""
+
+
+def decode_submission(raw: str, review_plan: str | None) -> dict:
+    run = json.loads(raw)
+    if review_plan and "answer_units" not in run:
+        saved = json.loads(review_plan)
+        if saved["digest"] == run.get("frozen_inputs", {}).get("answer_key_sha256"):
+            run["answer_units"] = saved["groups"]
+            if "display_questions" not in run:
+                run["display_questions"] = saved["questions"]
+    return run
+
+
+def legacy_unit_plan(conn: sqlite3.Connection, workbook: str, page: int) -> UnitPlan:
+    """Read only the boundaries for a legacy scan within the caller's transaction."""
+    row = conn.execute("SELECT data_json FROM answer_keys WHERE workbook_id=? AND page=? AND status='teacher_approved'",
+                       (workbook, page)).fetchone()
+    return unit_plan(decode_answer_key(row[0]) if row else None)
 
 
 def hash_password(password: str, *, salt: str | None = None) -> str:
@@ -341,6 +364,7 @@ class PGJStore:
     @staticmethod
     def _ensure_columns(conn: sqlite3.Connection) -> None:
         migrations = [
+            ("submissions", "review_plan_json", "TEXT"),
             ("classes", "feedback_revision", "INTEGER NOT NULL DEFAULT 1"),
             ("teachers", "enabled", "INTEGER NOT NULL DEFAULT 1"),
             ("device_tokens", "allowed_class_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
@@ -1127,7 +1151,7 @@ class PGJStore:
                                   ORDER BY julianday(captured_at) DESC, id DESC) AS last_capture
                     FROM history
                 )
-                SELECT r.*, sub.created_at, sub.run_json FROM ranked r
+                SELECT r.*, sub.created_at, sub.run_json, sub.review_plan_json FROM ranked r
                 JOIN submissions sub ON sub.id=r.id WHERE scan_number=1
             """, (class_id,)).fetchall()
             overrides: dict[str, dict[str, str]] = {}
@@ -1143,18 +1167,19 @@ class PGJStore:
             pages = conn.execute(UNSCORED_SCAN_HISTORY, (class_id,)).fetchall()
 
             results = {}
-            legacy_questions = {}
+            legacy_plans = {}
             for row in first_scans:
                 wb, page, student, sid = row["workbook_id"], row["page"], row["student_id"], row["id"]
-                run = json.loads(row["run_json"])
-                questions = run.get("display_questions")
-                if questions is None:
-                    key = (wb, page)
-                    if key not in legacy_questions:
-                        ak = conn.execute("SELECT data_json FROM answer_keys WHERE workbook_id=? AND page=?", key).fetchone()
-                        legacy_questions[key] = json.loads(ak[0])["questions"] if ak else []
-                    questions = legacy_questions[key]
-                verdicts = student_verdicts(run, overrides.get(sid, {}))
+                run = decode_submission(row["run_json"], row["review_plan_json"])
+                key = (wb, page)
+                if ("answer_units" not in run or "display_questions" not in run) and key not in legacy_plans:
+                    legacy_plans[key] = legacy_unit_plan(conn, wb, page)
+                plan = legacy_plans.get(key)
+                run, decisions = project_units(run, overrides.get(sid, {}), plan)
+                frozen = run.get("frozen_inputs", {}).get("answer_key_sha256")
+                matching = plan and (not frozen or frozen == plan.digest)
+                questions = run.get("display_questions", plan.questions if matching else [])
+                verdicts = student_verdicts(run, decisions)
                 summary = device_summary(run, questions, verdicts)
                 omission = summary.pop("omission", None)
                 captured = iso_to_epoch_seconds(row["captured_at"])
@@ -1254,7 +1279,7 @@ class PGJStore:
             "workbook_id": str(row["workbook_id"]),
             "page": int(row["page"]),
             "photo_sha256": str(row["photo_sha256"]),
-            "run": json.loads(row["run_json"]),
+            "run": decode_submission(row["run_json"], row["review_plan_json"]),
             "overrides": {str(r["field_id"]): str(r["teacher_verdict"]) for r in ov_rows},
         }
 
@@ -1384,7 +1409,7 @@ class PGJStore:
                 "FROM field_overrides WHERE submission_id = ?",
                 (submission_id,),
             ).fetchall()
-        run = json.loads(row["run_json"])
+        run = decode_submission(row["run_json"], row["review_plan_json"])
         if run.get("created_at"):
             run["created_at"] = _bj_ts(run.get("created_at"))
         overrides = {}
@@ -1516,11 +1541,38 @@ class PGJStore:
         teacher_verdict: str,
         teacher_note: str,
         reviewed_by: str,
+        unit_review: tuple[str, str, list[str]] | None = None,
     ) -> dict[str, Any]:
         if teacher_verdict not in ("correct", "incorrect", "uncertain"):
             raise ValueError("invalid review verdict")
         now = beijing_now_iso()
         with self._conn() as conn:
+            if unit_review:
+                # Freeze a legacy review's boundaries alongside the decision, never in run_json.
+                expected_key, expected_photo, members = unit_review
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT * FROM submissions WHERE id=? AND status='graded' AND photo_sha256=?",
+                    (submission_id, expected_photo),
+                ).fetchone()
+                if not row:
+                    raise ReviewConflict
+                run = decode_submission(row["run_json"], row["review_plan_json"])
+                if run.get("frozen_inputs", {}).get("answer_key_sha256") != expected_key:
+                    raise ReviewConflict
+                groups = run.get("answer_units")
+                if groups is None:
+                    plan = legacy_unit_plan(conn, row["workbook_id"], row["page"])
+                    if not plan.digest or plan.digest != expected_key:
+                        raise ReviewConflict
+                    groups = plan.groups
+                    snapshot = {"digest": plan.digest, "groups": groups}
+                    if "display_questions" not in run:
+                        snapshot["questions"] = display_questions({"questions": plan.questions})
+                    conn.execute("UPDATE submissions SET review_plan_json=? WHERE id=?",
+                                 (json.dumps(snapshot, ensure_ascii=False), submission_id))
+                if not any(g["field_ids"] == members for g in groups):
+                    raise ReviewConflict
             conn.execute(
                 "INSERT OR REPLACE INTO field_overrides(submission_id, field_id, teacher_verdict, "
                 "teacher_note, reviewed_by, reviewed_at) VALUES (?, ?, ?, ?, ?, ?)",

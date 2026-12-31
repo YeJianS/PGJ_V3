@@ -387,6 +387,9 @@ class ReviewImageCache:
         orient = bool(boxes.get("exif_transposed"))
         if orient:
             inputs.append("exif-transposed")
+        result_context = bool(boxes.get("result_context")) and mode == "focus"
+        if result_context:
+            inputs.append("result-context")
         digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
         path = self.directory / photo.stem / (digest + ".jpg")
         with self.locks[int(digest[:2], 16) % len(self.locks)]:
@@ -398,7 +401,7 @@ class ReviewImageCache:
                 pass
             data = render_highlighted_question_crop(
                 photo, question_box=question, focus_boxes=focus, field_states=colors, mode=mode,
-                exif_transposed=orient, nearby=nearby,
+                exif_transposed=orient, nearby=nearby, result_context=result_context,
             )
             temporary = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
             try:
@@ -476,6 +479,7 @@ def render_highlighted_question_crop(
     mode: str = "focus",
     exif_transposed: bool = False,
     nearby: bool = False,
+    result_context: bool = False,
 ) -> bytes:
     """Render a JPEG crop with state-colored highlight boxes (no internal IDs).
 
@@ -488,6 +492,10 @@ def render_highlighted_question_crop(
         if use_focus_crop
         else question_box
     )
+    if use_focus_crop and result_context and crop_box:
+        # A number after an equals sign needs the left-hand expression for review.
+        crop_box[0] = max(0, min(b[0] for b in focus_boxes.values()) - 220)
+        crop_box[2] = min(1000, max(b[2] for b in focus_boxes.values()) + 24)
     eff_pad = 0.0 if use_focus_crop else pad_ratio
 
     with Image.open(image_path) as img:

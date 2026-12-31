@@ -20,6 +20,20 @@ from PIL import Image
 
 from .time_utils import BEIJING_TZ, beijing_now
 
+# Workers record exception types only. Keep failure stages distinguishable
+# without logging a vendor response or a student's page contents.
+class VLMServiceError(RuntimeError):
+    """The provider returned an explicit failure status."""
+
+
+class VLMOutputTruncated(RuntimeError):
+    """The model exhausted its output allowance before completing a JSON object."""
+
+
+class VLMInvalidJSON(ValueError):
+    """The response did not contain a readable JSON object."""
+
+
 # Public pay-as-you-go reference rates in CNY per 1M tokens.
 # GLM model tiers and cache rates: https://docs.bigmodel.cn/cn/guide/start/pricing
 MODEL_PRICING_CNY_PER_1M: dict[str, tuple[float, float]] = {
@@ -122,7 +136,7 @@ def extract_json_object(text: str) -> dict[str, Any]:
         except json.JSONDecodeError:
             pass
         idx = cleaned.find("{", idx + 1)
-    raise ValueError(f"Could not extract valid JSON object from response: {cleaned[:200]!r}")
+    raise VLMInvalidJSON(f"Could not extract valid JSON object from response: {cleaned[:200]!r}")
 
 
 def encode_image_data_url(image_bytes: bytes, mime: str = "image/jpeg") -> str:
@@ -306,7 +320,7 @@ class VLMClient:
             data = resp.json()
         latency_ms = int((time.perf_counter() - t0) * 1000)
         if data.get("base_resp", {}).get("status_code", 0) not in (0, None):
-            raise RuntimeError(f"VLM API error: {data.get('base_resp')}")
+            raise VLMServiceError(f"VLM API error: {data.get('base_resp')}")
 
         choice0 = data["choices"][0]
         finish_reason = choice0.get("finish_reason")
@@ -322,13 +336,13 @@ class VLMClient:
                 cleaned_chk = fence.group(1)
             first_brace = cleaned_chk.find("{")
             if first_brace == -1:
-                raise RuntimeError(f"VLM output truncated before JSON (finish_reason=length, max_tokens={payload['max_tokens']})")
+                raise VLMOutputTruncated(f"VLM output truncated before JSON (finish_reason=length, max_tokens={payload['max_tokens']})")
             try:
                 parsed, _ = json.JSONDecoder().raw_decode(cleaned_chk, first_brace)
                 if not isinstance(parsed, dict):
                     raise ValueError("top-level JSON is not a dict")
             except Exception as exc:
-                raise RuntimeError(
+                raise VLMOutputTruncated(
                     f"VLM JSON output truncated (finish_reason=length, max_tokens={payload['max_tokens']})"
                 ) from exc
         else:

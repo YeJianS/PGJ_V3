@@ -11,6 +11,95 @@ import numpy as np
 from PIL import Image, ImageOps
 
 
+@lru_cache(maxsize=6)
+def _blank_equal_signs(blank: Path) -> tuple[tuple[float, float, float], ...]:
+    from .objective_views import _equals, _ink
+
+    with Image.open(blank) as im:
+        ink = _ink(ImageOps.exif_transpose(im))
+    h, w = ink.shape
+    signs = []
+    for x, y in _equals(ink):
+        # The next printed operand limits available writing space, even if it
+        # belongs to a different expression on the same line.
+        band = ink[max(0, y - 22):y + 23, x + 24:x + 160]
+        if not band.size:
+            continue
+        stats = cv.connectedComponentsWithStats(band)[2][1:]
+        width = min(((24 + u) * 1000 / w - 14 for u, _, _, _, area in stats if area >= 12), default=100)
+        signs.append((x * 1000 / w, y * 1000 / h, min(100, width)))
+    return tuple(signs)
+
+
+def result_slots(blank: Path, photo: Path, anchors: dict, slots: dict, result_ids: set[str]) -> dict:
+    """Tighten a registered neighborhood with the blank's own '=', independent of student ink.
+
+    Never search the scan for the next available sign. One result anchor must identify
+    exactly one nearby sign on the same printed row. Uncertain locations stay dashed.
+    """
+    if not result_ids:
+        return slots
+    try:
+        match = _alignment(blank, photo)
+        if match is None:
+            return slots
+        signs = _blank_equal_signs(blank)
+        result = dict(slots)
+        for fid in result_ids:
+            scope, box = slots.get(fid, (None, None))
+            if scope != "nearby" or fid not in anchors:
+                continue
+            ax, ay = anchors[fid]
+            candidates = [(x, y, width) for x, y, width in signs
+                          if 5 <= ax - x <= 105 and abs(ay - y) <= 14]
+            if len(candidates) != 1:
+                continue
+            x, y, width = candidates[0]
+            if width < 55 or ax > x + width + 5:
+                continue
+            gap = min((abs(y - v) for u, v, _ in signs if abs(u - x) < 20 and v != y), default=45)
+            if gap < 32:
+                continue
+            # Leave room for the renderer's 6/1000 outline on both sides of a row.
+            half = min(16, gap / 2 - 6)
+            points = np.float32([[[ax, ay], [x + 3, y - half], [x + width, y + half]]])
+            origin, left, right = cv.perspectiveTransform(points, match[0])[0]
+            # Preserve the local print correction from _local_box at curled edges.
+            shift = (np.array(box[:2]) + box[2:]) / 2 - origin
+            bounds = np.rint(np.r_[left + shift, right + shift]).astype(int)
+            if (0 <= bounds[0] < bounds[2] <= 1000 and 0 <= bounds[1] < bounds[3] <= 1000
+                    and bounds[1] < box[3] and bounds[3] > box[1]):
+                result[fid] = ("result", bounds.tolist())
+        return result
+    except (OSError, cv.error, ValueError):
+        return slots
+
+
+def group_region(member_ids: list[str], slots: dict) -> tuple[str, list[int]] | None:
+    """Enclose one complete row. A missing opening or a wrapped row needs wider context."""
+    if not member_ids or any(fid not in slots for fid in member_ids):
+        return None
+    scopes, boxes = zip(*(slots[fid] for fid in member_ids))
+    if any(scope not in ("field", "nearby", "line") for scope in scopes):
+        return None
+    if any(len(b) != 4 or not (0 <= b[0] < b[2] <= 1000 and 0 <= b[1] < b[3] <= 1000) for b in boxes):
+        return None
+    left, top, right, bottom = zip(*boxes)
+    # Do not join different rows, duplicate centers or positions out of reading order.
+    centers = [x + r for x, _, r, _ in boxes]
+    if max(top) >= min(bottom) or centers != sorted(set(centers)):
+        return None
+    x1, y1, x2, y2 = min(left), min(top), max(right), max(bottom)
+    # A manual link may skip an independent answer between the selected openings.
+    for fid, (_, box) in slots.items():
+        if fid not in member_ids and len(box) == 4:
+            x, y, r, b = box
+            if 2 * x1 < x + r < 2 * x2 and 2 * y1 < y + b < 2 * y2:
+                return None
+    scope = "field" if all(s == "field" for s in scopes) else "nearby"
+    return scope, [x1, y1, x2, y2]
+
+
 def guard_diagram_slots(questions: list[dict], slots: dict, *, labeled: bool) -> dict:
     """Do not frame a neighboring field's answer when a diagram has interchangeable openings."""
     result = dict(slots)

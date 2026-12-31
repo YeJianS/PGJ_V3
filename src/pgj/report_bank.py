@@ -1,6 +1,6 @@
 """Read-only projection of approved workbook rules for reports and practice sheets.
 
-One bank item represents one rule, including all fields of a joint rule. A report
+One bank item represents one linked answer or an independent rule. A report
 can safely join its fields by (workbook, page, answer_key_sha256, field_id).
 The print checks below only control reflow. They never affect grading.
 """
@@ -16,6 +16,7 @@ from functools import cache
 from typing import Any
 
 from .answer_key import CURRICULUM_DIR, CurriculumCatalog, format_integer_expected
+from .response_units import group_reference, unit_plan
 from .storage import decode_answer_key
 
 
@@ -194,6 +195,7 @@ def page_items(ak: dict, workbook_id: str, catalog: CurriculumCatalog, digest: s
         _text(f.get("field_id")) for q in questions for f in q.get("fields") or [] if isinstance(f, dict)
     )
     by_field = {fid: r for r in rules for fid in _ids(r.get("field_ids"))}
+    units = {fid: g for g in unit_plan(ak).groups for fid in g["field_ids"]}
     items = []
     for question in questions:
         fields = {
@@ -207,8 +209,9 @@ def page_items(ak: dict, workbook_id: str, catalog: CurriculumCatalog, digest: s
             if fid in seen or fid not in by_field:
                 continue
             rule = by_field[fid]
-            kind = rule.get("kind")
-            fids = _ids(rule.get("field_ids"))
+            unit = units.get(fid)
+            kind = "open_question" if unit else rule.get("kind")
+            fids = unit["field_ids"] if unit else [f for f in _ids(rule.get("field_ids")) if f not in units]
             seen.update(fids)
             if kind not in ("integer", "choice", "open_question"):
                 continue
@@ -218,7 +221,7 @@ def page_items(ak: dict, workbook_id: str, catalog: CurriculumCatalog, digest: s
             title = _text(question.get("title"))
             instruction = _NUMBERING.sub("", title)
             stem = _SLOT.sub(_BLANK, _text(question.get("stem")))
-            prompt = "　".join(_prompt(f, kind) for f in group)
+            prompt = unit["label"] if unit else "　".join(_prompt(f, kind) for f in group)
             if stem and stem in prompt:
                 stem = ""
             form = _type(rule, prompt, title + stem + prompt)
@@ -233,15 +236,16 @@ def page_items(ak: dict, workbook_id: str, catalog: CurriculumCatalog, digest: s
                 stem = instruction if re.search(r"[大小<>＜＞]", instruction) else "填上“＞”“＜”或“＝”。"
             if form in ("口算", "等式填空", "单位换算", "比大小", "口诀", "判断"):
                 prompt = _NUMBERING.sub("", prompt)
-            kp = _ids(rule.get("knowledge_ids"))
-            comp = _ids(rule.get("competency_ids"))
+            kp = list(dict.fromkeys(k for f in fids for k in _ids(by_field[f].get("knowledge_ids"))))
+            comp = list(dict.fromkeys(c for f in fids for c in _ids(by_field[f].get("competency_ids"))))
             item = {
                 "id": f"p{ak['page']}-{digest[:16]}-{len(items) + 1}",
                 "workbook_id": workbook_id, "page": ak["page"], "answer_key_sha256": digest,
                 "question_id": _text(question.get("question_id")), "field_ids": fids,
                 "title": title, "stem": stem, "prompt": prompt, "figure_url": figure,
                 "kind": kind, "type": form,
-                "answer": rule_answer(rule),
+                "answer": (group_reference(fids, unit["template"], by_field, rule_answer)
+                           if unit else rule_answer(rule)),
                 "knowledge_ids": kp, "knowledge": [catalog.knowledge.get(k, k) for k in kp],
                 "competency_ids": comp, "competencies": [catalog.competencies.get(c, c) for c in comp],
             }

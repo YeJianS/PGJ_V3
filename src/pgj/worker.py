@@ -208,6 +208,26 @@ def inspect_blank_source_page(client: VLMClient, image_path: Path) -> dict[str, 
     }
 
 
+_STAMP_ERRORS = {
+    "stamp_missing": "未提取到完整清晰的两位正面印章，请核对左页。",
+    "stamp_weak": "印章读数的把握不足，请核对左页学号。",
+    "stamp_ambiguous": "印章出现多个候选号码，请核对左页学号。",
+    "stamp_conflict": "正面页眉读数与印章不一致，请核对学号。",
+    "stamp_second": "另一页也疑似有学号章，请确认两页属于同一本作业。",
+    "stamp_class": "无法确认印章对应的班级，请核对班级与学生。",
+    "stamp_prefix": "作业本前缀不符合该班设置，请核对册别与学生。",
+    "stamp_incomplete": "缺少完整的页眉信息，请核对采集照片。",
+    "stamp_unavailable": "本地印章校验未能完成，请核对学号。",
+}
+
+
+def _stamp_error(check: dict[str, str]) -> str:
+    reason = check.get("reason", "")
+    if reason == "stamp_ambiguous" and check.get("candidates"):
+        return f"同一印章读出了两个学号（{check['candidates']}），请核对左页后选择。"
+    return _STAMP_ERRORS.get(reason, "")
+
+
 class GradingWorker:
     """Single-thread background queue worker that never blocks collector uploads."""
 
@@ -272,6 +292,7 @@ class GradingWorker:
         force_unmarked: bool = False,
         replacement_id: str | None = None,
         header: dict[str, Any] | None = None,
+        identity_error: str = "",
     ) -> str:
         """Route or grade one resolved capture_page record and persist its status."""
         img_path = self.store.photo_path(photo_sha256)
@@ -401,7 +422,10 @@ class GradingWorker:
                 detected_prefix=detected_prefix,
                 has_blue_star=has_blue_star,
                 force_unmarked=force_unmarked,
-                error_message="未识别到学号或学号不在本班名单中",
+                error_message=identity_error or (
+                    "学号未唯一匹配本班在用名单，请核对号码和班级。"
+                    if detected_student_no not in (None, "?") else "未能确认学号，请核对页眉。"
+                ),
             )
             return "unknown_student"
 
@@ -615,13 +639,26 @@ class GradingWorker:
                             and layout_hits.get(idx) == manual_pages
                         ):
                             raise
-                        logger.warning("Fixed-page precheck failed (%s)", type(exc).__name__)
+                        # A strong front stamp may suggest a student. It cannot prove that
+                        # this page has work or that it has not already been marked.
+                        unknown = {"class_label": None, "student_number": None, "workbook_prefix": None}
+                        stamp = for_device(
+                            self.store, device_id,
+                            [(p, digest, unknown if p == idx else None) for p, digest in enumerate(shas, 1)],
+                            allowed_classes, manual_label=manual_class["name"], skipped_positions=pre_skipped_idxs,
+                        )
+                        suggestion = None
+                        if (stamp and stamp[0] == manual_class["name"] and stamp[1]
+                                and self.store.find_student_by_seat_no(manual_id, stamp[1])):
+                            suggestion = stamp[1]
+                        logger.warning("Fixed-page precheck failed (%s) stamp_suggested=%s",
+                                       type(exc).__name__, bool(suggestion))
                         self.store.upsert_capture_page(
                             page_id=f"{event_id}-p{idx}", event_id=event_id, position=idx,
                             teacher_id=manual_class["teacher_id"], class_id=manual_id,
                             workbook_id=candidate_wbs[0], page=manual_pages[0],
                             student_id=None, photo_sha256=sha, status="unknown_student",
-                            error_message=PRECHECK_FAILED,
+                            detected_student_no=suggestion, error_message=PRECHECK_FAILED,
                         )
                         self.store.update_capture_event_status(event_id, "unknown_student")
                         return True
@@ -654,10 +691,11 @@ class GradingWorker:
                     updated_headers.append((idx, sha, h))
                 headers = updated_headers
 
+            stamp_check = {}
             verified = for_device(
                 self.store, device_id, headers, allowed_classes,
                 manual_label=manual_class["name"] if manual_class else None,
-                skipped_positions=pre_skipped_idxs,
+                skipped_positions=pre_skipped_idxs, diagnostics=stamp_check,
             )
             labels = {h["class_label"] for _, _, h in headers if h and h["class_label"]}
             numbers = {h["student_number"] for _, _, h in headers if h and h["student_number"]}
@@ -866,7 +904,11 @@ class GradingWorker:
                     detected_prefix=eff_prefix,
                     has_blue_star=h["has_blue_star"],
                     header=h,
+                    identity_error=_stamp_error(stamp_check),
                 )
+                if st == "unknown_student":
+                    reason = stamp_check.get("reason") or ("roster" if eff_student_no else "header")
+                    logger.warning("Pending identity reason=%s", reason)
                 logger.info(
                     "precheck_route event=%s page_id=%s pos=%s wb=%s page=%s cls=%s stu=%s prefix=%s "
                     "blank=%s mark_seen=%s marked=%s blue_star=%s status=%s",

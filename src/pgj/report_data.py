@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
@@ -18,12 +17,15 @@ from .collector_feedback import (
     student_verdicts,
 )
 from .report_bank import approved_keys, page_items, report_catalog, rule_answer
+from .response_units import group_reference, override_key, project_units, unit_plan
 from .service import _sha256_json, needs_teacher, visible_field
 from .storage import (
     GRADED_SCAN_HISTORY,
     UNASSIGNED_WORKBOOK_ID,
     UNSCORED_SCAN_HISTORY,
     PGJStore,
+    decode_submission,
+    legacy_unit_plan,
 )
 from .time_utils import iso_to_epoch_seconds, to_beijing_iso
 
@@ -106,6 +108,7 @@ def _graded_fields(
         status = "matched" if digest == key["digest"] else "changed"
     result["key_status"] = status
     matched = key if status == "matched" else {}
+    run, overrides = project_units(run, overrides, matched.get("plan"))
     catalog = matched.get("catalog", catalog)
     questions = run.get("display_questions", matched.get("questions", []))
     labels = {f["field_id"]: (q, f, i) for q in questions for i, f in enumerate(q["fields"], 1)}
@@ -127,9 +130,13 @@ def _graded_fields(
             "field_id": fid, "number": number, "position": position, "question_id": question.get("question_id", ""),
             "title": question.get("title") or "", "prompt": field.get("prompt_label") or "",
             "kind": record.get("kind") or rule.get("kind") or "",
-            "answer": rule.get("answer", ""),
+            "answer": (group_reference(record["member_ids"], field.get("answer_template"),
+                                       matched.get("rules", {}), rule_answer)
+                       if record.get("member_ids") else rule.get("answer", "")),
+            **({"cell_id": override_key(record), "assembled": record["assembled"]} if record.get("member_ids") else {}),
             "literal": str(record["literal"]) if record.get("literal") is not None else "",
             "reviewed": fid in overrides,
+            **({"partly_reviewed": True} if record.get("prior_reviews") and fid not in overrides else {}),
             "needs_review": fid not in overrides and needs_teacher({**record, "verdict": verdicts[fid]}),
             "verdict": verdicts[fid],
             "knowledge_ids": knowledge, "competency_ids": competencies,
@@ -157,7 +164,7 @@ def _load_keys(
         rules = [{**r, "answer": rule_answer(r)} for r in key.get("rules") or [] if isinstance(r, dict)]
         covered = Counter(fid for rule in rules for fid in (rule.get("field_ids") or []))
         keys[key["page"]] = {
-            "digest": digest, "catalog": catalog, "questions": key.get("questions") or [],
+            "digest": digest, "plan": unit_plan(key), "catalog": catalog, "questions": key.get("questions") or [],
             "rules": {fid: r for r in rules for fid in (r.get("field_ids") or []) if covered[fid] == 1},
         }
     return keys, bank
@@ -181,25 +188,30 @@ def _runs(
     for start in range(0, len(ids), 500):
         batch = ids[start:start + 500]
         params = ",".join("?" for _ in batch)
-        for sid, page, raw in conn.execute(
-            f"SELECT id, page, run_json FROM submissions WHERE id IN ({params})", batch
+        for sid, page, raw, snapshot in conn.execute(
+            f"SELECT id, page, run_json, review_plan_json FROM submissions WHERE id IN ({params})", batch
         ):
-            yield sid, page, json.loads(raw), overrides[sid]
+            yield sid, page, decode_submission(raw, snapshot), overrides[sid]
 
 
-def _comparison(runs: Iterable[tuple[str, int, dict, dict[str, str]]]) -> dict:
+def _comparison(runs: Iterable[tuple[str, int, dict, dict[str, str]]], conn: sqlite3.Connection,
+                workbook: str | None) -> dict:
     """Only compare identical frozen fields. Do not disclose peer students or their answers."""
     counts = defaultdict(Counter)
+    plans = {}
     for _, page, run, overrides in runs:
         sha = run.get("frozen_inputs", {}).get("answer_key_sha256")
         if not sha:
             continue
+        if workbook and page not in plans and "answer_units" not in run and len(run["records"]) > 1:
+            plans[page] = legacy_unit_plan(conn, workbook, page)
+        run, overrides = project_units(run, overrides, plans.get(page))
         verdicts, _ = _effective_verdicts(run, overrides)
         for fid, verdict in verdicts.items():
-            counts[page, sha, fid][verdict] += 1
+            counts[page, sha, fid, override_key(run["records"][fid], fid)][verdict] += 1
     return {"cells": [
-        {"page": page, "sha": sha, "field_id": fid, **metrics}
-        for (page, sha, fid), metrics in counts.items()
+        {"page": page, "sha": sha, "field_id": fid, **({"cell_id": cell} if cell != fid else {}), **metrics}
+        for (page, sha, fid, cell), metrics in counts.items()
     ]}
 
 
@@ -238,7 +250,8 @@ def class_report_data(
             })
         runs = _runs(conn, class_id, workbook, first)
         if comparison:
-            return _comparison(runs)
+            return _comparison(runs, conn, workbook)
+        keys, bank = _load_keys(conn, workbook, curriculum, include_bank)
         students = [dict(r) for r in conn.execute(
             "SELECT id, seat_no AS number, name FROM students WHERE class_id=? AND active=1 ORDER BY seat_no,id",
             (class_id,),
@@ -257,7 +270,6 @@ def class_report_data(
             result.update(state=state, photo_url=url)
             if result["captured_at"] is None:
                 result["captured_at"] = iso_to_epoch_seconds(scan["captured_at"])
-        keys, bank = _load_keys(conn, workbook, curriculum, include_bank)
         fallback = report_catalog(curriculum)
         for sid, page, run, overrides in runs:
             _graded_fields(first[sid], run, overrides, keys.get(page), fallback)
