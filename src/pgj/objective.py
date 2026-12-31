@@ -9,6 +9,7 @@ from typing import Any
 
 from .answer_key import build_transcription_checklist, is_grade_two
 from .answer_scope import (
+    checkbox_stems,
     drawing_count,
     independent_number,
     printed_example,
@@ -98,7 +99,7 @@ def _verified_numbers(rule: dict, numbers: dict[str, dict], excluded: set[str]) 
     return True
 
 
-def objective_key(answer_key: dict[str, Any]) -> dict[str, Any]:
+def objective_key(answer_key: dict[str, Any], *, checkbox_scope: bool = True) -> dict[str, Any]:
     """Project a key to objective fields without renumbering or editing the approved key."""
     excluded = set()
     fields = {}
@@ -115,6 +116,10 @@ def objective_key(answer_key: dict[str, Any]) -> dict[str, Any]:
             elif _DRAW_ACTION.search(title) or _DRAW_ACTION.search(f.get("prompt_label") or ""):
                 excluded.add(f["field_id"])
     approved = answer_key.get("status") == "teacher_approved"
+    stems = checkbox_stems(answer_key) if checkbox_scope else {}
+    # A box excluded by an explicit response mode or drawing instruction
+    # cannot stand in for a numeric slot.
+    stems = {fid: boxes for fid, boxes in stems.items() if not excluded.intersection([fid, *boxes])}
     book = answer_key.get("workbook_id", "")
     grade = answer_key.get("grade")
     curriculum = answer_key.get("curriculum_version") or ""
@@ -132,8 +137,14 @@ def objective_key(answer_key: dict[str, Any]) -> dict[str, Any]:
             pairs.update(project_marked_axis(q, answer_key["rules"]))
     rules = []
     for r in answer_key["rules"]:
+        # These flags are derived, never trusted from the editable source.
+        if "printed_example" in r or "checkbox_stem" in r:
+            r = {k: v for k, v in r.items() if k not in ("printed_example", "checkbox_stem")}
         first = r["field_ids"][0]
         question, field = parents[first], fields[first]
+        if first in stems:
+            rules.append({**r, "kind": "skip", "checkbox_stem": True})
+            continue
         if approved and printed_example(r, field):
             rules.append({**r, "printed_example": True})
             continue
@@ -165,8 +176,15 @@ def objective_key(answer_key: dict[str, Any]) -> dict[str, Any]:
                     projected = {**r, "kind": "skip"}
         rules.append(projected)
     codes = {r["field_ids"][0] for r in rules if r.get("fixed_code") or r.get("extra_choice")}
+    boxes = {fid for row in stems.values() for fid in row}
+
+    def projected_field(field: dict) -> dict:
+        if field["field_id"] in boxes:
+            return {**field, "prompt_label": field["prompt_label"] + " 后的方框（只抄手写标记，未写记 blank，勿抄印刷数字）"}
+        return {**field, "slot_kind": "choice"} if field["field_id"] in codes else field
+
     questions = [
-        {**q, "fields": [{**f, "slot_kind": "choice"} if f["field_id"] in codes else f for f in q["fields"]]}
+        {**q, "fields": [projected_field(f) for f in q["fields"]]}
         for q in answer_key["questions"]
     ]
     return {**answer_key, "questions": questions, "rules": rules}

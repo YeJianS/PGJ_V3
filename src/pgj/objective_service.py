@@ -23,6 +23,7 @@ from .answer_scope import (
     disputed_estimate,
     estimate_number,
     estimate_unit,
+    not_required_fields,
     uses_written_view,
 )
 from .canonical import UnitSpec, matches_with_pinyin, resolve_unit_spec
@@ -56,7 +57,7 @@ from .service import GRADING_RUN_SCHEMA, _sha256_json
 from .time_utils import beijing_now_iso
 from .vlm import GLM_CHAT_ENDPOINT, VLMClient
 
-POLICY_VERSION = "objective-consensus-v12"
+POLICY_VERSION = "objective-consensus-v13"
 
 
 @dataclass(frozen=True)
@@ -313,9 +314,11 @@ def _check_view(photo: bytes, key: dict, targets: list[str]) -> Evidence:
                 f"{f['field_id']}，第{n}大题，{question.get('title', '')} "
                 f"{f.get('prompt_label', '')} {f.get('display_template', '')}"
             )
+    option = ("勾选框只抄框内手写标记，未写记 blank。填序号的题只抄所选序号。"
+              if any(r.get("checkbox_stem") for r in key["rules"]) else "选项只抄所选序号。")
     prompt = (
         "本次只核对下列位置的真实笔迹。逐笔抄录，不推理。只写对应空的部分，不抄答句或题目。"
-        "编号或门牌号保留所有数字、前导零和连字符。数一数写了几位。选项只抄所选序号。"
+        f"编号或门牌号保留所有数字、前导零和连字符。数一数写了几位。{option}"
         "若方向空里实际写了字母，也必须抄字母。拼音要按原样保留。多处擦改无法确定时写 unclear。\n"
         + "\n".join(lines)
     )
@@ -542,18 +545,27 @@ def _validate_written_calls(key: dict, calls: list[dict], frozen: dict) -> None:
             raise ValueError("列式证据与原响应不一致")
 
 
+def _policy_number(frozen: dict) -> int:
+    policy = re.fullmatch(r"objective-consensus-v([0-9]+)", frozen.get("policy_version") or "")
+    return int(policy[1]) if policy else 8
+
+
 def supplement_written_equations(run: dict, answer_key: dict, calls: list[dict]) -> dict:
     """Append only omitted structured responses, without changing earlier decisions."""
     frozen = run["frozen_inputs"]
-    key = objective_key(answer_key)
+    key = objective_key(answer_key, checkbox_scope=_policy_number(frozen) >= 13 or "checkbox_correction" in run)
     fields = structured.field_ids(key)
     expected = {f["field_id"] for q in answer_key["questions"] for f in q["fields"]}
     omitted = run.get("excluded_fields") or []
+    ignored = run.get("not_required_fields") or []
+    verified = set(not_required_fields(key))
     if (run.get("scope") != "objective" or frozen.get("answer_key_sha256") != _sha256_json(answer_key)
             or not frozen.get("photo_sha256") or not fields
             or not set(fields).issubset(omitted) or len(set(omitted)) != len(omitted)
+            or len(set(ignored)) != len(ignored) or not set(ignored) <= verified
+            or set(ignored).intersection(run["records"]) or set(ignored).intersection(omitted)
             or set(omitted).intersection(run["records"])
-            or (set(omitted) | set(run["records"])) != expected or len(calls) != 3
+            or (set(omitted) | set(run["records"]) | set(ignored)) != expected or len(calls) != 3
             or any(c.get("view") != written.KIND for c in calls)):
         raise ValueError("只能补入同一已审答案表中尚未批改的列式")
     previous = run["calls"]["objective"]
@@ -639,6 +651,35 @@ def _replay_digit_calls(key: dict, calls: list[dict], records: dict) -> tuple[li
     ], stored
 
 
+def correct_checkbox_scope(run: dict, answer_key: dict) -> dict:
+    """Retire redundant prompts from a verified legacy run, preserving all calls and decisions."""
+    if _policy_number(run["frozen_inputs"]) >= 13 or "checkbox_correction" in run:
+        raise ValueError("已使用新版勾选题范围")
+    if run.get("not_required_fields", []) != not_required_fields(objective_key(answer_key, checkbox_scope=False)):
+        raise ValueError("原始免答范围不符")
+    key = objective_key(answer_key)
+    retired = {r["field_ids"][0] for r in key["rules"] if r.get("checkbox_stem")}
+    records = run["records"]
+    if (not retired or not retired <= records.keys() or retired.intersection(run.get("photo_review", {}))
+            or set(records).intersection(run.get("excluded_fields", []))
+            or any(retired.intersection(g["field_ids"]) for g in run.get("answer_units", []))
+            or any(retired.intersection(r.get("linked_fields", [])) for r in records.values())
+            or replay_objective_records(run, answer_key) != records):
+        raise ValueError("勾选题原判、审核或范围不符")
+    updated = {
+        **run,
+        "records": {fid: rec for fid, rec in records.items() if fid not in retired},
+        "not_required_fields": not_required_fields(key),
+        "checkbox_correction": {
+            "previous_digest": _sha256_json(run),
+            "removed_records": {fid: rec for fid, rec in records.items() if fid in retired},
+        },
+    }
+    if replay_objective_records(updated, answer_key) != updated["records"]:
+        raise ValueError("勾选题修正改变了其他判定")
+    return updated
+
+
 def replay_objective_records(run: dict, answer_key: dict) -> dict:
     """Reconcile a saved objective run in memory, without images, model calls or overrides."""
     frozen = run.get("frozen_inputs", {})
@@ -648,7 +689,30 @@ def replay_objective_records(run: dict, answer_key: dict) -> dict:
         or not frozen.get("photo_sha256")
     ):
         raise ValueError("需要同一份客观题试批记录和当次答案表")
-    key = objective_key(answer_key)
+    version_number = _policy_number(frozen)
+    # Legacy requests included the stem. Replay all of their original evidence
+    # before applying a separately recorded, strictly scoped correction.
+    key = objective_key(answer_key, checkbox_scope=version_number >= 13)
+    retired = {}
+    if "checkbox_correction" in run or version_number >= 13:
+        active = key if version_number >= 13 else objective_key(answer_key)
+        stems = {r["field_ids"][0] for r in active["rules"] if r.get("checkbox_stem")}
+        ignored = not_required_fields(active)
+        omitted = set(run.get("excluded_fields", []))
+        if (run.get("not_required_fields", []) != ignored or omitted.intersection(run["records"])
+                or set(ignored).intersection(run["records"]) or omitted.intersection(ignored)):
+            raise ValueError("无需作答的范围与答案表不符")
+        if "checkbox_correction" in run:
+            correction = run["checkbox_correction"]
+            if (not isinstance(correction, dict) or not isinstance(correction.get("removed_records"), dict)
+                    or not re.fullmatch("[a-f0-9]{64}", str(correction.get("previous_digest", "")))):
+                raise ValueError("勾选题修正记录不完整")
+            retired = correction["removed_records"]
+            if (version_number >= 13 or not stems or set(retired) != stems
+                    or any(not isinstance(rec, dict) or "evidence_box" in rec or "evidence_kind" in rec
+                           for rec in retired.values())):
+                raise ValueError("勾选题修正范围不符")
+    original = {**run["records"], **retired}
     # Old captures have no readings for newly supported solution areas.
     excluded = set(run.get("excluded_fields") or [])
     for rule in key["rules"]:
@@ -657,7 +721,7 @@ def replay_objective_records(run: dict, answer_key: dict) -> dict:
     ids = set(objective_ids(key))
     calls = run["calls"]["objective"]
     drawing = replay_drawing_reviews(run, answer_key)
-    if ids.intersection(drawing) or set(run["records"]) != ids | set(drawing) or any(
+    if ids.intersection(drawing) or set(original) != ids | set(drawing) or any(
         not ids.issuperset(c["field_ids"])
         or (
             c["view"] in ("page", "equation", "sum", "check", "layout", written.KIND)
@@ -683,8 +747,6 @@ def replay_objective_records(run: dict, answer_key: dict) -> dict:
     if (evidence_digest or typed) and evidence_digest != _sha256_json(run["calls"]):
         raise ValueError("结构化转写或独立复核记录与冻结证据不符")
     # v8 added the estimate/range conflict guard. Optional estimate units start at v9.
-    policy = re.fullmatch(r"objective-consensus-v([0-9]+)", frozen.get("policy_version") or "")
-    version_number = int(policy[1]) if policy else 8
     # When explicitly replaying old evidence under v10, enforce the same
     # ownership check as acquisition. Keep the raw calls, hashes and indices
     # intact, including references to later independent checks.
@@ -698,7 +760,7 @@ def replay_objective_records(run: dict, answer_key: dict) -> dict:
             raise ValueError("表格复读的作答位与题目不符")
     ignored_digits = set()
     if version_number >= 12:
-        calls, ignored_digits = _replay_digit_calls(key, calls, run["records"])
+        calls, ignored_digits = _replay_digit_calls(key, calls, original)
     records = _grade_fields(key, calls, [], check_estimates=version_number >= 8,
                             optional_estimate_units=version_number >= 9)
     version = frozen.get("prompt_versions", {}).get("text_review")
@@ -708,11 +770,14 @@ def replay_objective_records(run: dict, answer_key: dict) -> dict:
         records = review.reconcile(review.pending(key, records), records,
                                    run["calls"]["text_review"], frozen["model"][:2])
     for fid, rec in records.items():
-        if fid in ignored_digits or (ignore_table and run["records"][fid].get("evidence_kind") == "table"):
+        if fid in ignored_digits or (ignore_table and original[fid].get("evidence_kind") == "table"):
             continue
         for attr in ("evidence_kind", "evidence_box"):
-            if attr in run["records"][fid]:
-                rec[attr] = run["records"][fid][attr]
+            if attr in original[fid]:
+                rec[attr] = original[fid][attr]
+    for fid, previous in retired.items():
+        if records.pop(fid) != previous:
+            raise ValueError("勾选题修正前的记录与原始回执不符")
     return _defer_for_review({**records, **drawing}, run.get("photo_review") or {})
 
 

@@ -16,6 +16,7 @@ from functools import cache
 from typing import Any
 
 from .answer_key import CURRICULUM_DIR, CurriculumCatalog, format_integer_expected
+from .answer_scope import checkbox_stems
 from .response_units import group_reference, unit_plan
 from .storage import decode_answer_key
 
@@ -196,6 +197,7 @@ def page_items(ak: dict, workbook_id: str, catalog: CurriculumCatalog, digest: s
     )
     by_field = {fid: r for r in rules for fid in _ids(r.get("field_ids"))}
     units = {fid: g for g in unit_plan(ak).groups for fid in g["field_ids"]}
+    stems = checkbox_stems(ak)
     items = []
     for question in questions:
         fields = {
@@ -206,7 +208,7 @@ def page_items(ak: dict, workbook_id: str, catalog: CurriculumCatalog, digest: s
         figure = f"/api/answer-keys/figures/{sha}.jpg" if re.fullmatch("[a-f0-9]{64}", sha) else ""
         seen = set()
         for fid in fields:
-            if fid in seen or fid not in by_field:
+            if fid in seen or fid not in by_field or fid in stems:
                 continue
             rule = by_field[fid]
             unit = units.get(fid)

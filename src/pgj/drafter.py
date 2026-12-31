@@ -32,7 +32,7 @@ from .answer_key import (
 )
 from .vlm import CallUsage, VLMClient
 
-DRAFTER_PROMPT_VERSION = "drafter-v5-equation-groups"
+DRAFTER_PROMPT_VERSION = "drafter-v6-checkbox-scope"
 
 STRUCTURE_SYSTEM_PROMPT = (
     "你是小学数学作业本【版式与录题助手】，只负责把一张【空白作业本页面】准确录入为结构化题目骨架（JSON）。\n"
@@ -59,6 +59,8 @@ STRUCTURE_SYSTEM_PROMPT = (
     "3. 判法 kind：\n"
     "   - integer：单格填写确定整数（口算、括号填数、看图数数、尺子读数），给出整数 expected（若为确定整数区间也可给 expected_min 与 expected_max）和简短 basis；若题面括号后【没有印刷单位】且学生必须连同单位一起填写（例如“长约（ ）”需填 120厘米），必须额外给出字符串 unit（如 \"厘米\"）。\n"
     "   - choice：单格填写固定文字/符号/乘法口诀/选项，给出 accepted 数组和简短 basis。\n"
+    "   - 题面只要求在方框里画√选择结果时，每个选项方框各列一个 choice，prompt_label 写清小问、选项和方框。"
+    "题干中由选项代入的空括号只保留在 question_text，不另列填数空。明确要求既填数又勾选时，两种作答都要录入。\n"
     "   - open_question：需要列式解答的应用题、看图解答题，或无唯一固定数值的实测/开放文字填空（如“用步测教室的长和宽”“填出不同的算式”），先给出简短占位 basis 和布尔值 requires_solution："
     "需要写算式或解答步骤的应用题设 requires_solution=true；只需直接填数/文字的开放填空必须设 requires_solution=false。\n"
     "   - skip：作图题、在图中画符号/标位置（如“用⊙标出位置”“画一条5厘米线段”“连一连”等），当前阶段暂不纳入批改，设 kind=\"skip\"，basis 写简短说明（如“作图题暂不批改”）。\n"
