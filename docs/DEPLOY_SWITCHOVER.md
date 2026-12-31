@@ -139,7 +139,16 @@ sudo systemctl restart pgj-backend
 sudo -u pgj /srv/pgj/v3/app/.venv/bin/python /srv/pgj/v3/app/scripts/smoke_check.py --base-url http://127.0.0.1:8766
 ```
 
-需要连同代码回滚时，在工作区干净且已停用覆盖项的情况下切到备份中的 V3 提交，重启并复核服务。后续恢复时切回 `main`，核对依赖和计费授权后恢复覆盖项并重载。
+需要连同代码回滚时，先核查数据兼容性。v12 新增可空列 `submissions.review_plan_json`，整式改判保存在 `field_overrides` 的 `unit:` 前缀记录中。v11 无法读取整组审核，旧接口也可能只处理新版请求中的首空。回退前按下列查询检查，并暂停审核写入，切换版本后刷新已打开的教师页。
+
+```sql
+SELECT count(*) FROM field_overrides WHERE field_id LIKE 'unit:%';
+SELECT count(*) FROM submissions WHERE review_plan_json IS NOT NULL;
+SELECT count(*) FROM submissions WHERE run_json LIKE '%objective-consensus-v12%';
+SELECT count(*) FROM answer_keys WHERE data_json LIKE '%"answer_groups"%';
+```
+
+若已有新版记录，先验证旧代码能否保留其含义，优先保留整式读取逻辑并在新版修复。不要整库覆盖新增数据或按原提交 ID 重存批改。确认兼容后，在工作区干净且已停用覆盖项的情况下切到备份中的 V3 提交，重启并复核服务。后续恢复时切回 `main`，核对依赖和计费授权后恢复覆盖项并重载。
 
 ### 4.1 旧版应急方案
 
