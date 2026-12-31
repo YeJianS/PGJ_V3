@@ -139,12 +139,16 @@ sudo systemctl restart pgj-backend
 sudo -u pgj /srv/pgj/v3/app/.venv/bin/python /srv/pgj/v3/app/scripts/smoke_check.py --base-url http://127.0.0.1:8766
 ```
 
-需要连同代码回滚时，先核查数据兼容性。v12 新增可空列 `submissions.review_plan_json`，整式改判保存在 `field_overrides` 的 `unit:` 前缀记录中。v11 无法读取整组审核，旧接口也可能只处理新版请求中的首空。回退前按下列查询检查，并暂停审核写入，切换版本后刷新已打开的教师页。
+需要连同代码回滚时，先核查数据兼容性。v13 将勾选题的重复数字排除在作答范围外。保留旧回执的修正记录有 `checkbox_correction`，原批策略版本仍可能是 v11 或 v12。v12 无法用旧作答位集合复现这些记录，也可能在新作业中重新要求填数。回退前保留 v13 的范围和回放逻辑。若只需撤销一次范围修正，须先比对逐份摘要、核对新增审核及补批，仅恢复确实需要还原且未发生后续变化的记录。
+
+v12 新增可空列 `submissions.review_plan_json`，整式改判保存在 `field_overrides` 的 `unit:` 前缀记录中。v11 无法读取整组审核，旧接口也可能只处理新版请求中的首空。回退前按下列查询检查，并暂停审核写入，切换版本后刷新已打开的教师页。
 
 ```sql
 SELECT count(*) FROM field_overrides WHERE field_id LIKE 'unit:%';
 SELECT count(*) FROM submissions WHERE review_plan_json IS NOT NULL;
 SELECT count(*) FROM submissions WHERE run_json LIKE '%objective-consensus-v12%';
+SELECT count(*) FROM submissions WHERE run_json LIKE '%objective-consensus-v13%';
+SELECT count(*) FROM submissions WHERE json_type(run_json, '$.checkbox_correction') IS NOT NULL;
 SELECT count(*) FROM answer_keys WHERE data_json LIKE '%"answer_groups"%';
 ```
 
